@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in the game or the port doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please never attach a ROM, BIOS files or anything copied from them.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Settings > Game > Updates shows it (e.g. 0.9.0)
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options: [Windows 11, Windows 10, Linux, Linux (Windows build under Wine), Steam Deck, Other]
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Graphics card and controller
+      placeholder: e.g. RTX 4070 Ti, Xbox controller / keyboard and mouse
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Where in the game (island, dungeon, floor), what you did, what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Self-test and log
+      description: |
+        Run "Run self-test.bat" and drag in selftest\report.html (or the whole selftest folder zipped) and ph-native.log.
+        After a crash, also the crash-*.txt file next to the game. A screenshot (F12, in the screenshots folder) helps.
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Checks
+      options:
+        - label: I play with my own dump of the USA game.
+          required: true

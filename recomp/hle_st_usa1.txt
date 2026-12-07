@@ -1,0 +1,17 @@
+# Functions replaced or wrapped by native code in the runtime (Spirit Tracks USA Rev 1, tools/rev1 config).
+#   module:address  replace|wrap  c_function
+# NitroSDK thread context switch (OS_SaveContext / OS_LoadContext)
+main:020270f8  wrap     hle_os_save_context
+main:02027144  replace  hle_os_load_context
+# harness: scene log / test warp (runtime/src/st_warp.c); the scene-change request
+# (UnkStruct_027e09a4::func_ov001_020b6924) and the loader it calls (020b6758), Rev 1
+ov001:020b6944 wrap hle_st_scene_request
+ov001:020b6778 wrap hle_st_scene_load
+ov017:020bb660 wrap hle_st_adv_update
+ov000:02096af4 wrap hle_st_no_touch
+# the Music and Sound effects volumes (runtime/src/st_sound.c): the NNS sound library's sequence start
+# (NNSi_SndPlayerStartSeq, tags a player as music or effects), its per-player volume (SND_SetPlayerVolume)
+# and the streams' volume (NNS_SndStrmSetVolume)
+main:020032c8 wrap hle_st_seq_start
+main:0202a34c wrap hle_st_player_volume
+main:020067b4 wrap hle_st_strm_volume

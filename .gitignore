@@ -1,0 +1,29 @@
+# Never commit anything derived from the game or the console firmware.
+*.nds
+*.bin
+*.sav
+*.dsv
+*.wav
+gen/
+build/
+# Windows build outputs
+*.exe
+*.dll
+# tools/ref build output
+tools/ref/ref
+__pycache__/
+# player_build.sh: downloads (decomp, Unicorn, SDL) and the finished build
+/third_party/
+dist/
+settings.ini
+textures/
+# save states and screenshots (they hold game memory and pictures)
+states/
+*.phst
+screenshots/
+# release packaging and the self-test's output
+dist/release/
+*.zip
+selftest/
+*.log
+*.exe.old

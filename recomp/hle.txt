@@ -1,0 +1,31 @@
+# Functions replaced or wrapped by native code in the runtime.
+#   module:address  replace|wrap  c_function
+# replace: the guest function becomes a call to c_function(Cpu *).
+# wrap:    the translation is kept as f_<module>_<address>_orig (also callable as <c_function>_orig)
+#          and c_function runs instead.
+main:0200dd04  wrap     hle_os_save_context
+main:0200dd50  replace  hle_os_load_context
+# widescreen: the map decides which tiles to draw by unprojecting the four screen
+# corners (x = 0 / 255) onto the ground; in widescreen those corners move outward
+ov000:0208a404 wrap hle_map_view_bounds
+itcm:01ffb7ec wrap hle_screen_to_world
+# harness: the loading mode copies the destination (course, map, entrance) here
+ov004:02100bec wrap hle_load_dest
+# debug: PH_FILELOG prints every file the game loads by path
+main:0202d3b8 wrap hle_load_file
+# dialogue for the PC controls: message files are patched right after they load
+main:020372ac wrap hle_bmg_load
+# ... and every message is looked up here (BMGFileInfo: the INF1 entry); the port notes the
+# latest per file, to redraw lines the game draws as pixels (Linebeck's remarks at sea)
+main:02037214 wrap hle_bmg_entry
+# sea: the camera orbits round the ship (right stick); the sea camera's controller
+# places the camera from its look-at point and angles and builds the view matrix
+ov000:0209d504 wrap hle_sea_camera
+# harness: goto (a course change requested like a door), at the end of the adventure update
+ov009:02112f74 wrap hle_adv_update
+# enhancements: text speed (the message window's typing step)
+main:0203b220 wrap hle_msg_step
+# free camera (settings): the camera's update runs its active controller, which places
+# the camera (+0x260), its look-at point (+0x26c) and its matrix (+0x1c); on land the
+# result is turned round the look-at point, raised / lowered and moved in / out
+ov000:02087040 wrap hle_camera_update

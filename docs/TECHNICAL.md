@@ -1,0 +1,920 @@
+# Phantom Hourglass PC Recomp: technical notes
+
+Static recompilation of the game's ARM9 code into C, plus a native runtime
+that replaces the DS hardware. Built on the
+[zeldaret/ph](https://github.com/zeldaret/ph) decompilation project's
+function and relocation data. You need your own legally obtained ROM; no game
+code or assets are stored here. The `gen/` folder is generated from your ROM
+and should never be shared.
+
+## Status
+
+| Piece | State |
+|---|---|
+| Recompiler: all 24,608 ARM9 functions, ARM + Thumb → C | done, verified against an ARM946 CPU emulator (Unicorn) on 5,000 random functions |
+| Boot: crt0, decompression, autoload, ITCM/DTCM | working |
+| Guest threads (NitroSDK OS) as host coroutines, IRQ preemption | working (ucontext on Linux, Fibers on Windows) |
+| ARM7 (sound/touch/power/RTC/firmware) | the real ARM7 code runs on an embedded Unicorn CPU; peripherals emulated |
+| Card ROM reads, DMA, timers, IPC | working |
+| Save memory (512 KiB flash) | working, persisted to a file with `--save` |
+| 2D engines (both screens) | working: text/affine/bitmap BGs, sprites, windows, blending, brightness |
+| 3D engine | working: geometry, lighting, all texture formats, toon/highlight, alpha, edge marking, fog, shadow volumes, anti-aliasing |
+| Display capture (3D on both screens) | working |
+| Window, keyboard/mouse, layouts (Single screen, Focus + picture-in-picture, Stacked, Side by side) | working (SDL2) |
+| Single-screen presentation (both DS screens composed into one 16:9 picture) | working: field, sea, dungeons, menus, maps, file select, title, stitched boss fights, Crayk's view |
+| Game controllers (Xbox/XInput, Steam Controller, PlayStation 4/5, Switch Pro) | working (SDL GameController): stick walks, right stick + A taps |
+| Widescreen 3D (16:10, 16:9, 21:9) | working in gameplay: the 3D view is rendered wider, the DS 2D layers stay centred |
+| Sound unit (16 channels, PCM/ADPCM/PSG/noise, capture with the channel and capture FIFOs, mixer) + audio output | working; cave echo matches melonDS |
+| Microphone | the game's sampling works; "blow" input (key B / L3); the player's own microphone as an option (Settings > Sound > Blowing and shouting, default Buttons), device chosen by name (Microphone device: System default or any capture device SDL lists; kept in settings.ini as `microphone_device`, the default used when it's missing) |
+| Playing without a pointer (contextual action with on-screen prompts, holding on, menu focus, gestures, map pen) | working (`runtime/src/assist.c`, `mapobj.c`, `font.c`) |
+| In-game text for the PC controls (stylus / touch / microphone / lid instructions rewritten for keyboard and mouse, Xbox or PlayStation pads) | working (`runtime/src/dialogue.c`, rules in `runtime/data/dialogue.txt`) |
+| Playtest harness (scripted play on the port and on melonDS, compared) | working (`tools/harness/`) |
+
+Reached so far: Nintendo/ESRB screens → opening cutscene → title → file
+creation → Niko's picture-story prologue → waking up on Tetra's ship, with
+saves persisting between runs. Checked frame-by-frame against melonDS.
+
+## Layout
+
+```
+recomp/            the recompiler (Python)
+  db.py            loads binaries, symbols and relocations from the decomp checkout
+  translate.py     ARMv5TE/Thumb decoder + C emitter, control-flow walk, switch tables
+  recomp.py        driver: emits gen/*.c and the function table
+  hle.txt          guest functions replaced or wrapped by native code (Phantom Hourglass)
+  hle_st.txt       the same for Spirit Tracks Rev 0 (hle_st_usa1.txt: Rev 1). The recompiler and runtime are
+                   shared with that port; a build with -DGAME_ST is Spirit Tracks (launcher.c, *_orig_stubs.c).
+                   The hook list is picked from the ROM header's game code; every wrapped function's
+                   translation is also callable as <hook>_orig. gen/functable.c records the game code and
+                   header version it was made from, and the exe refuses any other ROM.
+runtime/           native runtime (C)
+  data/dialogue.txt  replacement pages for the dialogue that explains DS controls
+  include/arm.h    CPU state, flag/shift helpers used by generated code
+  src/mem9.c       ARM9 memory map, VRAM bank mapping, extended palettes
+  src/io9.c        ARM9 I/O registers, divider/sqrt, IRQ registers
+  src/dmatimer.c   DMA + timers for both CPUs
+  src/ipc_card.c   IPC sync/FIFO, game card protocol, save EEPROM
+  src/arm7.c       ARM7 on Unicorn + its peripherals (SPI, RTC, firmware, power)
+  src/hle9.c       BIOS SWIs, CP15, PSR access, IRQ entry
+  src/threads.c    guest threads as setjmp coroutines
+  src/sched.c      timing: scanlines, VBlank, timers, ARM7 time slices
+  src/dispatch.c   address -> function lookup, overlay disambiguation
+  src/gpu2d.c      both 2D engines
+  src/gpu3d.c      3D engine: geometry, rasteriser, display capture
+  src/spu.c        sound unit: channels, capture, mixer, WAV dump
+  src/gamestate.c  what the compositor needs to know about the game (course, mode, menus), per game
+  src/frontend_sdl.c     window, keyboard/mouse/controller input, audio, screen layouts
+  src/frontend_headless.c  frame rendering hook + PNG dumps
+  src/single.c           single-screen compositor (docs/single-screen-design.md)
+  src/assist.c           playing without a pointer (buttons to stylus gestures)
+  src/dialogue.c         in-game text for the PC controls, applied to your ROM's message files
+  src/mapobj.c           what each map object is (its map-file type, read from your ROM)
+  src/romfs.c            reading files from your ROM (NitroFS, LZ10, NARC) at run time
+  src/font.c             the game's dialogue font, for the port's own prompts
+  src/control.c          --control: stdin/stdout protocol the playtest harness drives
+  src/hle_debug.c        logging hooks (load destinations, file loads)
+tools/
+  dialogue/        dlgtool.py: checks data/dialogue.txt against your ROM (CRCs, codes, widths)
+  ref/             melonDS-based reference runner with the same scripted-input flags
+                   (development only; links melonDS, GPLv3)
+  harness/         playtest harness: run.py (port vs melonDS), single_tour.py
+                   (single-screen picture of every save and boss), sweep_bosses.sh
+  montage.py       side-by-side PNG strips of dumped frames
+  armdis.py        disassemble guest code from the extracted binaries
+tests/
+  difftest.py      differential tester: recompiled C vs. Unicorn ARM946
+  tracecmp.py      finds the first diverging instruction between the two
+  testrt.c         runtime used by the tests
+build.sh           build on Linux / WSL
+build_win.sh       cross-compile the Windows .exe with MinGW-w64
+```
+
+## Building and running (Linux or WSL)
+
+1. Clone and build the decomp once for USA (it extracts your ROM):
+   `python tools/configure.py usa && ninja` inside the zeldaret/ph checkout,
+   with `extract/baserom_ph_usa.nds` in place.
+2. `pip install pyyaml unicorn capstone numpy`, and get the Unicorn 2.1.4
+   headers (`include/unicorn/*.h` from its GitHub repository).
+3. `./build.sh /path/to/ph /path/to/unicorn/include`
+4. Run headless and dump frames:
+   ```
+   build/native/ph-native rom.nds bios7.bin --bios9 bios9.bin --frames 900 \
+       --dump frames/ --dump-every 30 --log 1
+   ```
+   Scripted input: `--press START@400-405`, `--press TOUCH=128,96@200-210`.
+   Audio to a file: `--wav out.wav`.
+   Play in a window: add `--window --save game.sav` (drop `--frames`). Controls are
+   listed at the top of `runtime/src/frontend_sdl.c`.
+
+## How it works, briefly
+
+* Every guest function becomes `void f_<module>_<addr>(Cpu *c)`. Registers live
+  in `c->r[]`; branches inside a function become `goto`; `BL` becomes a C call;
+  returns become `return`. Computed jumps check the return address first, then
+  in-function targets, then continue wherever LR pointed.
+* Overlays share addresses; the dispatcher picks the overlay whose code is
+  resident in RAM (function signature, then whole-overlay fingerprint).
+* Emulated time advances when the ARM9 waits (halt, IntrWait), polls hardware,
+  or spins in loops; the ARM7 and display timing run from the scheduler.
+
+## Widescreen
+
+`--wide 16:9` (or `16:10`, `21:9`, or a number of extra columns per side; the settings menu's Display page
+changes it in the window) renders the 3D scene wider than the DS screen:
+
+* The game's camera is untouched. The 3D engine just stops clipping at the old
+  left/right edges (the x clip planes and the hardware box test are widened), so
+  the centre 256 columns are the normal picture and the sides are real geometry.
+* Both 2D engines are rendered at the wide width too (`runtime/src/gpu2d.c`). Each
+  background is cut 9-slice style: the picture is split at a seam near each edge
+  and the strip next to the seam is repeated outward. The seam is picked per screen
+  by looking for a strip that tiles cleanly with an 8, 16 or 32 pixel period;
+  painted artwork that doesn't tile gets a per-row fill with the backdrop colour.
+  The analysis runs on the DS-width picture recovered from the previous wide frame,
+  so in widescreen there is no extra normal-width render.
+* HUD sprites are grouped into clusters. Small clusters against the left or right
+  edge (hearts, rupees, the Menu button, item buttons) move out to the new edges.
+  Full-width bars at the top or bottom (the Menu and item bars) are cut once, at
+  the column nearest the middle that no piece straddles; the left part slides left,
+  the right part right, and the opening is filled, row by row, with copies of each
+  piece that repeats across a good part of the bar (40% of its width or more), at
+  that piece's own spacing (the item bar's body repeats every 25 px with 32 px
+  pieces), each counting only its own copies as cover. (Moving pieces one by one
+  tore the item bar apart, and filling every row with whatever repeated there
+  stamped its bottles and digits into the gap.) Dialogue
+  boxes, centred menus and tall side panels stay centred.
+* Touches are mapped back: a tap on a moved HUD element reaches the game where it
+  expects it, and a tap in the side fill clamps to the DS column it was copied from.
+* The overworld map draws only the tiles inside the screen corners unprojected onto
+  the ground (ov000:0208a404). A hook in `runtime/src/hle_wide.c` moves those corners
+  outward so objects in the extension don't pop in late.
+* Scenes that use display capture to put 3D on both screens stay at normal width.
+* Cost: about 1.5x the 2D render time of normal width (4.5 ms vs 2.8 ms per frame on
+  the build machine, both screens).
+
+## Single screen
+
+The default window layout (`--single` headless; F1 in the window cycles to the
+two-screen layouts). The question it answers for every scene is "how would this
+look if the game had been made for one screen?", not "where do we put the second
+screen". `runtime/src/single.c` decides from the game state each frame:
+
+* Field, sea and dungeons: the 3D view widescreen with the HUD at the edges; the
+  top screen's map becomes a framed minimap in the top-right corner (hidden in
+  dialogue and letterboxed cutscenes, faded with the picture; faded further
+  while Link is under it). M (or R3) held shows it large; a tap hides or shows it.
+* The opening at sea is one full-screen view from the lower screen's camera,
+  pulled back a little; the unused top-screen renders are skipped.
+* A message on the top screen (Ciela's hints, the Bellumbeck fight) is drawn as a
+  message box at the top of the picture.
+* Maps on the touch screen (memo drawing, sea route): the map full height, the live
+  game view framed beside it.
+* Two-screen menus (Collection, ...): one board the width of the screen, rebuilt
+  from both screens' panels; the top screen's content on the left, what you touch
+  on the right, the Back / exit buttons in the board's corners.
+* File select: one wooden board with the logo on the left and the file list on the
+  right.
+* Scenes with 3D on both screens (title, cutscenes, Cyclok, Eox, ...): the two views
+  are stitched into one tall picture, each half rendered wide enough for the whole
+  to be 16:9, with the HUD at full size at the edges. Crayk's fight is the
+  exception: two cameras, so Crayk's view becomes a round picture-in-picture.
+* Mouse clicks and the controller pointer are mapped back to the DS touch screen
+  through the same layout, so you click what you see.
+
+Composed at 3x the DS pixel scale (1026x576 at 16:9) and scaled to the window.
+
+## Playing without a pointer
+
+`runtime/src/assist.c` turns buttons into the stylus gestures Phantom Hourglass
+expects, measured against the game's own state instead of the screen centre:
+
+* Walking: Link's position on the touch screen comes from the player controller
+  (distance and angle from Link to the stylus), and the screen-to-ground scale is
+  fitted continuously from the ground points the game computes for each touch. The
+  stylus is held where the wanted ground point is, so speed depends only on how far
+  the stick is pushed, in every direction and on every camera. Upward the pen may
+  go right to the top edge (only the Menu / Items corners are kept clear): Link
+  stands ~94 px down and runs from ~82 px, and holding the pen 30 px clear of the
+  top (as before) made a run north start as a walk for over a second. A flick of
+  the stick never reads as a tap: the game answers a touch released within 21 of
+  its frames (PlayerControl `IsTappedNow` and its kin) with a sword thrust, a throw,
+  a pick-up or a talk, so a walk that stops sooner keeps the pen down on Link (he
+  stops in his dead zone) until the game's touch timer (+0x60) is past it.
+* Action button: one list of things Action can act on, from the game's own data:
+  actors by the category the game gives them (people → Speak, liftable creatures →
+  Lift, push blocks → Grab, enemies) and map objects by their map-file type
+  (`runtime/src/mapobj.c` reads `Map/<course>/mapNN.bin` from the ROM at run time
+  and matches the live objects by tile: signs → Read, pots/rocks/bushes/barrels →
+  Lift, chests → Open). The target is the best one in the direction the stick is
+  pushed (else the way Link faces) and is held while it stays reasonable, so it
+  doesn't flicker between neighbours. A prompt above it shows the control and what
+  it does ("[A] Speak", "[Space] Lift", "[×] Read"), drawn in the game's own font
+  (read from the ROM). Signs are read from the front: from behind or the side Link
+  walks round first. With no known target, short probing taps ahead still find
+  doors and other map objects. In dialogue it taps the text box: the message code
+  ignores short taps and taps at the very start of a page or box, so each press is
+  a 6-frame tap, repeated until the page's typing flag (MsgProc +0x122) changes.
+  For questions the answer bubbles are found from their sprites, up/down selects
+  (a gold ring shows which) and the action button picks it.
+* Shops: the wares on the counter are actors (category 0, "IT.." names) projected
+  through the counter camera to targets; the stick moves between them and the
+  Buy/Quit buttons, Action picks (or completes the shopkeeper's line first), Roll
+  presses Quit. The close-up has 3D on both screens, so targets are cached across
+  the alternating frames. Counter places holding no ware (ShopItem id -1) are
+  skipped. In single-screen mode the shop is drawn as a ledger (single.c
+  place_ledger): the shopkeeper cut from the upper view, the game's own message
+  box, and the wares as a list in shelf order with their names (ShopItem enum,
+  ActorShopItem +0x158) and prices. The prices are the game's own: each frame
+  hle_adv_update calls every ware's price function (vtable +0xC0, the seller's
+  prices with any discount) in the game's context. Each ware's picture is the
+  ware itself, cut out of the counter view by its polygon ID: the game gives every
+  ware an ID of its own (46.. on Mercay; the mat is 0), the card's picture carries
+  the ID in its alpha byte (a translucent polygon's over an opaque one's, so
+  potion glass and the treasure's stone are kept), `gpu3d_grab` brings back only
+  the counter's rectangle, and `ware_icon` scales each cut once to the size it is
+  drawn at. The cut is taken when the counter is seen from above with every ware
+  in its place (each found near its target, one ID each), and once more a moment
+  later. The board itself is drawn once and kept (`g_lkeep`): later frames put
+  back what they drew over (`canvas_restore`) and draw only the shopkeeper and
+  her words, until something the board shows changes (`ledger_key`). The blurred
+  counter behind it is a 32x24 picture the graphics card spreads (the main layer).
+  The list's focus, Buy / Put back and the clicks all become the game's own
+  touches (assist.c assist_shop_view / assist_shop_click). The wares are the
+  shop's only while the game's touch-screen mode (0x027E077C) is 25-27 and the
+  counter camera looks down on them: Beedle greets the player in the room first,
+  with the wares already on show through the room's camera, and a picked ship
+  part is shown on a camera of its own (its line stays in the ledger meanwhile).
+* The shipyard. The shipwright's menu is a panel the game holds the field for;
+  panels like it now take the stick (assist.c nav_on, `panel_talk`). Customize is
+  touch-screen mode 21: the part list's three lines are part of the panel's
+  picture, so they become targets read off the touch picture (lavender, the
+  chosen one pale yellow; `shipyard_targets`), the scroll bar gives way to its two
+  arrows, and stepping past the first or last line taps the arrow so the list
+  scrolls under the focus. A second Action on the chosen line taps Attach. In
+  single-screen mode (single.c place_shipyard) the ship - the upper screen's 3D,
+  at its high resolution - is the big picture and the panel stands beside it,
+  with a line counting the ship's matching parts (ItemManager +0x28, the set of
+  each of the eight parts). View Ship (mode 31) turns the ship by a held touch
+  that walks with the stick and zooms by tapping + / - (assist.c
+  ship_view_frame; single.c place_shipview).
+* Blowing. The game's breath detector (main 02015740, 5.8 KB of code) reads the
+  last 1024 microphone samples (8 kHz, 8 bits) and wants what a breath does to
+  the DS's microphone: a peak of at least 126 of 127 and many samples at the
+  rails, with fast zero crossings whose spacing fits one of its tables (three
+  sensitivity tables, chosen by the byte at 0205729C); three passing frames in a
+  row, then it answers with a strength that grows with the crossing rate (255
+  from about 1,900 crossings a second). The port's Blow button used to send noise
+  with a peak of 120, so nothing ever blew; it now sends full-scale noise with a
+  random sign (arm7.c), which reads as 255 every frame. What listens checks Link's
+  place and facing itself: a candle (map-object type 6, class vtable 0x02178D9C,
+  state at +8: 1 burning) goes out from about two units away in front of him.
+  A burning candle is also an Action target ("Blow"; `V_BLOW` in assist.c): the
+  button held is the breath. So is a windmill (map-object type 18, ov019 vtable
+  0x021768EC): its update (ov019 02172e38) spins it up (+0x60, s16) while the
+  breath reaches it (02173148: Link's height within 0.9 units, then ov000
+  020bc4c0 = the breath's strength at that point, in range and in front of him,
+  must be >= 10) and at 0x4B0 sets +8 to 2 (turning for good, when +0x24 is 1) or
+  1 (slowing back to 0). A windmill not at state 2 is a "Blow" target. During
+  "Mash to shout" a steady mash (meter >= 150 of 255) sends the full-scale signal
+  too, so the breath detector hears it (the dusty chart asks for a mash). The harness can play other signals as the
+  microphone (`micwave MODE PERIOD AMP JITTER`).
+* Drawing panels (assist.c `draw_scene_now`, single.c `draw_surface_pen`): the
+  game's touch-screen mode word (DTCM 027E077C) is 59 while the Cyclone Slate
+  waits for a symbol (60 once read) and 54 while the field and dungeon overlays'
+  drawing panel is up (ov026 02172f28, ov014 0212e85c and ov032 02181c60 open it
+  with the same calls and go 54 -> 55 -> 1, as the Slate goes 59 -> 60; the number
+  sign and crested doors are expected to be these, not yet seen in play). There the
+  stick moves a ring pen (from the middle), Action held draws, Roll presses the
+  panel's Back (bottom-left), with a legend at the bottom.
+* The title (single.c `title_view`): the logo, "Touch the screen!" and the
+  copyright line are all 3D (both engines show only the 3D layer and engine B's
+  capture of it). The two screens' cameras don't continue each other, so the
+  stacked halves showed a seam; now the upper camera's shot alone is the picture,
+  rendered as wide as the canvas and pulled back (clip x/y scaled by 1/1.5, as the
+  opening at sea), only the upper screen's renders are made (`g_3d_skip_parity`),
+  and it is shown at the high resolution (`place_view`, also used for the opening
+  now). The port letters "Press [action] to start" (the action button: Start
+  alone doesn't pass the title) and the copyright line in the title's style
+  (`styled_text`: the game's font, a grown outline, a top-to-bottom shaded fill).
+  `PH_TITLESTITCH=1` restores the old stacked view, `PH_TITLEZOOM` the pull-back.
+* The end of the game (verified on complete100): boss_last2 is the battle with the
+  Ghost Ship at sea (its map has an island.ilb and one entrance; `goto 50 0 0`
+  works from the open sea, not from a dungeon). Its course name isn't "sea", so the
+  sailing controls didn't apply there; `course_sea()` now includes it (steer, fire
+  at the eyes on the hull, jump). Sailing into the Ghost Ship (actor GOC2; on
+  complete100 at about (-8.5, -55.5) in the south-west sea, east of the reef)
+  starts boss_last3 (record: course 51, +8 1, +0xC 0x18), Linebeck possessed:
+  Bellumbeck. Its last phase turns his back to the upper screen; the presentation
+  shows it as the stitched view (the two cameras don't fit one camera).
+  Harness: `playthrough.py --only finale`.
+* Bellum's hourglass, measured on Bellumbeck: touching the icon puts up a frame
+  (four 32x32 corner sprites at 16,34 / 207,34 / 16,127 / 207,127); a figure eight
+  drawn inside it in one stroke over 40-60 frames stops time (21 of 21 trials; an
+  eight that leaves the frame (y 30..162) failed half the time). Early in the fight
+  the game can ignore the first eights, so the port draws again while the frame is
+  still up (up to 8 times, 30 frames apart): time stopped within 200 frames in
+  every trial. The port's taps and stroke are played one step every frame from
+  `hourglass_frame` itself (other branches skipped frames, and the grab logic took
+  a half-drawn stroke for holding on). With no sphere left the icon is greyed
+  (its 32x32 sprite on palette 1): no prompt then, nor while a message is up.
+* Bellum's hourglass (assist.c `hourglass_frame`, boss_last1): a sprite group in
+  the bottom band of the touch screen, away from the Menu / Items corners, is
+  taken as the hourglass icon; "Stop time" shows above it. The Map button (D-pad
+  down, swallowed while the icon shows) taps it and, 20 frames after the pen is up,
+  draws a figure eight in one stroke (top, down the left, through the middle,
+  round the bottom, back up: x = 128 + 42 sin 2t, y = 96 - 66 sin t). A mouse or
+  pointer touch on the icon gets the eight the same way. Not yet seen in play:
+  the icon only appears once Ciela hands Link a Phantom Sphere.
+* Molida's shooting range (assist.c `range_frame`, isle_pluck map 11, Romanos =
+  actor PNTM, brave 77/81): ghost cut-outs are actors HGTM (10 points), girls RGTM
+  (-50); waiting ones sit at x -230. +0x204 is a cut-out's state (1 sliding in
+  edge-on, 2 turning to face, 3 standing, 4 sliding facing, 5/6 turning away and
+  leaving, 9 hit), +0x78 its turn (0 = facing). The stage is on the upper screen;
+  a tap on the lower one fires an arrow along the line from Link to the tap. The
+  port keeps a sight on the stage (stick: left/right), snaps it to an open ghost
+  within 0.11 rad of its line, and Action taps toward it (5 frames down, then up),
+  ahead of a moving ghost by its speed times 13 frames (28 when the bow is not up
+  yet: the arrow lands ~12 frames after a tap with the bow raised, ~33 without).
+  A girl within 0.07 rad in front of the sight turns it red. Harness: a bot by
+  buttons hit 36 ghosts in one game (`playthrough.py --only minigames`).
+* The selection highlight (single.c `focus_ring`): a rounded gold border with a dark
+  edge, a soft glow and a faint warm tint inside, and gold corner brackets that
+  breathe out and in (about two seconds a breath); drawn by `rr_band`, an
+  anti-aliased rounded-rectangle band by signed distance, straight into the canvas.
+  Used for menu buttons, answer bubbles and the settings menu's rows.
+* Menu navigation (assist.c): a direction prefers the nearest button lined up with
+  the current one (their spans across the move overlap), others by along + 2.5 x
+  across. The file list: each file is one target (all pieces in line with its
+  number tab, 12x24 at the left edge), the "File Selection" sign is none, and once
+  a file is chosen the files drop out and the ring starts on Start. WFC Setup is
+  hidden while it slides in too (matched by size and height). B on the name
+  keyboard deletes a letter. The pause screen's targets carry the widescreen shift.
+* Free camera (assist.c `hle_camera_update`, Settings > Gameplay, off by default):
+  ov000 02087040, the camera's update, runs its active controller (+0x160), which
+  places the camera (+0x260), its look-at point (+0x26c) and its matrix (+0x1c:
+  columns right, up, back; the fourth row the position in camera space,
+  -axisᵀ·pos). It is wrapped (recomp/hle.txt) and, on land in plain play, the
+  result is swung round the look-at point by the player's yaw and raised (up to
+  +30°, 80° at most, 130% distance) or lowered (down to 13° less, 78% distance),
+  the matrix rebuilt the same way; the game's culling, the stick's pen (walking
+  follows the view) and the port's projections all go through it. It applies only
+  to the controller that ran in play, keeps its angle through dialogue and eases
+  out (weight, 0.18 a frame) for scenes, the pause screen, menus, the title and
+  the sea. Right stick (pad) or I J K L.
+* "RUB!" bubble (texpack.c `builtin`): the bubble when ice or gels stick to Link is
+  three 3D textures; two are replaced by port-drawn ones (by their hash, ahead of
+  any texture pack): the arrows with "SHAKE!" instead of "RUB!", and a thumbstick
+  (controller prompts) or a left / right key (keyboard prompts) in place of the
+  stylus. Drawn at 4x; nothing from the game's files.
+* The pause screen is found by its stripes (twelve 64x64 sprites of one tile over
+  the screen) with 0x02058EFC = 0: the flag tried first, 0x02060B9E, stayed 0 when
+  Start came with the Menu bar or the map open. Over the Salvage Arm the pause has
+  only Continue, a sprite button in the stripes' palette, found among the sprites
+  (`pause_sprite_buttons`); at sea the stripes are left alone (that screen is built
+  through the display capture: hiding them cut its button in half). The Salvage
+  Arm and fishing hand the stick to the pause screen meanwhile.
+* Widescreen bars (gpu2d.c `obj_layout`): a sprite bar across the screen is split
+  and its gaps filled with copies of its most repeated piece. That was done for one
+  row only, and a button over the bar counted as covering it, so the Menu bar's top
+  edge had holes beside Collection and Sea Chart. Now every row of the bar is filled,
+  and only the row's own pieces count as covering it.
+* The pause screen (Start): two flags change together only there (0x02060B9E = 1,
+  0x02058EFC = 0, in play). Its buttons share their palette with twelve 64x64
+  stripe sprites that dim the field (every other line dark: a dim on the DS's own
+  screen, broken lines scaled up), so the button finder saw one screen-sized panel
+  and nothing to focus. Continue and Save and Quit are given as targets (stick /
+  D-pad, Action; B is Continue), the stripes are hidden and the field (its captured
+  picture, the lowest background) darkened instead (gpu2d.c `g_dim3d`), and the
+  corner map and HUD stay off. "Save your progress?" is answered like dialogue.
+* The title: the title object (pointer at 027E0E20) stays set after the title, and
+  lives through the opening replayed after Save and Quit or when the title idles;
+  the title layout is used only with its type's table at +0 (0x021897D8) and the
+  logo up (+0x14 not 0), else the opening's view. The port's title lettering
+  (outline grown by a disc search) is made once per text and size and kept: built
+  every frame it held the title to ~15 fps at 1440p.
+* Effects made for 4:3 (single.c `edge_cover`): in a letterboxed scene (window 0
+  with a top and bottom band), a sharp break in one column of the widened sides on
+  70% of the rows, on both sides at mirrored columns (the edge of a model in front
+  of the camera; a break on one side only is the scene's own and is left alone)
+  counts (3 frames to start, 20 to end; `PH_NOEDGECOVER=1` turns it off). A model
+  that ends just short of the wide picture's edge (the flashback's swirl: 3 px) has
+  only that strip filled, with its own colour row by row; one that ends near the DS
+  screen (the opening's paper story: 40 px in) has the sides closed with the
+  letterbox black. (Closing the sides for the swirl was the "4:3 now and then" of a
+  playtest.) Houses and floors close and open with an iris that is a black 3D model
+  with a round hole, as big as the DS screen: outside cutscenes, when on both sides
+  the rows where the widened side shows something have black just inside the DS
+  screen's edge (80% of them), the iris is on (1 frame to start, 12 to end). Its
+  hole is measured on the rows where both of its edges are inside the DS screen
+  (`iris_fit`: chord c on row y gives c² + y² = 2·y·cy + (r² − cy²), a line fitted
+  over those rows, rows shortened by dark scenery dropped) and carried across the
+  sides, black outside the circle and the world inside it, instead of a 4:3 frame;
+  the corner map and the port's HUD step aside meanwhile. `PH_EDGELOG=1` logs the
+  decisions. No trigger in normal play on four saves (walking 1,200 frames each).
+* Top-screen message boxes (single.c `message_box`): the box is the biggest lit
+  patch of the upper screen's 2D picture when other things share it (in
+  Bellumbeck's fight a black backdrop and a chart's markers came along before);
+  the black behind its rounded corners is cleared.
+* The Collection with its screens swapped (touch-screen mode 31) uses the same one
+  board as the Collection (it fell to the field's "panel" before and showed only the
+  lower screen).
+* Rumble (frontend_sdl.c `rumble_frame`, Settings > Controls, off by default):
+  Link's health (PlayerManager 027E0FBC +2) dropping shakes every open controller
+  (harder for more damage, 0.6 s when it reaches 0); the ship's cannon (assist.c
+  `sea_cannon`) sends a short pulse.
+* Importing a save (ipc_card.c `save_import`, Settings > Game; control `import
+  PATH`): 512 KiB raw, Action Replay .duc ("ARDS" header first: the last 512 KiB
+  are taken) or anything 512 KiB plus a footer (.dsv). A 256 KiB file and an empty
+  one are refused. The profile's save becomes `<save>.bak`, the data replaces
+  g_save (marked dirty), the resume state is forgotten and the program restarts
+  (the save is written on the way out).
+* The real microphone (`runtime/src/hostmic.c`, Settings > Sound, off by default):
+  SDL captures the default microphone at 8 kHz mono; each sample the game asks
+  for (touch-screen controller channel 6, about 134 a frame) is the next one from
+  a ring buffer, multiplied by the sensitivity (x2 / x6 / x18: the DS amplifies
+  its microphone far more than a PC does) and clipped to 12 bits. The game's own
+  detector decides. While a button blows or shouts, the button's signal is used.
+  `PH_MICWAV=file.wav` (16-bit mono 8 kHz, looped) plays a recording as the
+  microphone, also headless, for tests.
+* Marking a picture (the torch painting in Astrid's basement on the Isle of Ember;
+  assist.c `assist_mark_scene`, single.c `place_mark`): the painting is a map
+  object of its own class (overlay 20, vtable 0x02178884; state at +8, marks made
+  at +0x64, their places from +0x70). Action in front of it is "Check"; while the
+  game waits for marks (state 4) the scene is drawn as two framed pictures side by
+  side - your map, with the notes you took, and the painting - with a ring cursor
+  on the painting. The stick moves the cursor, Action puts a mark where it is (the
+  game places a mark when the pen lifts, so each press is a short tap), and the
+  three pips fill. The mouse clicks the painting directly.
+* Sailing: the stick steers in real time. The ship's own route (the list of points
+  it sails along, which the chart's pen writes; pointer at ov015 bss 0218EE9C) is
+  rewritten every frame as a short line from the ship toward the stick's direction
+  (relative to the camera), so the ship turns and sails as it would along a drawn
+  route, and docking at an island's harbour still happens by sailing into it. With
+  the stick released the line follows the ship's heading; Slash clears the route
+  (the ship coasts to a stop) or starts it again; a route drawn on the chart is
+  followed until the stick moves. From a standstill the game only sets off along a
+  route that starts roughly ahead (pushed sideways or back the ship sat still), so
+  until it has way on (+0x78 < 0.02) the line turns at most 0.5 rad from the bow.
+  Sailing speed (settings: 1.5x, 2x): at sea the ship's position is gPlayerPos
+  itself (0x027E0F94; poking it moves the ship, the ship actor's copies follow), so
+  each frame the player sails, part of the game's own step is added again; steps of
+  a unit or more (warps, docking) are left alone. Action fires the cannon (a tap on the enemy
+  nearest the middle of the view, else ahead); Roll presses the jump button. The
+  The game never turns its sea camera by itself (camera +0x226 stays at the yaw the
+  sea was entered with), so while the player steers the hook sets it: behind the
+  ship's heading (+0x8C + 0x8000), eased, plus the orbit. Leaving port the game
+  opens the chart for a route; it is closed at once (its Back button, once per
+  arrival at sea, only while no route exists). The
+  right stick (Q/W) orbits the camera: the sea camera's controller (ov000 0209d504)
+  places the camera from its look-at point and angles and builds the view matrix,
+  so the yaw angle is offset while it runs (an HLE wrap) and the game's culling and
+  touch mapping see the turned camera too.
+* Items: the item button tapped uses the item at once (R held + a tap at the target
+  in front). Held, R stays down (the game readies the item and pulls the camera
+  back) and the stick aims: for the boomerang the pen goes down on Link and follows
+  a point the stick moves over the ground (0.13 units a frame at full tilt: 30% up
+  after a playtest) (projected through the camera each frame,
+  so the camera's movement doesn't bend the path); for the bow, hook, hammer, bombs
+  and shovel a reticle on the ground does, and release taps there. R is kept for
+  24 frames after the release, or the item is put away before it fires. Bombchus
+  are steered on the map, which the game moves to the touch screen and zooms in on
+  Link: the pen waits for the bombchu's icon (16x16 sprite, tile 145), draws from
+  it, and on release R stays held until the GO! button (left of GO!/CANCEL) has
+  been pressed.
+* The port's HUD (single-screen, `draw_field_hud` in single.c, icons drawn for the
+  port in `tools/hud/icons.py` -> `runtime/src/hud_icons.h`): a Map button (presses
+  D-pad down, which opens the map on foot and the chart at sea) and a Hide/Show
+  button for the corner map beside it, and at sea a panel with the sailing controls
+  (steer, stop/go, cannon, jump, camera) showing the buttons of the device in use;
+  words while slow or just out of port, buttons only once under way. Mouse clicks on
+  them are handled by `single_click` before they reach the game. At sea the corner
+  map sits at the top of the right edge (the ship's Go / Stop panel stands below
+  it) and stays up through talk and the spyglass view, as the DS's upper screen
+  does: finding an uncharted island (Ciela's "added it to your chart") shows the
+  chart while she says it.
+* Partners. Goron Temple and Dee Ess Island have a second player character,
+  Gongoron (`gPlayerControlDatas[1]`, 027E0FD8 +4; the one in control is
+  `gPlayerControlData`, 027E0FCC). `PlayerLink::vfunc_7c(character, immediate)`
+  (ov014 0213f504) asks for the hand-over; the game makes it on its next update
+  when `func_ov023_02178058` allows. Gongoron rolls with the stick (the walking pen,
+  as on foot): checked in the Goron Game and, handed over by the harness, in the
+  temple. The harness has `partner N [1]` for this and `teleport X Y Z` (Link's
+  own `Teleport`, vtable +0x34) to reach places in a dungeon.
+  The player's switch: once Gongoron has joined (Goron Temple B1, after the Hinox),
+  the touch screen shows a round button at the top centre (32x16 sprites at x 112,
+  y 0 and 16). `assist_partner_icon()` finds it there (dngn_power / boss_power, play
+  mode only) and tells who is played (gPlayerControlData 027E0FCC is Link's record,
+  `*(*027E0FD8)`, or Gongoron's); the switch key (KB_PARTNER, default R; PB_PARTNER,
+  default D-pad up, which then isn't the DS's Up) taps that button, so the game's own
+  allow-check and hand-over run. single.c draws the key beside the button. The game's
+  line about "clicking my icon" (power 121) names the key ({K:partner} / {PARTNER}).
+* Name entry: the keyboard's keys are background tiles, so their centres are listed
+  (`k_name_keys`); typed characters (SDL text input) become taps, with Shift first
+  for a capital (Caps and Shift tracked from every tap on them); on pads the keys
+  join the focus targets. The screen is recognised by its five 32x18 tabs.
+* File screen: Nintendo WFC Setup is hidden (its sprites are skipped by the 2D
+  renderer via `g_obj_hide`), is no focus target, and touches on it are dropped.
+* Crash reports: a fatal stop writes `crash-<date>-<time>.txt` (message, course and
+  map, frame, recent functions, the last 300 frames of input) and a copy of the
+  save next to the save file, and shows a message box. `pointer-log.txt` there
+  records each mouse / pad-pointer touch with where it happened.
+* Holding on (push blocks, anything Link grabs rather than lifts): Link first lines
+  up with the middle of the nearest face and turns to it; the pen then stays down
+  from the moment he takes hold, and the stick slides it from the grab point (never
+  fast enough to be a sword stroke) to push or pull, a tile at a time while held.
+  Action or Roll lets go ("Let go" shows above him): the game only lets go on a
+  fresh touch elsewhere (lifting the pen is not enough, and a touch behind Link is
+  read as a pull), so a short tap to Link's side follows the pen-up.
+* Gestures: slash (a curved stroke in front of Link), spin attack (a circle around
+  him, 1½ turns, kept out of the edge band), roll (a scribble in the screen-edge
+  band in the rolling direction, which is what the game's roll detector wants),
+  item (R held + a tap at the target). The pen is lifted first when the stick was
+  walking, so a gesture is always a fresh stroke.
+* Menus, bars, file select: the touchable things are found from the touch screen's
+  sprites (tight boxes of their opaque texels; panels, containers and labels folded
+  away) and background-tile buttons; the D-pad/stick moves a focus ring between
+  them by direction and the action button taps the focused one, B the corner back
+  button.
+* The map (D-pad down): a pen cursor stands in for the stylus. The stick moves it
+  (slow near the centre for detail, fast at the rim), Action held draws (and presses
+  the map's buttons under it), Slash switches between the map's pen and eraser, Spin
+  draws a straight line (first press marks the start, second draws to the cursor),
+  Roll cancels a line or closes the map. A legend beside the map shows the buttons.
+  The mouse still draws directly.
+* Carrying (pots, rocks, the Boss Key): "Throw" shows above Link; Action throws at an
+  enemy in front or well ahead; roll sets it down (a tap at Link's feet).
+* "Look at your map" in messages (the little DS icon with its top screen lit, code
+  01:15): drawn as the control that shows the map (a D-pad with the down arm lit on
+  pads, the M key on the keyboard); D-pad down (or M) shows the map while held.
+* DS gimmicks: the microphone (the game samples it constantly) gets loud noise while
+  "blow" is held; the lid closes on C / Back+Start.
+
+The control protocol has `assist NAME VALUE`, `targets` and `tgt` (the action target and nearby typed map objects), and `tools/harness`
+has a `nopointer` scenario that plays this way.
+
+## In-game text for the PC controls
+
+Phantom Hourglass explains its controls in dialogue: "tap the door", "slide the
+stylus", "say something into the Mic", "close the DS", "look at the top screen".
+`runtime/data/dialogue.txt` rewrites those pages for the port. Each rule names a
+page of a message (three lines, as the message box shows them) by file, message
+number and the CRC-32 of the page in the ROM, and gives the new lines for keyboard
+and mouse and, where it differs, for controllers, with button tokens (`{A}`,
+`{RT}`, `{L3}`, ...) that become Xbox names or PlayStation symbols (× ○ □ △, L1, R2,
+...). About 90 pages are rewritten: the sword lesson, items, doors, map notes,
+sailing, fishing, the Salvage Arm, the microphone and lid puzzles, menus.
+
+The rules hold only text written for the port. `runtime/src/dialogue.c` applies
+them when the game loads a message file (`BMGGroups::Load` is wrapped): the file is
+copied to port-owned memory at 0x0B000000 with the text section rebuilt, and the
+game's record of the file is pointed at the copy (its own heap copy is left for it
+to free). A page whose CRC doesn't match (another language or revision) stays as it
+is. There is one copy per control scheme, and the loaded files follow the device
+the player last touched: a key or mouse button switches the text to keyboard and
+mouse, a controller button or stick to that controller's names.
+
+Keyboard keys are tokens too: `{K:slash}`, `{K:action}`, `{KU:action}` (upper case),
+and phrases for the walking keys (`{K:movekeys}` "arrow keys" / "WASD keys",
+`{K:movekey}`, `{K:downkey}`), so when the player changes a key on the settings
+menu (Controls > Keyboard keys, `runtime/src/keybind.c`) the text names their key;
+the keyboard copies are rebuilt when a key changes. The port's own prompts
+(`single.c`) name the bound keys the same way.
+
+`python3 tools/dialogue/dlgtool.py check` checks every rule against your ROM: the
+CRC (`--fill` writes it for new rules), that the page's message codes (pauses,
+events, answer choices) are kept in order, and that each line fits the message box
+in the game's font for every scheme. `--show FILE` writes old and new side by side
+for review (game text: keep it out of the repository). `PH_DIALOGUE=0` shows the
+game's own text; `PH_DIALOGUE=<file>` loads rules from a file instead of the built-in
+ones.
+
+## Temple of the Ocean King timer
+
+The sand timer only shows on the game's map screen, which the single-screen layout
+turns into the corner map (small, and gone when it is hidden), so the port draws it
+under the hearts too, pulsing red in the last minute. It is the frames left at +0xB4
+of a 0xC4-byte heap object (a UnkStruct_02035064, vtable 0x02057AE0; +0xB8 is the
+copy the map shows); `assist_tok_timer` finds it by scanning main RAM while the
+course is `dngn_main` and checks it each frame. (Found with save states: poke each
+candidate, look, load the state, try the next.)
+
+## 3D on the graphics card
+
+The high-resolution 3D picture (single-screen layout, 2x to 8x) can be drawn by the
+graphics card (`runtime/src/gl3d.c`, OpenGL 3.3, the default) or by the software
+renderer (`gpu3d.c`, up to 4x). The GPU renderer draws the same polygon list with
+the DS's rules: 6-bit colour math for modulate / decal / toon / highlight, alpha
+test, translucent blending that replaces where nothing was drawn yet, translucent
+polygon IDs that never draw twice on a pixel (stencil), shadow volumes (stencil),
+w-buffering, depth-equal decals, fog and edge marking (a post pass), and the DS's
+anti-aliasing as multisampling (4 samples at 2x, 2 at 3-4x). Textures are decoded
+once by the DS decoder and kept on the card by hash. While something needs the
+picture in memory (the software presentation, a scene that cuts pieces out of it)
+it is read back into the same buffers the software renderer fills, so the 2D
+composition doesn't change; otherwise it stays on the card (next section).
+The card is told only what changed from one polygon to the next (`GS` in gl3d.c:
+uniforms, masks, stencil and blend state, the bound texture), which takes a
+picture from about 25,000 OpenGL calls to a few thousand.
+The DS-resolution picture the game itself sees (display capture, two-screen layouts)
+is always the software one. No GL library is linked: functions come from
+`SDL_GL_GetProcAddress`; any failure falls back to software. `PH_GL3D=0` forces
+software (for comparisons). Against the software renderer the two pictures differ
+only along anti-aliased edges and by a texel's rounding here and there.
+
+## One camera for two-screen scenes
+
+Fights and set pieces the DS shows across both screens render the top and bottom
+halves on alternate frames with the camera tilted between them. Stitching the two
+pictures leaves a crease and 30 fps halves. With `g_3d_union` (gpu3d.c, set by
+single.c's "one camera" context) each list's clip matrix is widened and moved into
+a shared view (`x' = x / sx`, `y' = (y -+ cy w) / sy`, default 2, 2, 1; the game's
+box tests follow, so both lists hold the whole scene). Each frame the picture is the
+lower half's list plus what only the upper list has (keyed by pre-clip texture
+coordinates), mapped into the lower view by a 4x4 clip-space matrix fitted each
+frame on polygons both lists share (median error ~0.2 px; outliers dropped in a
+second pass). If most shared polygons don't fit (two unrelated shots, like the
+shop), the scene falls back to the stitched halves until the course or map
+changes. `PH_UNION="sx,sy,cy"` overrides the framing; `PH_UNIONDUMP=frame` dumps
+both lists.
+
+## The composed picture as layers
+
+In the SDL frontend the main picture (the HD field view, or the touch screen) is a
+texture of its own, scaled by the renderer; the canvas holds only what the port
+draws over it, premultiplied (lerp_px blends the alpha byte too, so drawing on a
+transparent canvas is exactly "over"). Screenshots, thumbnails, the lid effect and
+the harness get the flattened picture (`flat()`). Renderers without custom blend
+modes get the old opaque canvas. `PH_COMPPROF=1` prints the composer's time per
+part; F10 shows a breakdown per frame.
+
+## The window drawn by the graphics card
+
+`runtime/src/gl3d.c` (`glshow_*`) also draws the window: an OpenGL 3.3 context on
+the game's window, shared with the 3D renderer, so the high-resolution 3D picture
+never has to leave the card. Per frame:
+
+1. the 3D renderer draws into one of two output textures (front / back, as before);
+2. `gpu2d_hd_gl` sends what the 2D engine knows about each DS pixel - what kind of
+   pixel is on top, the layer under it, blend factors, master brightness (two
+   256x192 textures) - and a shader rebuilds the DS's composition at the high
+   resolution on the card (`k_comp_fs`, the same 5-bit arithmetic as the software
+   `hd_band`);
+3. the frontend draws that texture as the main layer, then the port's overlay
+   (premultiplied) over it. Only the parts of the overlay that changed since the
+   last frame are uploaded (`single_overlay_dirty`: per 16-row band, the span of
+   columns touched this frame or last);
+4. the menu, the two-screen layouts, the pointer and screenshots use the same
+   few calls (`tex_put`, `tex_draw`, `fill_rect`, `frame_read` in frontend_sdl.c).
+
+Before, every frame went card -> memory (`glReadPixels`, ~12 MB at 6x) -> a
+software rebuild of the composition -> two full-window texture uploads through
+SDL's renderer. Pictures are identical in both paths (compared pixel for pixel
+over a scripted sequence of scenes, on Linux and under Wine).
+
+A scene that needs the picture in memory (the shop ledger, the marking scene, the
+one-camera boss view, screenshots, save-state thumbnails) calls `gpu3d_hd_need()`:
+pictures still on the card are fetched at once (`gl3d_fetch`), and the renderer
+reads back for the next 20 frames.
+
+SDL's renderer remains as the fallback (no OpenGL 3.3, or Settings > Display >
+Window drawn by > Compatible, or `PH_GLSHOW=0`); it shares the overlay's partial
+uploads. V-sync (Settings > Display, on by default) is adaptive where the driver
+has it; fast-forward switches it off while held.
+
+Two costs found on the way, both in every frame of the earlier builds: the
+frontend asked `single_canvas()` for the canvas size, which flattened the whole
+picture in memory each time (now `single_size()`); and the save-state thumbnail
+flattened it once per thumbnail pixel.
+
+## Where a frame's time goes
+
+`perf.h` / `prof.c`: every part of a frame is timed (game, 2D, 3D, card draw,
+card read, HD picture, screen, upload, show). F10 shows the parts on screen, and
+while playing the window build appends a line every 10 seconds to `perf-log.txt`
+next to the save: where the player is, frames per second and the parts in
+milliseconds, under a header with the processor, the window and canvas sizes,
+the 3D resolution and who draws the window. `PH_NOPERFLOG=1` switches it off;
+`PH_HOSTPROF=1` prints the same to the console.
+
+## No thread-local variables in the renderers
+
+The 2D engine and the 3D rasteriser draw in bands on the worker pool. Their
+per-band working state (line buffers, column slicing, affine reference points,
+the anti-aliasing edge tests) used to be `__thread` variables. MinGW-w64's GCC has
+no native thread-local storage on Windows: every use becomes a call to
+`__emutls_get_address`, and these are used per pixel. At sea that made the
+Windows build's 1x 3D take 16.5 ms a frame against 3.3 ms on Linux (the picture
+at any resolution needs it, so lowering the 3D resolution barely helped). The
+state is now a struct passed along (`Line2` in gpu2d.c, `Band3` in gpu3d.c), one
+per band; pictures are identical. To check a Windows build:
+`x86_64-w64-mingw32-objdump -dr build/win/rt_gpu2d.o | grep -c __emutls` should
+print 0.
+
+## Fallback for code the recompiler missed
+
+A call or jump to an address with no recompiled function (code the static scan
+missed, a computed jump into the middle of a function, code built at run time) no
+longer stops the game: `runtime/src/interp9.c` runs it on an ARM946 interpreter
+(Unicorn) until it returns to the caller. When the interpreted code reaches the start
+of a recompiled function, that function runs natively and the interpreter carries on
+at the return address; SWIs go to the runtime's own; time moves on every 50,000
+instructions, so wait loops see their interrupts. Each address is logged once
+(`fallback: ...` in the log). Test: `PH_INTERP=addr,addr` forces recompiled functions
+onto the interpreter; with eight of the most-called main-program functions forced
+(ARM and Thumb, some calling back into native code), a dungeon walk ends at the same
+frame and position as the native run, the picture differing only in animation phase.
+
+## Save states
+
+F5 saves, F8 loads, F6 / F7 choose one of ten slots (also on the settings menu's
+Game page). A state is the whole machine at one moment. It is kept in memory and in
+`states/slot-N.phst` next to the save file (about 6 MiB each), so states outlast the
+run; closing the game during play keeps the moment as `states/resume.phst` ("Continue
+where you quit" on the Game page; the game's own next save, half a minute or more into
+a run, deletes it, since it would then be older than the save). States never touch
+the cartridge save. `runtime/src/state.c` copies memory rather than describing every
+part of the console:
+
+* The game and the runtime are linked between two markers (`snap_begin.c`,
+  `snap_end.c`; order in `runtime/link_order.mk`), so all their globals (VRAM, I/O,
+  the ARM9 registers, GPU command lists, sound, timers, the overlay and dialogue
+  state) are one range of memory. The window, menu, settings, key bindings, harness
+  link, worker threads and file caches are linked after the end marker and are left
+  alone. Scratch buffers the 3D renderer redraws every frame are cut out.
+* Guest threads run on host stacks (`threads.c`). They switch with GCC's
+  `__builtin_setjmp` / `__builtin_longjmp` (the compiler spills every live register
+  around them) and a few instructions that start a thread on its own stack, so a
+  parked thread is entirely in its stack memory. A state copies each stack from its
+  saved stack pointer up; on Windows the TEB's stack range is switched with the
+  thread, as Windows fibers do.
+* Main RAM and the threads (their records and stacks; the game's main thread too)
+  live in the arena (`arena.c`), a fixed address range (0x5F0000000), and the program
+  is linked at a fixed address (Linux `-no-pie`, Windows `--disable-dynamicbase`),
+  so a state's host addresses mean the same thing in the next run of the same build.
+  The stack protector is off: its canary changes every run and the copied stacks
+  hold the old one. The few host pointers in the copied memory that belong to the
+  run (Unicorn's handle, the ROM, the dialogue rules, the dispatch chains) are
+  registered with `state_keep` and keep this run's values. Each file names the build
+  (marker and function addresses, sizes); another build's files are refused. If the
+  arena's range is taken, states fall back to lasting only for the run.
+* The ARM7 runs on Unicorn: its registers are saved with `uc_context_save` (the
+  context's bytes go in the file); its memory is the runtime's own arrays.
+* Loading runs on a spare stack, copies everything back and long-jumps into the
+  thread that saved, which returns from the save call a second time. A state isn't
+  taken or loaded while the game is writing its save.
+
+The harness has `state save N`, `state load N`, `state req save|load|quit|resume N`
+(the keys' path) and `state scan` (lists words in the copied memory that point into
+the heap: the check for new per-run pointers; files are written in `--control` runs
+only with `PH_STATEFILES=1`). Tests: save, play 300 frames, load, replay: identical RAM
+and picture; the same across two runs from a file, on Linux and on the Windows build
+under Wine.
+
+## Playtest harness
+
+`tools/harness/` drives the port (and the melonDS reference) through `--control`,
+a line protocol on stdin/stdout (`run N`, `touch X Y`, `keys ...`, `peek`/`poke`,
+`shot`/`shots`, `warp COURSE MAP ENTRANCE`, ...; see `runtime/src/control.c`).
+Scenarios load a save, walk, fight, open menus, and checkpoint the game state and
+screens; `run.py` compares the port with melonDS at those checkpoints and writes an
+HTML report. `single_tour.py` saves the single-screen picture of every save and
+every boss fight (warped to directly) for review. Saves go in `build/saves/`.
+
+## Reproducible runs
+
+The DS clock follows the host's local time, and the game reads it, so two runs on
+different days (or machines in different time zones) can diverge. `--rtc
+"2026-10-14 08:00:00"` starts the clock at a fixed time and advances it with
+emulated time; with it, Linux and Windows builds produce identical frames.
+
+## Debugging aids
+
+All off by default; set the environment variable to enable.
+
+| Variable | Effect |
+|---|---|
+| `PH_POLYLOG=<frame>` | list the 3D polygons rendered (and rejected) around that frame |
+| `PH_WAITLOG=<a>-<b>` | trace IRQs, halts and thread switches for frames a..b |
+| `PH_PEEK=<addr,...>@<a>-<b>` | print guest words at each VBlank (same flag on `tools/ref/ref`: `--peek`) |
+| `PH_WATCH=<addr>` (+`PH_WATCH_FROM=<frame>`) | log ARM9 writes to a main-RAM word with the functions that ran |
+| `PH_DUMPAT=<frame>` | dump OAM / I/O / palette / VRAM / main RAM to `build/` |
+| `PH_FORCEBG=<hex>` / `PH_LAYERS=<hex>` | force on / mask 2D layers per engine |
+| `PH_TIMESTAT=1` | ARM9 busy / idle share of each 300 frames |
+| `PH_VPAD="A@100-110,LX=0.8@200-300"` | drive a virtual controller (window mode) |
+| `PH_IRQCOST=<cycles>` | emulated cost of an ARM9 interrupt entry (default 512) |
+| `PH_DIALOGUE=0` / `=<file>` | the game's own dialogue / dialogue rules from a file |
+| `PH_DLGLOG=1` | report dialogue rules whose page didn't match the ROM |
+| `PH_DEVICE=kbm\|xbox\|ps` | headless: which controls the in-game text describes |
+| `PH_SPULOG=1` | sound capture and channel 0-3 registers once a second |
+| `PH_GLSHOW=0` | the window through SDL's renderer instead of OpenGL |
+| `PH_MICWAV=<file.wav>` | a recording (16-bit mono 8 kHz) played as the microphone |
+| `PH_MICLOG=1` | how many microphone samples the game takes |
+| `PH_LEDGERLOG=1` / `PH_LEDGERFULL=1` / `PH_LEDGERDUMP=<dir>` | the shop ledger: its state and kept frames / redraw it whole every frame / write what it grabs from the two views |
+| `PH_NODIRTY=1` | upload the whole overlay every frame (to compare against the partial uploads) |
+| (harness) `hostkey NAME 1\|0` | a key pressed / let go in the window as the keyboard would (SDL key names such as `-`, `=`, `F9`; with `PH_CONTROL_WINDOW=1`). Sound can be checked with `SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE=out.raw` (what the speakers would get, after the volume) |
+| (harness) `minisize N` | the corner map's size, 0 smallest .. 4 largest (2 normal), as Settings > Display > Corner map size sets it (settings.ini `corner_map_size`) |
+| `PH_ONECAM=0\|1` | force two-screen fights to two halves / one camera for this run |
+| `PH_WFC=1` | keep the file screen's Nintendo WFC Setup button (it opens now; backing out still stalls) |
+| `-DST_CALLTRACE` (compile flag) | crash reports list the last 256 function entries |
+| `PH_GLDBG=1` | say why a frame's high-resolution picture wasn't composed on the card |
+| `PH_WINSIZE=<w>x<h>` | the window's size at start |
+| `PH_CONTROL_WINDOW=1` | the harness with a real window: `winshot PATH` reads the window back, `menutest PATH TAB` runs the real settings menu for three pictures |
+
+## Remarks over the map
+
+Linebeck's short lines at sea (sea.bmg 136-164: "Course set! Let's go!", "Enemy
+sighted!", "Hazard ahead! Leap it!") are written on the top screen in a pale box over
+the chart, so they would be a smudge in the corner map. `top_remark()` (single.c,
+shared with Spirit Tracks' train remarks) finds the box by its near-white rows, keeps
+the dark and red letters (not the chart's marks showing through) and shows them in a
+caption: at the bottom centre in PH (at sea and in the Ghost Ship battle), under the
+hearts in ST.
+
+PH draws the caption again from the text rather than from the DS's pixels (scaled-up
+pixels looked rough: the small font's grey edges were lost and the letters came out thin
+and broken). Every message passes through `BMGFileInfo::GetEntryINF1` (main:02037214,
+the decomp's `func_02037258`), wrapped as `hle_bmg_entry` in dialogue.c, which notes the
+latest message per file; `dialogue_recent("sea", ...)` gives its text. When the box is up
+and that message is one of 136-164, the line is drawn in the game's dialogue font
+(font.c) at the port's size, colour codes kept (any colour but 0 is red), centred, one or
+two lines. A check against the DS picture keeps a stale lookup off the screen: the words'
+width on the DS must match the text's width in the font (within 6 px + 1/6). Otherwise the
+picture is cut as before, now with the letters' grey edges as partial ink.
+
+The DS's own box is then taken out of the corner map. It is sprites on the top screen's
+engine: priority 0, palette 14 (the box pieces) and 15 (the words), in the lower third.
+Once a remark has been matched to its text, `g_remark_latch` holds that lookup's frame and
+assist.c hides those sprites (`g_obj_hide`) for as long as they are up, the lookup is the
+same and the port's caption is drawn (not in another layout). A new lookup releases it, so
+the next line's box shows for one frame and is matched again.
+
+Harness: `remark` answers the frame one was last shown and `text` / `picture`;
+`recent FILE [AGE]` the latest lookup in a file; `remarkforce N` draws sea message N
+(skips the width check); `msgat ADDR...` which message each text address lies in.
+
+## Force Gems and pedestals
+
+On the DS the player taps the pedestal while Link carries a Force Gem: the game takes the
+tapped spot as the throw's target (`LinkStateInteract` throw offset) and, when it lets go,
+`func_ov017_0215e338` (USA ov017 0x0215e298) looks through the 3 x 3 map tiles round that
+spot for a map object whose type function (vtable +0x1C) answers 0x15, the pedestal, and
+sets the gem there. The port's throw went 3 units straight ahead and its set-down to
+Link's feet, so a pedestal was only hit by luck. `assist.c gem_pedestal()`: while the
+carried actor (PlayerLink +0x3C = Actor +8 id) is a 'FORC', the nearest empty pedestal
+within 3 units (or 3.4 units ahead) is the target of both the action and roll buttons,
+tapped where it shows on screen, and the prompt over it reads "Place". Pedestals are
+recognised by their type function's code (`mov r0, #0x15; bx lr`) as well as by the map
+file; a pedestal is taken when its state (+8) isn't 0 (2: a gem landing, +0x64 refers to
+it; 4: set, the gem becomes part of it).
+
+Two input fixes came with it (both affect every scripted tap): the pen resting on Link
+after a stick flick is kept down until the game no longer counts it as a tap before a
+scripted tap lifts it (a lift then was a tap on Link: set down at his feet); and a scripted
+tap waits until the pen has been up for 6 frames (the game reads the pen every other frame
+and a release shows in its touch timer about 3 frames late; a shorter gap made the tap part
+of the earlier touch, a drag, and no throw happened).
+
+Harness: `spawn TYPE X Y Z` (ActorSpawner::Spawn, ov000 0x020c3fe8, with default options);
+playthrough segment `forcegem`.
+
+## Dungeon keys on the HUD
+
+The DS shows a dungeon's small keys at the bottom right of the map screen: one large key
+and one small key per key, all one sprite tile (Course +0x260 holds the count, max 8).
+`assist.c` finds that group on the map screen's engine (the tile + palette most used at
+y 150-180, x >= 100) and, when it numbers keys + 1, hides it while `single.c draw_keys()`
+draws the row; `draw_keys` takes the small key's picture from the game's sprite
+(`gpu2d_obj_image`) and draws it once per key under the hearts (8 hearts a row, so one or
+two rows) at a whole-number scale near the hearts' size, below the sand timer when that is
+shown. Harness: `keyshud` (count, frame last drawn).
+
+## The ship's cannon
+
+The Cannon button taps the enemy nearest the middle of the view within 30 units
+(assist.c `sea_cannon`). The game files more than foes under the enemy category at
+sea; the cannon skips seagulls (KMME), fishing spots (GFIS, BJFS), reefs and rocks
+(LOND), buoys (BUII) and shapes that never show (STND). Found with
+`tools/harness/seacombat.py`, which sails each quadrant and fights what it meets by
+the port's controls (`--mode spots`: goes to each enemy a survey of the quadrant
+finds and waits for it to surface; `--mode patrol`: sails and fights what comes).
+The harness command `cannon` answers the last shot's target.
+
+## Self-test, updater and the Windows program
+
+* `ph-native --selftest` (selftest.c): control.c takes its commands from a built-in
+  script instead of a pipe. Boot, load file 1 of a copy of the save
+  (`selftest/run.sav`), walk, sword, Menu, speed, a save-state round trip; checked
+  against the game state, a picture per step, `selftest/report.html`.
+* update.c: WinHTTP to `api.github.com/repos/LinkFarore/PH-PC-Recomp/releases/latest`,
+  the `-windows-x64.zip` asset, inflated with stb_image's zlib; running exe and DLLs
+  are renamed to `.old` (deleted at the next start); the player's files are never
+  written. Settings > Game > Updates; `check_for_updates` in settings.ini.
+  `PH_UPDATE_API=<url>` points it at a test server.
+* The Windows exe is a GUI program (`-mwindows`): its messages go to the console it
+  was started from, a new one with `--console`, else `ph-native.log` next to it;
+  pipes given by the harness are kept. Icon (from the ROM's banner,
+  `tools/make_icon.py`, made at build time) and version resource: `runtime/win/ph.rc`,
+  version from `VERSION`.
+* First window: as last left (`window_width` / `window_height`), else 16:9
+  (1280 x 720, or 80% of a smaller desktop). Widescreen defaults to 16:9.

@@ -1,0 +1,1123 @@
+/* Playing Spirit Tracks without a stylus (the PH layer is runtime/src/assist.c).
+ *
+ * Spirit Tracks is played almost entirely on the touch screen: Link walks toward the
+ * held stylus, a tap talks / checks / attacks, a stroke slashes, a circle spins, and
+ * every menu is a set of buttons to touch. Here the stick, the action buttons and the
+ * D-pad drive those touches:
+ *   - field: the stick holds the pen around Link (farther = faster), Action taps just
+ *     in front of him (talk, check, open, attack; it also moves dialogue on), Slash /
+ *     Spin / Roll draw the strokes, Menu taps the Menu button;
+ *   - touch-screen UIs other than the field (menus, the map view, the file screens) and
+ *     answer bubbles: the buttons on the touch screen become focus targets; the D-pad /
+ *     stick moves the focus, Action taps it, B taps the screen's back arrow.
+ * Where Link is on the touch screen comes from the game's own camera: NitroSystem's 3D
+ * state (NNS_G3dGlb, DTCM 027E0208: +0x08 the projection 4x4, +0x4C the camera 4x3)
+ * and the player's position (UnkStruct_027e0ce0 at 027E0CE0: +0x40 -> +0x32C the
+ * player actor, +0 position, +0x30 facing; +0x3C a cutscene's own positions). */
+#include "rt.h"
+#include "assist.h"
+#include "gamestate.h"
+#include <math.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+extern u8 g_oam[];
+extern u8 g_io9[];
+int gpu_a_on_top(void);
+int gpu2d_obj_tight(int e, int i, int *x0, int *y0, int *x1, int *y1);
+int gpu2d_obj_wide_dx(int e, int i);
+const u32 *single_bg_layer(int bg);
+const u32 *single_obj_layer(void);
+
+static float q12(u32 v) { return (float)(s32)v / 4096.0f; }
+static int in_ram(u32 a) { return (a >= 0x02000000u && a < 0x02400000u) || (a >= 0x027E0000u && a < 0x027E4000u); }   /* (main RAM, DTCM) */
+
+/* ------------------------------------------------------------- where things are */
+#define ST_G3DGLB   0x027E0208u   /* NNS_G3dGlb */
+#define ST_PLAYERS  0x027E0CE0u   /* UnkStruct_027e0ce0 * */
+#define ST_UI_MGR   0x0204A068u   /* UnkStruct_0204a088 * (touch-screen UI) */
+
+/* world -> touch-screen pixels through the camera the game last set */
+static int st_project(float wx, float wy, float wz, float *sx, float *sy) {
+    float c[12], p[16];
+    for (int i = 0; i < 12; i++) c[i] = q12(rd32(ST_G3DGLB + 0x4C + 4 * i));
+    for (int i = 0; i < 16; i++) p[i] = q12(rd32(ST_G3DGLB + 0x08 + 4 * i));
+    float v[3], cl[4];
+    for (int j = 0; j < 3; j++) v[j] = wx * c[j] + wy * c[3 + j] + wz * c[6 + j] + c[9 + j];
+    for (int j = 0; j < 4; j++) cl[j] = v[0] * p[j] + v[1] * p[4 + j] + v[2] * p[8 + j] + p[12 + j];
+    if (cl[3] < 0.01f) return 0;
+    *sx = (cl[0] / cl[3] + 1.0f) * 128.0f;
+    *sy = (1.0f - cl[1] / cl[3]) * 96.0f;
+    return *sx > -512 && *sx < 768 && *sy > -512 && *sy < 704;
+}
+static int link_world(float *x, float *y, float *z, float *ang) {
+    u32 m = rd32(ST_PLAYERS);
+    if (!in_ram(m)) return 0;
+    u32 p, cs = rd32(m + 0x3C);
+    if (in_ram(cs)) p = cs;   /* (a cutscene: its own position records, Link first) */
+    else {
+        u32 l = rd32(m + 0x40);
+        if (!in_ram(l)) return 0;
+        p = rd32(l + 0x32C);
+        if (!in_ram(p)) return 0;
+    }
+    *x = q12(rd32(p)); *y = q12(rd32(p + 4)); *z = q12(rd32(p + 8));
+    if (ang) *ang = in_ram(cs) ? 0 : (float)rd16(p + 0x30) * (6.2831853f / 65536.0f);
+    return 1;
+}
+static float g_lsx = 128, g_lsy = 112, g_fx = 0, g_fy = 1;   /* Link on the touch screen; his facing there */
+static int g_link_ok;
+static void locate_link(void) {
+    float x, y, z, a;
+    g_link_ok = 0;
+    if (!link_world(&x, &y, &z, &a)) return;
+    float sx, sy, fx, fy;
+    if (!st_project(x, y + 0.45f, z, &sx, &sy)) return;
+    g_lsx = sx; g_lsy = sy; g_link_ok = 1;
+    if (st_project(x + sinf(a) * 0.8f, y + 0.45f, z + cosf(a) * 0.8f, &fx, &fy)) {
+        float dx = fx - sx, dy = fy - sy, m = sqrtf(dx * dx + dy * dy);
+        if (m > 0.5f) { g_fx = dx / m; g_fy = dy / m; }
+    }
+}
+
+/* ------------------------------------------------------------- the pen */
+typedef struct { s16 x, y; u8 down; } Step;
+#define MAX_STEPS 512
+static Step g_script[MAX_STEPS]; static int g_nscript, g_pos, g_pen_was;
+static void script_clear(void) { g_nscript = g_pos = 0; }
+static void push(int down, float x, float y, int frames) {
+    if (x < 1) x = 1; if (x > 254) x = 254; if (y < 1) y = 1; if (y > 190) y = 190;
+    for (int i = 0; i < frames && g_nscript < MAX_STEPS; i++) g_script[g_nscript++] = (Step){(s16)x, (s16)y, (u8)down};
+}
+/* a stroke starts with the pen down fresh: one held for walking is lifted first */
+static void pen_up_first(void) { script_clear(); if (g_pen_was) push(0, 0, 0, 4); }
+static void tap(float x, float y) { pen_up_first(); push(1, x, y, 4); push(0, x, y, 3); }
+/* a button press: held a little longer (the menu bar's items want more than 4 frames) */
+static void press_at(float x, float y) { pen_up_first(); push(1, x, y, 9); push(0, x, y, 3); }
+/* The strokes are the Phantom Hourglass ones (assist.c), whose touch-gesture code Spirit
+ * Tracks carries on: a quick curve in front of Link slashes (a straight one thrusts); two
+ * turns around him, 16 samples clear of the 8 px edge band, spin; the pen going back into
+ * the edge band it just left, fast, rolls toward that edge. */
+static void slash(void) {
+    pen_up_first();
+    float f = atan2f(g_fx, g_fy);
+    for (int i = 0; i < 5; i++) { float a = f - 0.9f + 1.8f * i / 4.0f; push(1, g_lsx + sinf(a) * 30, g_lsy + cosf(a) * 26, 1); }
+    push(0, 0, 0, 2);
+}
+static void spin(void) {
+    pen_up_first();
+    float f = atan2f(g_fx, g_fy);
+    for (int i = 0; i <= 31; i++) {
+        float a = f + 6.2831853f * i / 16.0f;
+        push(1, fminf(fmaxf(g_lsx + sinf(a) * 36, 10), 245), fminf(fmaxf(g_lsy + cosf(a) * 30, 10), 181), 1);
+    }
+    push(0, 0, 0, 2);
+}
+/* rolling: Spirit Tracks' own gesture is two quick taps in the direction to roll (village 121: "tap the
+ * screen twice in the direction you want to roll"); Phantom Hourglass's edge scribble only walked him
+ * toward the edge. The taps go 40 px from Link in the stick's direction, or the way he faces. */
+static void roll(float dx, float dy) {
+    pen_up_first();
+    float m = sqrtf(dx * dx + dy * dy);
+    if (m < 0.1f) { dx = g_fx; dy = g_fy; m = sqrtf(dx * dx + dy * dy); if (m < 0.1f) { dx = 0; dy = 1; m = 1; } }
+    dx /= m; dy /= m;
+    /* two 3-frame taps 3 frames apart (the game reads the stylus at 30 Hz, so 2-frame taps can fall
+     * between its reads), after 2 frames of nothing: while he runs, a tap with no pause before it is
+     * read as a sword swing. Measured in Aboda: a full roll standing and while running. */
+    int td = 3, tg = 3, dist = 40, pre = 2;
+    { const char *e = getenv("PH_ROLLT"); if (e) sscanf(e, "%d,%d,%d,%d", &td, &tg, &dist, &pre); }   /* (tuning) */
+    if (pre) push(0, g_lsx, g_lsy, pre);
+    float px = fminf(fmaxf(g_lsx + dx * dist, 6), 249), py = fminf(fmaxf(g_lsy + dy * dist, 6), 185);
+    push(1, px, py, td); push(0, px, py, tg); push(1, px, py, td); push(0, px, py, 4);
+}
+
+/* ------------------------------------------------------------- menu focus */
+typedef struct { s16 x0, y0, x1, y1; } Rect;
+#define MAX_TG 64
+static Rect g_tg[MAX_TG]; static int g_ntg, g_focus = -1, g_nav;
+static Rect g_focus_rect; static int g_focus_ok;
+static float fx; static int foff, fon, g_fl_sel = 2, g_fl_blow;   /* the Spirit Flute's pen */
+int assist_st_flute(int *sel, int *blowing) { if (!fon) return 0; *sel = g_fl_sel; *blowing = g_fl_blow; return 1; }
+static int touch_engine(void) { return gpu_a_on_top() ? 1 : 0; }   /* the engine drawing the touch screen */
+
+static u32 dcnt(void) { u32 d; memcpy(&d, &g_io9[touch_engine() ? 0x400 : 0], 4); return d; }
+static void add_target(Rect r) {
+    if (r.x0 < 0) r.x0 = 0; if (r.y0 < 0) r.y0 = 0; if (r.x1 > 256) r.x1 = 256; if (r.y1 > 192) r.y1 = 192;
+    int w = r.x1 - r.x0, h = r.y1 - r.y0;
+    if (w < 8 || h < 8 || w * h > 256 * 192 / 3 || g_ntg >= MAX_TG) return;
+    for (int i = 0; i < g_ntg; i++) {   /* one already covering most of it: the same button */
+        int ix = (r.x1 < g_tg[i].x1 ? r.x1 : g_tg[i].x1) - (r.x0 > g_tg[i].x0 ? r.x0 : g_tg[i].x0);
+        int iy = (r.y1 < g_tg[i].y1 ? r.y1 : g_tg[i].y1) - (r.y0 > g_tg[i].y0 ? r.y0 : g_tg[i].y0);
+        int ai = (g_tg[i].x1 - g_tg[i].x0) * (g_tg[i].y1 - g_tg[i].y0), mn = w * h < ai ? w * h : ai, mx = w * h > ai ? w * h : ai;
+        if (ix > 0 && iy > 0 && ix * iy * 2 > mn && mx < mn * 5 / 2) {   /* the same button found twice */
+            if (w * h > ai) g_tg[i] = r;   /* (keep the bigger) */
+            return;
+        }
+    }
+    g_tg[g_ntg++] = r;
+}
+/* the touch screen's sprites as drawn: connected opaque pixels (on a 2 px grid) are one
+ * thing, so two buttons side by side stay two however their sprites are cut */
+/* a pixel's colour family: 0 none / dark / grey; else 1 + 12 hue buckets (saturated colours:
+ * a button's face is one family, its outline, text and icons others) */
+static int hue_of(u32 c) {
+    if (!(c >> 24)) return 0;
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    if (mx < 70 || (mx - mn) * 100 < mx * 14) return 0;
+    float h;
+    if (mx == r) h = (float)(g - b) / (mx - mn);
+    else if (mx == g) h = 2.0f + (float)(b - r) / (mx - mn);
+    else h = 4.0f + (float)(r - g) / (mx - mn);
+    h *= 60.0f; if (h < 0) h += 360.0f;
+    return 1 + ((int)(h / 30.0f) % 12);
+}
+static int touching(Rect a, Rect b, int gap);
+static u8 g_cell[96][128]; static int g_lab[96 * 128], g_stk[96 * 128];
+/* connected cells of one family (or neighbouring hues) inside box q: each a button's face */
+static void split_by_colour(const u32 *img, Rect q) {
+    static u8 hc[96][128];
+    int cx0 = q.x0 / 2, cy0 = q.y0 / 2, cx1 = (q.x1 + 1) / 2, cy1 = (q.y1 + 1) / 2;
+    if (cx1 > 128) cx1 = 128; if (cy1 > 96) cy1 = 96;
+    for (int cy = cy0; cy < cy1; cy++) for (int cx = cx0; cx < cx1; cx++) hc[cy][cx] = (u8)hue_of(img[(cy * 2) * 256 + cx * 2]);
+    for (int cy = cy0; cy < cy1; cy++) for (int cx = cx0; cx < cx1; cx++) g_lab[cy * 128 + cx] = 0;
+    int nl = 0;
+    for (int cy = cy0; cy < cy1; cy++) for (int cx = cx0; cx < cx1; cx++) {
+        int h = hc[cy][cx];
+        if (!h || g_lab[cy * 128 + cx]) continue;
+        int sp = 0, x0 = 128, y0 = 96, x1 = -1, y1 = -1, n = 0;
+        g_lab[cy * 128 + cx] = ++nl; g_stk[sp++] = cy * 128 + cx;
+        while (sp) {
+            int j = g_stk[--sp], x = j % 128, y = j / 128; n++;
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            static const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (int k = 0; k < 4; k++) {
+                int X = x + d4[k][0], Y = y + d4[k][1];
+                if (X < cx0 || X >= cx1 || Y < cy0 || Y >= cy1 || g_lab[Y * 128 + X]) continue;
+                int hh = hc[Y][X], dh = abs(hh - h); if (dh > 6) dh = 12 - dh;
+                if (!hh || dh > 0) continue;
+                g_lab[Y * 128 + X] = nl; g_stk[sp++] = Y * 128 + X;
+            }
+        }
+        int w = (x1 - x0 + 1) * 2, hgt = (y1 - y0 + 1) * 2;
+        if (n < 40 || w < 20 || hgt < 10 || n * 4 * 3 < w * hgt) continue;   /* (a face: big, and mostly filled) */
+        /* the face plus its outline: a couple of pixels round it */
+        add_target((Rect){(s16)(x0 * 2 - 2), (s16)(y0 * 2 - 2), (s16)((x1 + 1) * 2 + 2), (s16)((y1 + 1) * 2 + 2)});
+    }
+}
+/* the touch screen's sprites as drawn: connected opaque pixels (on a 2 px grid) are one
+ * thing, so two buttons side by side stay two however their sprites are cut; a piece too
+ * big for one button (buttons touching, a panel with buttons on it) is split by colour */
+static int sprite_targets_drawn(void) {
+    const u32 *img = single_obj_layer();
+    if (!img) return 0;
+    int any = 0;
+    for (int cy = 0; cy < 96; cy++) for (int cx = 0; cx < 128; cx++) {
+        const u32 *p = &img[(cy * 2) * 256 + cx * 2];
+        g_cell[cy][cx] = (p[0] >> 24) || (p[1] >> 24) || (p[256] >> 24) || (p[257] >> 24);
+        any |= g_cell[cy][cx];
+    }
+    if (!any) return 1;
+    memset(g_lab, 0, sizeof g_lab);
+    int nl = 0;
+    Rect big[16]; int nbig = 0;
+    for (int i = 0; i < 96 * 128; i++) {
+        if (!g_cell[i / 128][i % 128] || g_lab[i]) continue;
+        int sp = 0, x0 = 128, y0 = 96, x1 = -1, y1 = -1;
+        g_lab[i] = ++nl; g_stk[sp++] = i;
+        while (sp) {
+            int j = g_stk[--sp], x = j % 128, y = j / 128;
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                int X = x + dx, Y = y + dy;
+                if (X < 0 || X >= 128 || Y < 0 || Y >= 96 || !g_cell[Y][X] || g_lab[Y * 128 + X]) continue;
+                g_lab[Y * 128 + X] = nl; g_stk[sp++] = Y * 128 + X;
+            }
+        }
+        Rect q = {(s16)(x0 * 2), (s16)(y0 * 2), (s16)((x1 + 1) * 2), (s16)((y1 + 1) * 2)};
+        int w = q.x1 - q.x0, h = q.y1 - q.y0;
+        if (w > 150 || h > 60) { if (nbig < 16) big[nbig++] = q; continue; }
+        add_target(q);
+    }
+    for (int k = 0; k < nbig; k++) split_by_colour(img, big[k]);
+    /* icons on a strip (the menu bar's items): touching sprites of one palette, of an icon's size,
+     * within a big piece (in play; the file screens' big pieces are rows and bars) */
+    if (nbig && gs_mode() == GS_ADVENTURE) {
+        int e = touch_engine();
+        Rect r[128]; int pal[128], n = 0;
+        for (int i = 0; i < 128; i++) {
+            const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+            int x0, y0, x1, y1;
+            if (!gpu2d_obj_tight(e, i, &x0, &y0, &x1, &y1)) continue;
+            int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+            int y = o[0]; if (y >= 192) y -= 256;
+            Rect q = {(s16)(x + x0), (s16)(y + y0), (s16)(x + x1), (s16)(y + y1)};
+            if (q.x1 - q.x0 > 34 || q.y1 - q.y0 > 34) continue;
+            r[n] = q; pal[n] = o[5] >> 4; n++;
+        }
+        int par[128]; for (int i = 0; i < n; i++) par[i] = i;
+        for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+            if (pal[i] != pal[j] || !touching(r[i], r[j], 1)) continue;
+            int a2 = i, b2 = j; while (par[a2] != a2) a2 = par[a2]; while (par[b2] != b2) b2 = par[b2];
+            if (a2 != b2) par[b2] = a2;
+        }
+        for (int i = 0; i < n; i++) {
+            if (par[i] != i) continue;
+            Rect u = r[i];
+            for (int j = 0; j < n; j++) { int b2 = j; while (par[b2] != b2) b2 = par[b2]; if (b2 != i) continue;
+                if (r[j].x0 < u.x0) u.x0 = r[j].x0; if (r[j].y0 < u.y0) u.y0 = r[j].y0;
+                if (r[j].x1 > u.x1) u.x1 = r[j].x1; if (r[j].y1 > u.y1) u.y1 = r[j].y1; }
+            int w = u.x1 - u.x0, h = u.y1 - u.y0;
+            if (w < 12 || h < 12 || w > 34 || h > 34) continue;
+            for (int k = 0; k < nbig; k++)
+                if (u.x0 >= big[k].x0 && u.x1 <= big[k].x1 && u.y0 >= big[k].y0 && u.y1 <= big[k].y1) { add_target(u); break; }
+        }
+    }
+    return 1;
+}
+/* (before the first render: touching pieces of one palette are one thing) */
+static void sprite_targets(void) {
+    if (sprite_targets_drawn()) return;
+    int e = touch_engine();
+    u32 dc; memcpy(&dc, &g_io9[e ? 0x400 : 0], 4);
+    if (!(dc & 0x1000)) return;
+    Rect r[128]; int pal[128], n = 0;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x0, y0, x1, y1;
+        if (!gpu2d_obj_tight(e, i, &x0, &y0, &x1, &y1)) continue;
+        int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+        int y = o[0]; if (y >= 192) y -= 256;
+        Rect q = {(s16)(x + x0), (s16)(y + y0), (s16)(x + x1), (s16)(y + y1)};
+        if (q.x1 <= 0 || q.y1 <= 0 || q.x0 >= 256 || q.y0 >= 192) continue;
+        if (q.x1 - q.x0 >= 128 && q.y1 - q.y0 >= 64) continue;   /* (a panel, a backdrop) */
+        r[n] = q; pal[n] = o[5] >> 4; n++;
+    }
+    int par[128]; for (int i = 0; i < n; i++) par[i] = i;
+    for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+        if (pal[i] != pal[j]) continue;
+        if (r[i].x0 > r[j].x1 + 2 || r[j].x0 > r[i].x1 + 2 || r[i].y0 > r[j].y1 + 2 || r[j].y0 > r[i].y1 + 2) continue;
+        int a = i, b = j; while (par[a] != a) a = par[a]; while (par[b] != b) b = par[b];
+        if (a != b) par[b] = a;
+    }
+    for (int i = 0; i < n; i++) {
+        int a = i; while (par[a] != a) a = par[a];
+        if (a != i) continue;
+        Rect u = r[i];
+        for (int j = 0; j < n; j++) { int b = j; while (par[b] != b) b = par[b]; if (b != i) continue;
+            if (r[j].x0 < u.x0) u.x0 = r[j].x0; if (r[j].y0 < u.y0) u.y0 = r[j].y0;
+            if (r[j].x1 > u.x1) u.x1 = r[j].x1; if (r[j].y1 > u.y1) u.y1 = r[j].y1; }
+        add_target(u);
+    }
+}
+/* buttons drawn as background tiles (on each background above the lowest one, solid
+ * regions of a button's size on a 4x4 grid; needs the compositor's layer renders) */
+static char g_bgdbg[256];
+static void bg_targets(void) {
+    int dl = 0; g_bgdbg[0] = 0;
+    int e = touch_engine();
+    u32 dc; memcpy(&dc, &g_io9[e ? 0x400 : 0], 4);
+    int lowest = -1, lp = -1;
+    for (int bg = 0; bg < 4; bg++) {
+        if (!(dc & (0x100u << bg)) || (e == 0 && bg == 0 && (dc & 8))) continue;
+        u16 cnt; memcpy(&cnt, &g_io9[(e ? 0x400 : 0) + 8 + bg * 2], 2);
+        if ((int)(cnt & 3) >= lp) { lp = cnt & 3; lowest = bg; }
+    }
+    static u8 cell[48][64]; static int lab[48 * 64], stk[48 * 64];
+    for (int bg = 0; bg < 4; bg++) {
+        if (bg == lowest || !(dc & (0x100u << bg))) continue;
+        const u32 *img = single_bg_layer(bg);
+        if (!img) { dl += snprintf(g_bgdbg + dl, sizeof g_bgdbg - dl, " bg%d:none", bg); continue; }
+        int filled = 0;
+        for (int cy = 0; cy < 48; cy++) for (int cx = 0; cx < 64; cx++) {
+            int k = 0;
+            for (int y = 0; y < 4; y += 2) for (int x = 0; x < 4; x += 2) k += (img[(cy * 4 + y + 1) * 256 + cx * 4 + x + 1] >> 24) != 0;
+            cell[cy][cx] = k >= 3; filled += cell[cy][cx];
+        }
+        dl += snprintf(g_bgdbg + dl, sizeof g_bgdbg - dl, " bg%d:%d", bg, filled);
+        if (filled > 64 * 48 * 6 / 10) continue;   /* a panel, not buttons */
+        memset(lab, 0, sizeof lab);
+        int nl = 0;
+        for (int i = 0; i < 48 * 64; i++) {
+            if (!cell[i / 64][i % 64] || lab[i]) continue;
+            int sp = 0, x0 = 64, y0 = 48, x1 = -1, y1 = -1, cnt = 0;
+            lab[i] = ++nl; stk[sp++] = i;
+            while (sp) {
+                int j = stk[--sp], x = j % 64, y = j / 64; cnt++;
+                if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+                static const int d[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (int k = 0; k < 4; k++) {
+                    int X = x + d[k][0], Y = y + d[k][1];
+                    if (X < 0 || X >= 64 || Y < 0 || Y >= 48 || !cell[Y][X] || lab[Y * 64 + X]) continue;
+                    lab[Y * 64 + X] = nl; stk[sp++] = Y * 64 + X;
+                }
+            }
+            int w = (x1 - x0 + 1) * 4, h = (y1 - y0 + 1) * 4;
+            if (w < 16 || h < 12 || (w > 220 && h > 72) || cnt * 16 < w * h / 2) continue;
+            add_target((Rect){(s16)(x0 * 4), (s16)(y0 * 4), (s16)((x1 + 1) * 4), (s16)((y1 + 1) * 4)});
+        }
+    }
+}
+static int touching(Rect a, Rect b, int gap) {
+    return !(a.x0 > b.x1 + gap || b.x0 > a.x1 + gap || a.y0 > b.y1 + gap || b.y0 > a.y1 + gap);
+}
+static int area(Rect r) { return (r.x1 - r.x0) * (r.y1 - r.y0); }
+static int inside(Rect in, Rect out) { return in.x0 >= out.x0 - 1 && in.y0 >= out.y0 - 1 && in.x1 <= out.x1 + 1 && in.y1 <= out.y1 + 1; }
+static void item_row(void);
+static void tidy_targets(int ui) {
+    /* a panel holding buttons is not one: drop anything with two others inside it, and strips */
+    for (int i = 0; i < g_ntg; i++) {
+        int n = 0;   /* (buttons inside it; the hearts and icons on a file's row are not) */
+        for (int j = 0; j < g_ntg; j++) if (j != i && inside(g_tg[j], g_tg[i]) && area(g_tg[j]) >= 300) n++;
+        if (n >= 2 || g_tg[i].y1 - g_tg[i].y0 > 120 || g_tg[i].x1 - g_tg[i].x0 > 232) { g_tg[i--] = g_tg[--g_ntg]; }
+    }
+    /* a small piece laid over the end of a bigger one (a file's number on its row) is part of it */
+    for (int i = 0; i < g_ntg; i++) for (int j = 0; j < g_ntg; j++) {
+        if (i == j) continue;
+        Rect a = g_tg[i], b = g_tg[j];
+        int ix = (a.x1 < b.x1 ? a.x1 : b.x1) - (a.x0 > b.x0 ? a.x0 : b.x0), iy = (a.y1 < b.y1 ? a.y1 : b.y1) - (a.y0 > b.y0 ? a.y0 : b.y0);
+        if (ix <= 2 || iy <= 2 || area(a) * 10 > area(b) * 4 || inside(a, b)) continue;
+        Rect u = {a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1};
+        g_tg[j] = u; g_tg[i] = g_tg[--g_ntg]; i = -1; break;
+    }
+    /* a label and its icon (or an item and its count) are one button: touching pieces whose
+     * bounds hardly exceed the two */
+    for (int again = 1; again; ) {
+        again = 0;
+        for (int i = 0; i < g_ntg && !again; i++) for (int j = i + 1; j < g_ntg && !again; j++) {
+            Rect a = g_tg[i], b = g_tg[j];
+            if (inside(b, a)) { g_tg[j] = g_tg[--g_ntg]; again = 1; break; }
+            if (inside(a, b)) { g_tg[i] = b; g_tg[j] = g_tg[--g_ntg]; again = 1; break; }
+            if (!touching(a, b, 2)) continue;
+            Rect u = {a.x0 < b.x0 ? a.x0 : b.x0, a.y0 < b.y0 ? a.y0 : b.y0, a.x1 > b.x1 ? a.x1 : b.x1, a.y1 > b.y1 ? a.y1 : b.y1};
+            if ((area(a) < area(b) ? area(a) : area(b)) >= 320 || area(u) * 4 > (area(a) + area(b)) * 5 || u.x1 - u.x0 > 64 || u.y1 - u.y0 > 64) continue;
+            g_tg[i] = u; g_tg[j] = g_tg[--g_ntg]; again = 1;
+        }
+    }
+    /* a title bar along the top edge (Select File, ...) names the screen; it isn't a button */
+    for (int i = 0; i < g_ntg; i++) if (g_tg[i].y0 <= 1 && g_tg[i].x1 - g_tg[i].x0 >= 160 && g_tg[i].y1 - g_tg[i].y0 <= 28) { g_tg[i--] = g_tg[--g_ntg]; }
+    /* the menu bar's item row: the icons stand on one orange strip, so they are found by columns:
+     * across the row, columns holding pixels of other colours than the strip's are icons */
+    if (ui == 6) item_row();
+    /* over the field (the menu bar): the hearts and the rupee count are shown, not touched */
+    if (ui == 6) for (int i = 0; i < g_ntg; i++) if (g_tg[i].y1 <= 60) { g_tg[i--] = g_tg[--g_ntg]; }
+}
+
+/* the menu bar's item row (UI 6): the band the strip pieces cover; within it, per column, the
+ * pixels that are not the strip's own hue; runs of such columns are the icons */
+static void item_row(void) {
+    const u32 *img = single_obj_layer();
+    if (!img) return;
+    int y0 = 999, y1 = -1;
+    for (int i = 0; i < g_ntg; i++) {
+        int h = g_tg[i].y1 - g_tg[i].y0;
+        if (g_tg[i].y0 >= 118 && g_tg[i].y0 <= 148 && h <= 36 && g_tg[i].y1 <= 166) {
+            if (g_tg[i].y0 < y0) y0 = g_tg[i].y0; if (g_tg[i].y1 > y1) y1 = g_tg[i].y1; }
+    }
+    if (y1 < 0 || y1 - y0 < 14) return;
+    /* the strip's hue: the commonest family in the band */
+    int hist[13] = {0};
+    for (int y = y0; y < y1; y += 2) for (int x = 0; x < 256; x += 2) hist[hue_of(img[y * 256 + x])]++;
+    int sh = 1; for (int k = 2; k < 13; k++) if (hist[k] > hist[sh]) sh = k;
+    int col[256];
+    for (int x = 0; x < 256; x++) {
+        int n = 0;
+        for (int y = y0 + 2; y < y1 - 2; y++) {
+            u32 c = img[y * 256 + x];
+            if (!(c >> 24)) continue;
+            int h = hue_of(c), d = abs(h - sh); if (d > 6) d = 12 - d;
+            if (h == 0 || d > 1) n++;   /* (outlines, white, other colours) */
+        }
+        col[x] = n;
+    }
+    /* drop what was found in the band; keep the rest (tab, buttons below) */
+    for (int i = 0; i < g_ntg; i++) if (g_tg[i].y0 >= y0 - 2 && g_tg[i].y1 <= y1 + 2) { g_tg[i--] = g_tg[--g_ntg]; }
+    int thr = (y1 - y0) / 4;
+    for (int x = 0; x < 256;) {
+        if (col[x] < thr) { x++; continue; }
+        int x0 = x; while (x < 256 && col[x] >= thr / 2) x++;
+        if (x - x0 >= 8 && g_ntg < MAX_TG) g_tg[g_ntg++] = (Rect){(s16)(x0 - 1), (s16)y0, (s16)(x + 1), (s16)y1};
+    }
+}
+
+static int g_msg_box;   /* a message box across the bottom (waiting for a press: A turns the page) */
+static void find_targets(void) {
+    g_ntg = 0;
+    sprite_targets();
+    bg_targets();
+    tidy_targets(gs_mode() == GS_ADVENTURE ? gs_ui_mode() : -1);
+    g_msg_box = 0;
+    if (gs_mode() == GS_FILESELECT) for (int i = 0; i < g_ntg; i++)   /* (the file screens' messages; in play text is its own thing) */
+        if (g_tg[i].x1 - g_tg[i].x0 >= 180 && g_tg[i].y1 - g_tg[i].y0 >= 40 && g_tg[i].y1 >= 180) { g_msg_box = 1; g_tg[i--] = g_tg[--g_ntg]; }
+    /* reading order: top to bottom, left to right */
+    for (int i = 1; i < g_ntg; i++) for (int j = i; j > 0; j--) {
+        Rect a = g_tg[j - 1], b = g_tg[j];
+        int ay = (a.y0 + a.y1) / 2, by = (b.y0 + b.y1) / 2;
+        if (ay > by + 8 || (abs(ay - by) <= 8 && a.x0 > b.x0)) { g_tg[j - 1] = b; g_tg[j] = a; } else break;
+    }
+}
+
+/* Answers to a question are speech bubbles on the touch screen, each with a small tail
+ * sprite (8x8, the same tile) at its left end, stacked one under another as in Phantom
+ * Hourglass; the bubble's body is the larger sprites of the tail's palette to its right.
+ * A lone bubble (Link's single reply) counts too. */
+static int g_nchoice;
+static Rect g_choice[4];
+static void find_choices(void) {
+    int e = touch_engine();
+    const u8 *oam = &g_oam[e ? 0x400 : 0];
+    g_nchoice = 0;
+    for (int i = 0; i < 128 && !g_nchoice; i++) {
+        const u8 *o = oam + i * 8;
+        u16 a0 = (u16)(o[0] | o[1] << 8), a1 = (u16)(o[2] | o[3] << 8), a2 = (u16)(o[4] | o[5] << 8);
+        if ((a0 & 0x300) == 0x200 || (a0 >> 14) || (a1 >> 14)) continue;   /* hidden, or not 8x8 */
+        int x = a1 & 0x1FF, y = a0 & 0xFF;
+        if (x >= 240 || y >= 150) continue;
+        {   /* a bubble's tail sticks out at its left end: nothing else drawn just left of it */
+            int clear = 1;
+            for (int k = 0; k < 128 && clear; k++) {
+                const u8 *r = oam + k * 8;
+                u16 c0 = (u16)(r[0] | r[1] << 8), c2 = (u16)(r[4] | r[5] << 8);
+                if (k == i || (c0 & 0x300) == 0x200 || c2 == a2) continue;
+                int x0r, y0r, x1r, y1r;
+                if (!gpu2d_obj_tight(e, k, &x0r, &y0r, &x1r, &y1r)) continue;
+                int cx = (r[2] | r[3] << 8) & 0x1FF, cy = c0 & 0xFF; if (cx >= 256) cx -= 512; if (cy >= 192) cy -= 256;
+                if (cx + x0r <= x - 3 && cx + x1r >= x - 1 && cy + y0r <= y + 4 && cy + y1r >= y + 4) clear = 0;
+            }
+            if (!clear) continue;
+        }
+        int n = 0;
+        for (int j = 0; j < 128 && n < 4; j++) {
+            const u8 *q = oam + j * 8;
+            u16 b0 = (u16)(q[0] | q[1] << 8), b1 = (u16)(q[2] | q[3] << 8), b2 = (u16)(q[4] | q[5] << 8);
+            if ((b0 & 0x300) == 0x200 || (b0 >> 14) || (b1 >> 14) || b2 != a2 || (int)(b1 & 0x1FF) != x) continue;
+            int yy = b0 & 0xFF;
+            if (yy >= 150) continue;
+            /* its bubble: bigger sprites of the same palette just right of it, at its height */
+            int x1 = -1, y0 = 999, y1 = -1, adj = 0, over = 0;
+            for (int k = 0; k < 128; k++) {
+                const u8 *r = oam + k * 8;
+                u16 c0 = (u16)(r[0] | r[1] << 8), c1 = (u16)(r[2] | r[3] << 8), c2 = (u16)(r[4] | r[5] << 8);
+                if ((c0 & 0x300) == 0x200 || (c2 >> 12) != (a2 >> 12) || (c2 & 0x3FF) == (a2 & 0x3FF)) continue;
+                if (!(c0 >> 14) && !(c1 >> 14)) continue;   /* (another 8x8) */
+                int cx = c1 & 0x1FF, cy = c0 & 0xFF;
+                if (cy >= 192) cy -= 256;
+                if (cx >= 256) cx -= 512;
+                int x0r, y0r, x1r, y1r;
+                if (cy < yy - 14 || cy > yy + 2 || !gpu2d_obj_tight(e, k, &x0r, &y0r, &x1r, &y1r)) continue;
+                if (cx + x0r < x && cx + x1r > x + 2) over = 1;   /* (something of its palette under it: not a tail) */
+                if (cx < x || cx > x + 160) continue;
+                if (cx + x0r <= x + 10) adj = 1;   /* the body starts right beside the tail */
+                if (cx + x1r > x1) x1 = cx + x1r;
+                if (cy + y0r < y0) y0 = cy + y0r;
+                if (cy + y1r > y1) y1 = cy + y1r;
+            }
+            if (x1 < x + 40 || y1 - y0 < 14 || !adj || over) continue;   /* (a bubble, not two small pieces of something else) */
+            if (y1 > yy + 22) y1 = yy + 22;   /* (the next bubble overlaps this one's pieces) */
+            g_choice[n++] = (Rect){(s16)x, (s16)(y0 < yy - 10 ? yy - 10 : y0), (s16)(x1 > 256 ? 256 : x1), (s16)y1};
+        }
+        if (!n) continue;
+        for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (g_choice[b].y0 < g_choice[a].y0) { Rect t = g_choice[a]; g_choice[a] = g_choice[b]; g_choice[b] = t; }
+        int ok = 1;
+        for (int k = 1; k < n; k++) { int d = g_choice[k].y0 - g_choice[k - 1].y0; if (d < 16 || d > 40) ok = 0; }
+        if (ok) g_nchoice = n;
+    }
+}
+
+/* the back arrow (bottom-left corner of many screens) */
+static int back_target(void) {
+    for (int i = 0; i < g_ntg; i++) if (g_tg[i].x0 <= 2 && g_tg[i].y1 >= 176 && g_tg[i].x1 <= 48 && g_tg[i].y1 - g_tg[i].y0 <= 42) return i;
+    if (gs_mode() == GS_ADVENTURE && gs_ui_mode() == 6)   /* the menu bar: its Menu tab (above the right end of the bar) folds it away */
+        for (int i = 0; i < g_ntg; i++) if (g_tg[i].x0 >= 196 && g_tg[i].y0 >= 90 && g_tg[i].y1 <= 168 && g_tg[i].y1 - g_tg[i].y0 <= 30 && g_tg[i].x1 - g_tg[i].x0 >= 26) return i;
+    return -1;
+}
+static int step_focus(int from, int dx, int dy) {
+    if (from < 0 || from >= g_ntg) return g_ntg ? 0 : -1;
+    float fx = (g_tg[from].x0 + g_tg[from].x1) * 0.5f, fy = (g_tg[from].y0 + g_tg[from].y1) * 0.5f;
+    /* the nearest that way: first within a cone (a row, a column), else anywhere that way */
+    for (int pass = 0; pass < 2; pass++) {
+        int best = -1; float bs = 1e9f;
+        for (int i = 0; i < g_ntg; i++) {
+            if (i == from) continue;
+            const Rect *t = &g_tg[i];
+            /* (along: the gap between the two boxes that way; across: centre offset the other way) */
+            float x = (t->x0 + t->x1) * 0.5f - fx, y = (t->y0 + t->y1) * 0.5f - fy;
+            float along = x * dx + y * dy, across = fabsf(x * dy - y * dx);
+            if (along <= (pass ? 8 : 2)) continue;
+            if (pass == 0 && across > along * 1.2f + 8) continue;
+            float s = along + across * 2.5f;
+            if (s < bs) { bs = s; best = i; }
+        }
+        if (best >= 0) return best;
+    }
+    return from;
+}
+
+
+/* ------------------------------------------------------------- walking: the game's own control
+ * Link's touch control (UnkStruct_027e0ce0_40_Base_14) steers him toward a held stylus: a
+ * speed (+0x3C, from how far the stylus is) and a world angle (+0x44 / +0x46, 0 = +z, 0x4000
+ * = +x). With no stylus down its update calls func_ov000_02096af4 (Rev 0 02096ad4) to clear
+ * them; there the stick's own direction and tilt go in instead, so the stick walks Link as
+ * exactly as a held stylus would, in any direction, without a stylus position to aim (the
+ * fields are the ones StraDaMa's D-Pad Patch for the DS game uses). */
+static float g_walk_m, g_walk_x, g_walk_y;   /* this frame's stick (screen directions), 0 = none */
+static int g_walk_frames; static u32 g_walk_self, g_walk_sp, g_walk_ang;   /* (the harness's "targets") */
+void hle_st_no_touch_orig(Cpu *c);
+void hle_st_no_touch(Cpu *c) {
+    u32 self = c->r[0], from = c->r[14];
+    hle_st_no_touch_orig(c);
+    if (from != (g_gen_rom_version == 1 ? 0x020be574u : 0x020be554u) || g_walk_m <= 0) return;
+    /* the screen direction on the ground, through the camera (row vectors: view = world * R + t) */
+    float c0 = q12(rd32(ST_G3DGLB + 0x4C)), c1 = q12(rd32(ST_G3DGLB + 0x50));
+    float c6 = q12(rd32(ST_G3DGLB + 0x64)), c7 = q12(rd32(ST_G3DGLB + 0x68));
+    float det = c0 * c7 - c6 * c1, vx = g_walk_x, vy = -g_walk_y, dx, dz;
+    if (fabsf(det) < 1e-4f) { dx = g_walk_x; dz = g_walk_y; }
+    else { dx = (vx * c7 - c6 * vy) / det; dz = (c0 * vy - c1 * vx) / det; }
+    u16 ang = (u16)(s32)lrintf(atan2f(dx, dz) * (65536.0f / 6.2831853f));
+    /* the speed is the stylus's distance from Link in pixels (16.16): under 6 he stands, 6 walks,
+     * 7 jogs, 8 and up runs (measured; the D-Pad Patch uses 6 and 95). A light tilt walks. */
+    float t = g_walk_m;
+    u32 sp = t < 0.45f ? 0x60000u : t < 0.7f ? 0x70000u : 0x5F0000u;
+    wr32(self + 0x3C, sp);
+    wr16(self + 0x44, ang); wr16(self + 0x46, ang);
+    wr16(self + 0x40, 0); wr16(self + 0x5C, 0);
+    g_walk_frames++; g_walk_self = self; g_walk_sp = sp; g_walk_ang = ang;
+}
+
+
+/* ------------------------------------------------------------- the name keyboard
+ * The file screen's keyboard (touch-screen UI 15) is the same as Phantom Hourglass's: a
+ * background, its keys listed in assist.c (k_name_keys, DS touch-screen centres). Typed
+ * characters are tapped on it (Shift first for a capital, Caps and Shift tracked from every
+ * tap on them); the keys join the focus targets for pads; B deletes, Start is OK. */
+typedef struct { char c; s16 x, y, w; } NameKey;
+extern const NameKey k_name_keys[]; extern const int k_n_name_keys;
+#define NK_CAPS 1
+#define NK_SHIFT 2
+static int g_name_on, g_caps, g_shift, g_name_steady;
+static char g_typeq[64]; static int g_typen;
+int assist_st_name_entry(void) { return g_name_on; }
+void assist_st_type(int c) { if (g_name_on && g_typen < (int)sizeof g_typeq) g_typeq[g_typen++] = (char)c; }
+static const NameKey *name_key(char c) {
+    for (int i = 0; i < k_n_name_keys; i++) if (k_name_keys[i].c == c) return &k_name_keys[i];
+    return NULL;
+}
+static const NameKey *name_key_at(int x, int y) {
+    for (int i = 0; i < k_n_name_keys; i++) {
+        const NameKey *k = &k_name_keys[i];
+        if (k->w && abs(x - k->x) <= k->w / 2 && abs(y - k->y) <= 9) return k;
+    }
+    return NULL;
+}
+static void key_push(const NameKey *k) { push(1, k->x, k->y, 4); push(0, k->x, k->y, 4); }   /* (quicker taps are sometimes missed) */
+static void name_type(char c) {
+    if (c == '\b' || c == '\n') { const NameKey *k = name_key(c); if (k) key_push(k); return; }
+    int upper = c >= 'A' && c <= 'Z';
+    char lc = upper ? (char)(c - 'A' + 'a') : c;
+    const NameKey *k = name_key(lc);
+    if (!k) return;   /* not on this keyboard */
+    int letter = lc >= 'a' && lc <= 'z';
+    if ((letter && upper != (g_caps ^ g_shift)) || (!letter && g_shift)) { key_push(name_key(NK_SHIFT)); g_shift ^= 1; }
+    key_push(k);
+    if (g_shift) g_shift = 0;   /* (Shift lasts one letter) */
+}
+static int name_screen(void) {   /* UI 15 with its keys up (BG1; the name question keeps UI 15 without them) */
+    if (gs_mode() != GS_FILESELECT || gs_ui_mode() != 15) return 0;
+    const u32 *k = single_bg_layer(1);
+    if (!k) return 0;
+    int on = 0, n = 0;
+    for (int y = 56; y < 150; y += 4) for (int x = 12; x < 244; x += 4) { n++; on += (k[y * 256 + x] >> 24) != 0; }
+    return on * 2 > n;
+}
+static void name_targets(void) {
+    for (int i = 0; i < k_n_name_keys && g_ntg < MAX_TG; i++) {
+        const NameKey *k = &k_name_keys[i];
+        if (!k->w) continue;
+        g_tg[g_ntg++] = (Rect){(s16)(k->x - k->w / 2), (s16)(k->y - 9), (s16)(k->x + k->w / 2), (s16)(k->y + 9)};
+    }
+}
+
+
+/* ------------------------------------------------------------- the rail map
+ * On the DS a route is drawn with the stylus from the train along the tracks; the game then
+ * names the destination and offers GO! / CANCEL. Here the stations are focus targets, and
+ * Action on one draws the route itself: the shortest way along the tracks from the train,
+ * found on the map's own track layer (BG1: the lines alone, no icons over them), dragged in
+ * as a stroke from the train. The train is the little Link icon (a 16x16 sprite, tile 51). */
+#include <float.h>
+static int rail_train(float *x, float *y) {
+    int e = touch_engine();
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        u16 a0 = (u16)(o[0] | o[1] << 8), a1 = (u16)(o[2] | o[3] << 8), a2 = (u16)(o[4] | o[5] << 8);
+        if ((a0 & 0x300) == 0x200 || (a0 >> 14) != 0 || (a1 >> 14) != 1 || (a2 & 0x3FF) != 51) continue;
+        int sx = a1 & 0x1FF, sy = a0 & 0xFF; if (sx >= 256) sx -= 512; if (sy >= 192) sy -= 256;
+        *x = sx + 8.0f; *y = sy + 8.0f;
+        return 1;
+    }
+    return 0;
+}
+static float g_rd[192 * 256]; static int g_rprev[192 * 256], g_heap[192 * 256 * 4], g_nheap;
+static float hk(int i) { return g_rd[i]; }
+static void hpush(int v) {
+    int i = g_nheap++; g_heap[i] = v;
+    while (i > 0) { int p = (i - 1) / 2; if (hk(g_heap[p]) <= hk(g_heap[i])) break; int t = g_heap[p]; g_heap[p] = g_heap[i]; g_heap[i] = t; i = p; }
+}
+static int hpop(void) {
+    int r = g_heap[0]; g_heap[0] = g_heap[--g_nheap];
+    for (int i = 0;;) { int l = 2 * i + 1, rr = l + 1, m = i;
+        if (l < g_nheap && hk(g_heap[l]) < hk(g_heap[m])) m = l;
+        if (rr < g_nheap && hk(g_heap[rr]) < hk(g_heap[m])) m = rr;
+        if (m == i) break; int t = g_heap[m]; g_heap[m] = g_heap[i]; g_heap[i] = t; i = m; }
+    return r;
+}
+static int rail_route(float fx, float fy, float tx, float ty) {
+    const u32 *trk = single_bg_layer(1);
+    if (!trk) return 0;
+    static u8 on[192 * 256];
+    for (int i = 0; i < 192 * 256; i++) on[i] = (trk[i] >> 24) != 0;
+    /* off the lines costs a lot: the way crosses an icon's gap, never cuts across country */
+    int s = (int)fy * 256 + (int)fx, t = (int)ty * 256 + (int)tx;
+    for (int i = 0; i < 192 * 256; i++) { g_rd[i] = FLT_MAX; g_rprev[i] = -1; }
+    g_nheap = 0; g_rd[s] = 0; hpush(s);
+    while (g_nheap) {
+        int c = hpop();
+        if (c == t) break;
+        int cx = c & 255, cy = c >> 8;
+        for (int d = 0; d < 8; d++) {
+            static const int ddx[8] = {1, -1, 0, 0, 1, 1, -1, -1}, ddy[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+            int nx = cx + ddx[d], ny = cy + ddy[d];
+            if (nx < 0 || nx > 255 || ny < 0 || ny > 191) continue;
+            int n = ny * 256 + nx;
+            float w = (on[n] ? 1.0f : 25.0f) * (d >= 4 ? 1.414f : 1.0f), nd = g_rd[c] + w;
+            if (nd < g_rd[n] && g_nheap < (int)(sizeof g_heap / sizeof g_heap[0]) - 1) { g_rd[n] = nd; g_rprev[n] = c; hpush(n); }
+        }
+    }
+    if (g_rprev[t] < 0) return 0;
+    static int path[192 * 256]; int np = 0;
+    for (int c = t; c >= 0 && np < 192 * 256; c = g_rprev[c]) path[np++] = c;
+    script_clear();
+    push(1, fx, fy, 4);   /* on the train */
+    int steps = (np + 2) / 3; if (steps > 120) steps = 120;   /* (about 3 px a frame: a quick, steady stroke) */
+    for (int k = 0; k < steps; k++) { int c = path[np - 1 - (int)((long)k * (np - 1) / (steps > 1 ? steps - 1 : 1))]; push(1, c & 255, c >> 8, 1); }
+    push(1, tx, ty, 4); push(0, tx, ty, 3);
+    return 1;
+}
+
+
+/* ------------------------------------------------------------- the train
+ * Driving is all touch on the DS: a gear lever at the right edge (four notches, top to
+ * bottom: fast, slow, stop, reverse), a whistle cord at the top right, the track switch
+ * at the bottom when a fork is near, the Route button (bottom left), and a tap on the
+ * view fires the cannon. Here: Up / Down shift one notch (the handle dragged as a finger
+ * would), Left / Right set the switch, B pulls the whistle for as long as it is held,
+ * Action taps ahead (the cannon), the right stick drags the view round. Measured on the
+ * touch screen (DS pixels): the handle sprite (palette 8, x 200-215) sits at y 70 / 86 /
+ * 103 / 122, the knob 16 px below; the cord hangs at x 237 from the top. */
+static const int k_notch_y[4] = {70, 86, 103, 122};
+static int train_notch(void) {
+    int e = touch_engine();
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0];
+        if ((o[1] & 3) == 2 || (o[5] >> 4) != 8 || x < 200 || x > 215 || y >= 192) continue;
+        int best = 0;
+        for (int k = 1; k < 4; k++) if (abs(y - k_notch_y[k]) < abs(y - k_notch_y[best])) best = k;
+        return best;
+    }
+    return -1;
+}
+static int train_switch_up(void) {   /* the track switch's two arrows (palette 12, bottom centre) */
+    int e = touch_engine(), n = 0;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0];
+        if ((o[1] & 3) == 2 || (o[5] >> 4) != 12 || x < 70 || x > 180 || y < 160 || y >= 192) continue;
+        n++;
+    }
+    return n >= 4;
+}
+/* the rail switch's handle (palette 10, above the arrows): its centre in DS pixels; 0 if not shown.
+ * The game's own lesson (train_extra 11 / 35): "Slide the handle left or right to switch it". */
+static int train_handle(int *hx, int *hy) {
+    int e = touch_engine(), x0 = 999, x1 = -1, y0 = 999, y1 = -1;
+    static const u8 k_w[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}}, k_h[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0], sh = o[1] >> 6, sz = o[3] >> 6;
+        if ((o[1] & 3) == 2 || (o[5] >> 4) != 10 || sh > 2 || x < 60 || x > 200 || y < 120 || y >= 192) continue;
+        if (x < x0) x0 = x; if (y < y0) y0 = y;
+        if (x + k_w[sh][sz] > x1) x1 = x + k_w[sh][sz]; if (y + k_h[sh][sz] > y1) y1 = y + k_h[sh][sz];
+    }
+    if (x1 < 0) return 0;
+    *hx = (x0 + x1) / 2; *hy = (y0 + (y1 > 191 ? 191 : y1)) / 2 + 8;
+    return 1;
+}
+static struct { int on, whistle, look; float lx, ly; } g_tr;
+static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *keys, u16 dn, int *touch, int *tx, int *ty) {
+    int up = (dn & 0x40) != 0, down = (dn & 0x80) != 0, left = (dn & 0x20) != 0, right = (dn & 0x10) != 0;
+    static int sdir;
+    int sd = in->walk_y < -0.6f ? 1 : in->walk_y > 0.6f ? 2 : in->walk_x < -0.6f ? 3 : in->walk_x > 0.6f ? 4 : 0;
+    if (sd && sd != sdir) { up |= sd == 1; down |= sd == 2; left |= sd == 3; right |= sd == 4; }
+    sdir = sd;
+    *keys |= 0xF0;   /* (the D-pad drives the train here) */
+    if (g_nscript) return;
+    int n = train_notch();
+    if ((up || down) && n >= 0) {   /* the lever: one notch */
+        int to = n + (down ? 1 : -1);
+        if (to >= 0 && to <= 3) {
+            float y0 = k_notch_y[n] + 16.0f, y1 = k_notch_y[to] + 16.0f;
+            script_clear(); push(1, 242, y0, 3);
+            for (int k = 1; k <= 8; k++) push(1, 242, y0 + (y1 - y0) * k / 8.0f, 1);
+            push(1, 242, y1, 3); push(0, 242, y1, 3);
+        }
+        return;
+    }
+    int hx, hy;
+    if ((left || right) && train_switch_up() && train_handle(&hx, &hy)) {   /* the switch: slide its handle that way */
+        float d = left ? -44.0f : 44.0f;
+        script_clear(); push(1, (float)hx, (float)hy, 3);
+        for (int k = 1; k <= 8; k++) push(1, hx + d * k / 8.0f, (float)hy, 1);
+        push(1, hx + d, (float)hy, 3); push(0, hx + d, (float)hy, 3);
+        return;
+    }
+    if (in->roll) {   /* the whistle: the cord pulled down while B is held */
+        if (!g_tr.whistle) { g_tr.whistle = 1; script_clear(); push(1, 237, 24, 2); for (int k = 1; k <= 6; k++) push(1, 237, 24 + k * 7.0f, 1); }
+        else { *touch = 1; *tx = 237; *ty = 66; }
+        return;
+    }
+    if (g_tr.whistle) { g_tr.whistle = 0; script_clear(); push(0, 237, 66, 3); return; }
+    if (in->action && !prev->action) { tap(128, 80); return; }   /* ahead: the cannon */
+    if (in->menu && !prev->menu) { tap(225, 181); return; }      /* the Menu button */
+    if (in->item && !prev->item) { tap(15, 181); return; }       /* Route: the rail map, to draw a new route */
+    float cm = sqrtf(in->cam_x * in->cam_x + in->cam_y * in->cam_y);
+    if (cm > 0.25f) {   /* look round: a drag from the middle of the view */
+        if (!g_tr.look) { g_tr.look = 1; g_tr.lx = 128; g_tr.ly = 96; script_clear(); push(1, 128, 96, 2); return; }
+        g_tr.lx += in->cam_x * 3.0f; g_tr.ly += in->cam_y * 2.0f;
+        if (g_tr.lx < 40) g_tr.lx = 40; if (g_tr.lx > 210) g_tr.lx = 210; if (g_tr.ly < 30) g_tr.ly = 30; if (g_tr.ly > 150) g_tr.ly = 150;
+        *touch = 1; *tx = (int)g_tr.lx; *ty = (int)g_tr.ly;
+        return;
+    }
+    if (g_tr.look) { g_tr.look = 0; script_clear(); push(0, g_tr.lx, g_tr.ly, 2); }
+}
+
+
+/* ------------------------------------------------------------- items
+ * The item button (RB / E) uses the equipped item the way the stylus does, with DS R held
+ * (R readies the item, as tapping its icon does):
+ *  - a short press uses it ahead of Link at once;
+ *  - held, it aims: a reticle starts ahead of him and the stick moves it (he stands still).
+ *    The boomerang and the Sand Wand draw their path: the pen goes down on Link and follows
+ *    the reticle, so the path is the way the reticle went; letting go sends it. The whip,
+ *    the bow, bombs and the whirlwind are pointed: letting go taps where the reticle is.
+ * The equipped item: ItemManager (*027E0CE0 +0x2C) +0 (decomp ItemFlag: 0 whirlwind,
+ * 1 boomerang, 2 whip, 3 bow, 4 bombs, 5 Sand Wand). */
+static struct { int on, frames, path, rhold, down, item, blow; float rx, ry; } g_aim;
+static int st_equipped(void) {
+    u32 m = rd32(ST_PLAYERS);
+    if (!in_ram(m)) return -1;
+    u32 im = rd32(m + 0x2C);
+    return in_ram(im) ? (s32)rd32(im) : -1;
+}
+static int item_frame(const AssistInput *in, const AssistInput *prev, u16 *keys, int *touch, int *tx, int *ty) {
+    if (g_aim.rhold > 0) { g_aim.rhold--; *keys &= (u16)~(1u << 8); }
+    if (g_aim.blow > 0 && g_nscript == 0) { extern int g_assist_mic; g_aim.blow--; g_assist_mic = 1; }
+    if (in->item && !prev->item && !g_aim.on && g_nscript == 0) {
+        int it = st_equipped();
+        if (it < 0 || it > 5) return 0;
+        g_aim.on = 1; g_aim.frames = 0; g_aim.down = 0; g_aim.item = it;
+        g_aim.path = it == 1 || it == 5;
+        g_aim.rx = g_lsx + g_fx * 48; g_aim.ry = g_lsy + g_fy * 48;
+    }
+    if (!g_aim.on) return 0;
+    *keys &= (u16)~(1u << 8);   /* R: the item is ready */
+    if (in->item) {
+        g_aim.frames++;
+        float m = sqrtf(in->walk_x * in->walk_x + in->walk_y * in->walk_y);
+        if (m > 0.2f) { g_aim.rx += in->walk_x * 3.0f; g_aim.ry += in->walk_y * 3.0f; }
+        if (g_aim.rx < 4) g_aim.rx = 4; if (g_aim.rx > 251) g_aim.rx = 251; if (g_aim.ry < 4) g_aim.ry = 4; if (g_aim.ry > 187) g_aim.ry = 187;
+        if (g_aim.path && g_aim.frames >= 12) {   /* the pen on Link, then along the reticle's way */
+            if (!g_aim.down) { g_aim.down = 1; *touch = 1; *tx = (int)g_lsx; *ty = (int)g_lsy; }
+            else { *touch = 1; *tx = (int)g_aim.rx; *ty = (int)g_aim.ry; }
+        }
+        return 1;
+    }
+    /* let go */
+    int quick = g_aim.frames < 12;
+    g_aim.on = 0;
+    script_clear();
+    if (g_aim.path && quick) {   /* a straight path ahead */
+        float x0 = g_lsx, y0 = g_lsy, x1 = g_lsx + g_fx * 64, y1 = g_lsy + g_fy * 64;
+        push(1, x0, y0, 2);
+        for (int k = 1; k <= 8; k++) push(1, x0 + (x1 - x0) * k / 8, y0 + (y1 - y0) * k / 8, 1);
+        push(0, x1, y1, 3);
+    } else if (g_aim.path) push(0, g_aim.rx, g_aim.ry, 3);   /* (the path is drawn: lift the pen) */
+    else { push(1, g_aim.rx, g_aim.ry, 4); push(0, g_aim.rx, g_aim.ry, 3); }
+    g_aim.rhold = g_nscript + 4;
+    if (g_aim.item == 0) { g_aim.rhold += 50; g_aim.blow = 50; }   /* the whirlwind: pointed, then a good long puff */
+    *keys &= (u16)~(1u << 8);
+    return 1;
+}
+int assist_st_aim(float *x, float *y, int *path) {
+    if (!g_aim.on || g_aim.frames < 12) return 0;
+    *x = g_aim.rx; *y = g_aim.ry; *path = g_aim.path;
+    return 1;
+}
+
+/* ------------------------------------------------------------- per frame */
+static AssistInput g_prev;
+static const char *g_hint;
+static int g_frames_nav;
+static u16 g_pkeys = 0x3FF;
+
+void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
+    AssistInput in = g_assist, prev = g_prev;
+    { extern int g_assist_mic; g_assist_mic = in.blow ? 1 : 0; }   /* Blow (L3 / B key): blowing into the microphone */
+    g_prev = in;
+    int mode = gs_mode(), ui = gs_ui_mode();
+    int field = mode == GS_ADVENTURE && ui == 1 && !gs_ui_changing();
+    (void)ui;
+    locate_link();
+    g_walk_m = 0;
+    if (*touch) { script_clear(); g_focus = -1; g_focus_ok = 0; }   /* the mouse / pointer has the screen */
+    if (!(mode == GS_FILESELECT)) g_name_on = 0;
+
+    /* menus and the other touch-screen UIs: focus targets */
+    if ((mode == GS_ADVENTURE && !gs_ui_changing()) || mode == GS_FILESELECT) find_choices(); else g_nchoice = 0;
+    int nav = !*touch && (g_nchoice || mode == GS_FILESELECT || (mode == GS_ADVENTURE && ui != 1 && ui > 0 && !gs_ui_changing()));
+    if (nav != g_nav) { g_focus = -1; g_focus_ok = 0; g_frames_nav = 0; }
+    g_nav = nav;
+    u16 dn = (u16)(g_pkeys & ~*keys); g_pkeys = *keys;   /* D-pad presses this frame (the player's) */
+    if (nav) {
+        if (g_nchoice) {   /* answers: just them (B picks the last, as in Phantom Hourglass) */
+            g_ntg = g_nchoice; memcpy(g_tg, g_choice, sizeof(Rect) * (size_t)g_nchoice);
+        } else {
+            find_targets();
+            int on = name_screen();
+            if (on && !g_name_on) { g_caps = g_shift = 0; g_typen = 0; g_focus = -1; }
+            g_name_on = on;
+            g_name_steady = on ? g_name_steady + 1 : 0;
+            if (on) {   /* the keys, in reading order with the rest */
+                name_targets();
+                for (int i = 1; i < g_ntg; i++) for (int j = i; j > 0; j--) {
+                    Rect a = g_tg[j - 1], b = g_tg[j];
+                    int ay = (a.y0 + a.y1) / 2, by = (b.y0 + b.y1) / 2;
+                    if (ay > by + 6 || (abs(ay - by) <= 6 && a.x0 > b.x0)) { g_tg[j - 1] = b; g_tg[j] = a; } else break;
+                }
+            } else g_typen = 0;
+        }
+        g_frames_nav++;
+        /* The focus follows the thing, not its place in the list: buttons animate, flash and
+         * are briefly missing (a pressed GO! is redrawn), so a focused button that vanishes is
+         * remembered for a moment. A new screen (another UI, answers coming or going) starts on
+         * its first button; a pop-up that appears over a settled screen (the rail map's GO! /
+         * CANCEL) takes the focus. */
+        {
+            static Rect last[MAX_TG]; static int nlast, lost, lui = -99, lmode = -1, lch = -1, popped = -1000;
+            int same = -1, newbtn = -1;
+            for (int i = 0; i < g_ntg; i++) {
+                if (g_focus_ok && abs(g_tg[i].x0 - g_focus_rect.x0) <= 4 && abs(g_tg[i].y0 - g_focus_rect.y0) <= 4 &&
+                    abs(g_tg[i].x1 - g_focus_rect.x1) <= 6) same = i;
+                int seen = 0;
+                for (int j = 0; j < nlast && !seen; j++)
+                    seen = abs(g_tg[i].x0 - last[j].x0) <= 4 && abs(g_tg[i].y0 - last[j].y0) <= 4 && abs(g_tg[i].x1 - last[j].x1) <= 4;
+                int back = g_tg[i].x0 <= 8 && g_tg[i].y1 >= 176 && g_tg[i].x1 <= 48;   /* (the back arrow sliding in is no pop-up) */
+                if (!seen && !back && newbtn < 0 && nlast && g_frames_nav > 20 && ui == 3 && g_tg[i].x1 - g_tg[i].x0 >= 40 && g_tg[i].x1 - g_tg[i].x0 <= 120 &&
+                    g_tg[i].y1 - g_tg[i].y0 >= 20 && g_tg[i].y1 - g_tg[i].y0 <= 48) newbtn = i;   /* (a button: the place's name above them is no button) */
+            }
+            /* (or most of the buttons replaced, for a few frames running: the file screens keep one UI) */
+            static Rect settled[MAX_TG]; static int nsettled, changed;
+            int fresh = 0;
+            for (int i = 0; i < g_ntg; i++) {
+                int seen = 0;
+                for (int j = 0; j < nsettled && !seen; j++)
+                    seen = abs(g_tg[i].x0 - settled[j].x0) <= 4 && abs(g_tg[i].y0 - settled[j].y0) <= 4;
+                fresh += !seen;
+            }
+            changed = g_ntg >= 2 && fresh * 2 > g_ntg ? changed + 1 : 0;
+            int newscreen = g_frames_nav <= 1 || ui != lui || mode != lmode || g_nchoice != lch || changed >= 6;
+            if (newscreen || !nsettled) { nsettled = g_ntg; memcpy(settled, g_tg, sizeof(Rect) * (size_t)g_ntg); changed = 0; }
+            lui = ui; lmode = mode; lch = g_nchoice;
+            if (newscreen) {
+                g_focus = g_ntg ? 0 : -1;
+                /* (a file screen's own file row at the top, with buttons under it: tapping it goes back) */
+                if (mode == GS_FILESELECT && !g_nchoice && g_ntg > 1 && g_tg[0].x1 - g_tg[0].x0 >= 180 && g_tg[0].y0 < 40 && g_tg[1].y0 > g_tg[0].y0 + 20 && g_tg[1].x1 - g_tg[1].x0 < 180) g_focus = 1;
+                if (mode == GS_ADVENTURE && ui == 6) {   /* the menu bar: start on its first item (the tab above it only folds it) */
+                    int best = -1;
+                    for (int i = 0; i < g_ntg; i++)
+                        if (g_tg[i].y1 - g_tg[i].y0 <= 34 && g_tg[i].x1 - g_tg[i].x0 <= 34 && (best < 0 || g_tg[i].y0 > g_tg[best].y0 + 6 ||
+                            (abs(g_tg[i].y0 - g_tg[best].y0) <= 6 && g_tg[i].x0 < g_tg[best].x0)) && i != back_target()) {
+                            if (best < 0 || g_tg[i].y0 < 150) best = i;
+                        }
+                    if (best >= 0) g_focus = best;
+                }
+                lost = 0;
+            } else if (newbtn >= 0 && (g_frames_nav - popped > 40 ||   /* (once per pop-up; its buttons come in a frame apart: the first in reading order) */
+                       (g_focus_ok && abs(g_tg[newbtn].y0 - g_focus_rect.y0) <= 8 && g_tg[newbtn].x0 < g_focus_rect.x0))) {
+                g_focus = newbtn; lost = 0; popped = g_frames_nav;
+            }
+            else if (same >= 0) { g_focus = same; lost = 0; }
+            else if (g_focus_ok && ++lost < 20) g_focus = -2;   /* (remembered: g_focus_rect) */
+            else { g_focus = g_ntg ? 0 : -1; lost = 0; }
+            if (g_ntg) { nlast = g_ntg; memcpy(last, g_tg, sizeof(Rect) * (size_t)g_ntg); }
+        }
+        if (g_focus >= g_ntg) g_focus = -1;
+        if (mode == GS_ADVENTURE && ui == 3) {   /* the rail map's GO! / CANCEL: whenever they are up, the focus is on one */
+            int go = -1, onpair = 0;
+            for (int i = 0; i < g_ntg; i++) {
+                int w = g_tg[i].x1 - g_tg[i].x0, h = g_tg[i].y1 - g_tg[i].y0;
+                if (w < 50 || w > 90 || h < 24 || h > 50 || g_tg[i].y0 < 80 || g_tg[i].y0 > 130) continue;
+                if (g_tg[i].x0 < 120 && go < 0) go = i;
+                if (i == g_focus) onpair = 1;
+            }
+            if (go >= 0 && !onpair) g_focus = go;
+        }
+        int dx = 0, dy = 0;
+        static int sdir;   /* the stick as a D-pad: one step per push */
+        int s = in.walk_x > 0.6f ? 1 : in.walk_x < -0.6f ? 2 : in.walk_y > 0.6f ? 3 : in.walk_y < -0.6f ? 4 : 0;
+        if (s && s != sdir) { dx = s == 1 ? 1 : s == 2 ? -1 : 0; dy = s == 3 ? 1 : s == 4 ? -1 : 0; }
+        sdir = s;
+        if (dn & 0x10) dx = 1; if (dn & 0x20) dx = -1; if (dn & 0x40) dy = -1; if (dn & 0x80) dy = 1;
+        if ((dx || dy) && g_ntg && !(mode == GS_ADVENTURE && ui == 9)) g_focus = step_focus(g_focus >= 0 ? g_focus : 0, dx, dy);
+        if (g_ntg) *keys |= 0xF0;   /* (the D-pad moves the focus, not the game's) */
+        if (mode == GS_ADVENTURE && ui == 9 && !g_nchoice) {   /* the Spirit Flute */
+            /* On the DS the pipes are slid along under the mouthpiece with the stylus HELD (the
+             * pipe stays chosen only while the stylus is down) and the player blows into the
+             * microphone. Here each pipe has a button, as the ocarina in Ocarina of Time 3D (playtest):
+             * left to right LB, X, Y, A, B, RB; holding one slides that pipe under the mouthpiece and
+             * blows. The stick / D-pad also slide (37 px a pipe, the pipes' spacing) with Blow to
+             * blow, as before. Menu puts the flute away (the back arrow). Pipes 0..5, the third
+             * (2) is under the mouthpiece when the flute comes up. */
+            int note = -1;
+            if (*keys & 0x200 ? 0 : 1) note = 0;   /* LB (DS L) */
+            if (in.slash) note = 1;
+            if (in.spin) note = 2;
+            if (in.action) note = 3;
+            if (in.roll) note = 4;
+            if (in.item) note = 5;
+            *keys |= 0x200 | 0x100 | 3;   /* (the note buttons are notes here) */
+            if (!fon) { fon = 1; foff = 0; fx = 128; g_fl_sel = 2; }
+            if (note >= 0) g_fl_sel = note;
+            else {
+                if (dx < 0 && g_fl_sel > 0) g_fl_sel--;
+                if (dx > 0 && g_fl_sel < 5) g_fl_sel++;
+            }
+            foff = (2 - g_fl_sel) * 37;
+            float want = 128.0f + foff, step = note >= 0 ? 12.0f : 8.0f;
+            fx += (want - fx) > step ? step : (want - fx) < -step ? -step : (want - fx);
+            g_fl_blow = note >= 0 || in.blow;
+            if (note >= 0 && fabsf(want - fx) < 1) { extern int g_assist_mic; g_assist_mic = 1; }
+            static int leaving;
+            if (in.menu && !prev.menu) {   /* put it away: lift the pen (the back arrow only shows with the
+                                            * pen up, sliding in), then tap the arrow */
+                leaving = 90; script_clear(); push(0, 0, 0, 24); push(1, 16, 176, 6); push(0, 16, 176, 3);
+            } else if (leaving > 0) leaving--;
+            else if (g_nscript == 0 && !*touch) { *touch = 1; *tx = (int)fx; *ty = 120; }
+            in.action = prev.action = in.roll = prev.roll = 0;
+            g_focus = -1; g_focus_ok = 0;   /* (no ring: the pipes are the thing) */
+        } else fon = 0;
+        if (g_msg_box && !g_nchoice && !g_name_on) {   /* a message: Action / B turn the page, nothing else is live */
+            if (in.action) *keys &= (u16)~1u;
+            if (in.roll) *keys &= (u16)~2u;
+            in.action = prev.action = in.roll = prev.roll = 0;
+        }
+        if (in.action && !prev.action && (g_focus >= 0 || g_focus == -2) && g_nscript == 0) {
+            const Rect *t = g_focus >= 0 ? &g_tg[g_focus] : &g_focus_rect;
+            float cx = (t->x0 + t->x1) * 0.5f, cy = (t->y0 + t->y1) * 0.5f, trx, try_;
+            /* the rail map: a station (not the train, not a button) gets a route drawn to it */
+            int routed = mode == GS_ADVENTURE && ui == 3 && !g_nchoice && g_focus >= 0 && back_target() != g_focus && rail_train(&trx, &try_) &&
+                         (fabsf(cx - trx) > 12 || fabsf(cy - try_) > 12) && t->y1 - t->y0 <= 36 && t->x1 - t->x0 <= 36 && rail_route(trx, try_, cx, cy);   /* (stations are icons; GO! and CANCEL are wider) */
+            if (!routed) press_at(cx, cy);
+        }
+        if (g_name_on && g_nscript == 0) {   /* the keyboard: typed letters, B deletes, Start is OK */
+            if (g_typen && g_name_steady >= 30) { char c = g_typeq[0]; memmove(g_typeq, g_typeq + 1, (size_t)--g_typen); script_clear(); name_type(c); }
+            else if (in.roll && !prev.roll) { script_clear(); name_type('\b'); in.roll = 0; }
+            else if (dn & 8) { script_clear(); name_type('\n'); *keys |= 8; }
+        }
+        if (in.roll && !prev.roll && g_nscript == 0 && g_nchoice) { const Rect *t = &g_tg[g_nchoice - 1]; tap((t->x0 + t->x1) * 0.5f, (t->y0 + t->y1) * 0.5f); }
+        else if (in.roll && !prev.roll && g_nscript == 0) {
+            int b = back_target();
+            if (b >= 0) tap((g_tg[b].x0 + g_tg[b].x1) * 0.5f, (g_tg[b].y0 + g_tg[b].y1) * 0.5f);
+            else if (mode == GS_ADVENTURE && ui == 6) *ext &= (u16)~2u;   /* (the menu bar: the DS's Y folds it, as it opened it; B would open the map) */
+            else *keys &= (u16)~2u;   /* no arrow: the DS's B */
+        }
+        if (g_focus >= 0) { g_focus_rect = g_tg[g_focus]; g_focus_ok = 1; }
+        else if (g_focus == -1) g_focus_ok = 0;
+        /* nothing to choose (a message waiting for a press: "File created.", a warning): the DS's A / B */
+        if (!g_ntg && !g_name_on && !g_msg_box) { if (in.action) *keys &= (u16)~1u; if (in.roll) *keys &= (u16)~2u; }
+        g_hint = "choose";
+    }
+
+    int riding = field && !nav && !*touch && gs_is_train();
+    if (riding) { train_frame(&in, &prev, keys, dn, touch, tx, ty); g_hint = "train"; }
+    else g_tr.whistle = g_tr.look = 0;
+    /* the field: walking, the action button, the sword */
+    int aiming = field && !nav && !riding && (!*touch || g_aim.on) && item_frame(&in, &prev, keys, touch, tx, ty);
+    if (!field || nav || riding) { g_aim.on = 0; }
+    if (field && !nav && !*touch && !riding && !aiming) {
+        if (g_nscript == 0) {
+            if (in.action && !prev.action) tap(g_lsx + g_fx * 32, g_lsy + g_fy * 32);   /* just in front of Link (talk,
+                                                * check, open; moves dialogue on); 32 px as the D-Pad Patch */
+            else if (in.slash && !prev.slash) slash();
+            else if (in.spin && !prev.spin) spin();
+            else if (in.roll && !prev.roll) roll(in.walk_x, in.walk_y);
+        }
+        float m = sqrtf(in.walk_x * in.walk_x + in.walk_y * in.walk_y);
+        if (g_nscript == 0 && m > 0.2f) {   /* the stick walks him (hle_st_no_touch) */
+            g_walk_m = (m - 0.2f) / 0.8f; g_walk_x = in.walk_x / m; g_walk_y = in.walk_y / m;
+        }
+        g_hint = "ahead";
+    } else if (!nav && !riding && !aiming) {   /* cutscenes, text over the field: the DS's own buttons */
+        g_hint = NULL;
+        if (in.action) *keys &= (u16)~1u;
+        if (in.roll) *keys &= (u16)~2u;
+    }
+    if (in.menu && mode == GS_ADVENTURE && !nav && !riding) *ext &= (u16)~2u;   /* the menu: the DS's Y */
+    /* the title ("Touch the screen!"): Action / Start taps */
+    if (mode == GS_STARTUP && !*touch && g_nscript == 0 && ((in.action && !prev.action) || (dn & 8))) tap(128, 96);   /* (Action or Start) */
+
+    if (g_pos < g_nscript && !*touch) {
+        Step s = g_script[g_pos++];
+        if (s.down) { *touch = 1; *tx = s.x; *ty = s.y; }
+        else *touch = 0;
+    }
+    if (g_pos >= g_nscript) script_clear();
+    if (g_name_on && *touch && !g_pen_was) {   /* Caps and Shift, whoever pressed them */
+        const NameKey *k = name_key_at(*tx, *ty);
+        if (k && k->c == NK_CAPS) g_caps ^= 1;
+        else if (k && k->c == NK_SHIFT && g_nscript == 0) g_shift ^= 1;
+    }
+    g_pen_was = *touch;
+}
+
+/* (assist.c hands these over for Spirit Tracks) */
+int assist_st_nav_active(void) { return g_nav; }
+int assist_st_answers_up(void) { return g_nchoice; }
+/* where the widescreen layout drew a target: the shift of the sprites at its middle (HUD pieces
+ * move out to the screen's edges; the rest stay) */
+static int target_dx(Rect t) {
+    int e = touch_engine(), cx = (t.x0 + t.x1) / 2, cy = (t.y0 + t.y1) / 2, best = 0, found = 0;
+    for (int i = 0; i < 128 && !found; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x0, y0, x1, y1;
+        if (!gpu2d_obj_tight(e, i, &x0, &y0, &x1, &y1)) continue;
+        int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+        int y = o[0]; if (y >= 192) y -= 256;
+        if (x + x0 <= cx && cx < x + x1 && y + y0 <= cy && cy < y + y1) { best = gpu2d_obj_wide_dx(e, i); found = 1; }
+    }
+    return best;
+}
+int assist_st_focus(int *x0, int *y0, int *x1, int *y1, int *dx) {
+    if (!g_nav || !g_focus_ok) return 0;
+    *x0 = g_focus_rect.x0; *y0 = g_focus_rect.y0; *x1 = g_focus_rect.x1; *y1 = g_focus_rect.y1; *dx = target_dx(g_focus_rect);
+    return 1;
+}
+void assist_st_link_screen(float *x, float *y) { *x = g_lsx; *y = g_lsy; }
+const char *assist_st_action_hint(void) { return g_hint; }
+int assist_st_targets_text(char *out, int n) {
+    int o = snprintf(out, (size_t)n, "msg %d walk %d %08x sp %x ang %x nav %d focus %d link %.0f,%.0f ok %d face %.2f,%.2f ui %d mode %d eng %d dc %08x%s:", g_msg_box, g_walk_frames, g_walk_self, g_walk_sp, g_walk_ang, g_nav, g_focus, g_lsx, g_lsy, g_link_ok, g_fx, g_fy, gs_ui_mode(), gs_mode(), touch_engine(), dcnt(), g_bgdbg);
+    for (int i = 0; i < g_ntg && o < n - 32; i++) o += snprintf(out + o, (size_t)(n - o), " [%d,%d %dx%d]", g_tg[i].x0, g_tg[i].y0, g_tg[i].x1 - g_tg[i].x0, g_tg[i].y1 - g_tg[i].y0);
+    return o;
+}

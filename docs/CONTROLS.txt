@@ -1,0 +1,373 @@
+Phantom Hourglass - native PC port
+==================================
+
+Start: double-click ph-native.exe. The first time, it looks for your Phantom
+Hourglass (USA) .nds file and bios7.bin / bios9.bin next to it and in the folder
+above it (and a BIOS folder in either); if it can't find them it asks you to pick
+them, once. It remembers them in settings.ini and keeps your save in
+PhantomHourglass.sav, both next to ph-native.exe. (run.bat still works too.)
+
+Settings: press Esc (keyboard), or the Guide / PS button, or Back + Start held
+together (controller), or click the Settings button on the file screen. The game pauses; the menu has Display (layout, widescreen,
+fullscreen, 3D resolution, scaling, corner map and its size, frame counter, V-sync, who draws
+the window), Sound (volume as a slider: click or drag it, or left / right; mute,
+mute in the background, your microphone), Controls (button prompts, stick dead zone, sea camera
+direction and speed, keyboard keys), Gameplay (text speed, the route chart on leaving
+port, sailing speed: Normal / Fast 1.5x / Faster 2x) and Game (save states, save
+profiles, importing a save, quit). Controls also has Rumble (off until you turn it
+on): the controller shakes when Link is hurt and when the ship's cannon fires.
+Changes apply at once and are saved in settings.ini.
+
+It plays only with your own copy of the game: the USA cartridge dumped to a .nds
+file, and the DS BIOS files (bios7.bin, bios9.bin) dumped from your own DS. Nothing
+of the game comes with this program.
+
+Something wrong? Run "Run self-test.bat" (or ph-native.exe --selftest): the game
+plays itself for about a minute on a copy of your save and writes selftest\report.html.
+Attach that folder and ph-native.log to a bug report.
+
+Updates: Esc > Game > Updates asks GitHub for a newer version and installs it on
+your word (saves, save states, settings and texture packs stay). The game also
+looks once at start and says when one is out ("Look for updates at start").
+
+Goron Temple: once Gongoron travels with you, R (keyboard) or D-pad up
+(controller) switches between Link and Gongoron, as tapping the round button at
+the top of the DS screen did; the prompt beside that button names the key. Gongoron
+moves with the stick; roll (Shift / B) while steering sends him rolling.
+
+At sea, Linebeck's short remarks ("Course set! Let's go!", "Enemy sighted!") are
+shown at the bottom of the screen, readable at any corner-map size, and kept off the
+corner map.
+
+Playing without a pointer
+-------------------------
+Everything the DS does with the stylus has a button: walking, talking, reading,
+opening, lifting, pushing, attacking, rolling, spin attacks, items, dialogue
+answers, menus and drawing on the map. The mouse / right-stick pointer still
+works everywhere.
+
+What the action button will do is shown above the thing it will act on:
+"Speak" over people, "Lift" over pots, rocks and barrels, "Read" over
+signs, "Open" over chests, "Grab" over blocks, "Throw" while carrying. It picks
+the thing in the direction you are steering (or facing), so turn toward what you
+want. Signs read from behind: Link walks round to the front by himself.
+
+Force Gems: carrying one near an empty pedestal (within about three steps), the
+prompt over the pedestal says "Place"; the action button or the roll button sets
+the gem on it. Farther away, the gem is thrown as usual.
+
+Dungeon keys are shown under the hearts, one key icon per small key.
+
+Items (E on the keyboard, RB on a controller): tap the button to use the item at
+once on the thing in front. Hold it to aim: Link readies the item, then
+  - boomerang: the stick draws its flight path from Link (you see the line);
+    let go of the button to throw it along the path;
+  - bow, hook, hammer, bombs, shovel: a yellow reticle appears on the ground at
+    the target in front; move it with the stick and let go to fire / use there.
+  - bombchus: the game shows the map; the stick draws the bombchu's path from
+    its icon, and letting go sends it (GO! is pressed for you).
+Roll cancels aiming.
+
+Blocks and other things Link holds on to: press the action button to take hold
+("Let go" shows above Link), push the stick toward the block to push it or away
+to pull it, press the action button (or roll) to let go.
+
+The map (D-pad down on a controller, Z on the keyboard): a round pen cursor
+appears. Move it with the stick / arrow keys (slow near the centre, fast at the
+edge). Hold the action button to draw - and to press the map's buttons (floors,
+Back) under the cursor. Slash switches between the pen and the eraser, spin
+attack draws a straight line (press once at the start, move, press again), roll
+cancels a line or closes the map. A legend beside the map shows the buttons.
+The mouse draws directly as before.
+
+When a character says "look at your map", the little DS picture in the text is
+replaced by the button that shows the map (D-pad down on a controller, M on the
+keyboard); hold it to see the map while they talk.
+
+The corner minimap fades out by itself while Link (or the thing he is about to
+act on) is underneath it.
+
+Talking: each press of the action button finishes the line being written or
+moves on to the next one, including the first line and when someone new starts
+speaking.
+
+Shops: in single-screen mode the counter becomes a shop ledger: the shopkeeper
+and what she says on the left, the wares as a list on the right, each with the
+item itself (lifted off the counter), its name and price. The stick / D-pad moves up and down the list, the action button picks
+the highlighted ware, then Buy (left / right chooses between Buy and Put back).
+Roll puts a picked ware back, or leaves the shop. With the mouse, click a ware,
+then Buy or Put back; Leave quits. In the two-screen layouts the stick moves the
+gold ring between the wares on the counter as before.
+
+The shipyard: the shipwright's menu (Customize / View Ship) works with the stick
+and the action button. In Customize the ship is shown large on the left and the
+parts panel on the right. Pick a kind of part, then move up and down the list
+(past the first or last line the list scrolls): the action button tries a part
+on so you see it on the ship, a second press on the same part attaches it. B goes
+back. Under the ship, "Matching parts" counts how many of its eight parts belong
+to one set. In View Ship the stick turns the ship (or drag it with the mouse),
+up / down on the D-pad or the right stick zoom (Q / W on the keyboard), B goes
+back.
+
+Marking a picture (the torch painting on the Isle of Ember): walk up to the
+painting and press the action button ("Check"). Your map - with whatever notes
+you drew on it - is shown on the left and the painting on the right, with a ring
+cursor on the painting. Move the ring with the stick / arrow keys and press the
+action button to put a mark there; three dots under the painting count your
+marks. A wrong answer takes you back to "Check" to try again. With the mouse,
+just click the painting. (To take notes first: open the map with Z / D-pad down
+and draw with the action button held.)
+
+Temple of the Ocean King: the sand timer can also be shown under your hearts (it
+turns red and pulses in the last minute), so it stays in view when the corner map
+is hidden: Esc > Gameplay > Ocean King timer (off by default).
+
+Enhancements (faster text, faster sailing, the timer above) are all off until you
+turn them on in the settings menu, so the game plays as it does on the DS.
+
+Sailing: leaving port goes straight to the ship (no route chart). The stick
+steers the ship directly - push it the way you want to go (relative to the
+camera) and the ship turns and sails there (from a standstill it sets off ahead
+and swings round); let go and it keeps its heading. The
+camera follows behind the ship; the right stick (Q / W) turns it round, and it
+drifts back behind once you let go and are moving. Slash (F / X [Square]) stops
+the ship, and starts it again. Action fires the cannon at the enemy nearest the
+middle of the view (or straight ahead), roll (Left Shift / B [Circle]) jumps.
+The panel on the left of the screen shows these buttons for the device you are
+using. Sail into an island's harbour to land, as before. To plot a course on the
+chart instead, open the map (below) and draw.
+
+The Salvage Arm (Menu > Salvage at sea): the stick steers the arm left and right;
+push it up to slow it / pull it up, down to drop faster. Roll is the Back button.
+
+Free camera (Settings > Gameplay > Free camera, off unless you turn it on): on
+land the right stick turns the camera round Link (left / right) and moves it
+lower and closer or higher and farther (up / down). On the keyboard: J / L turn
+it, I / K lower / raise it (Settings > Controls > Keyboard keys, page 3, to
+change them). Walking follows the turned view. The camera keeps its angle
+through conversations and returns to the game's own view for cutscenes, the
+pause screen and menus, then comes back. At sea the right stick still turns the
+camera round the ship, as before.
+
+Shaking things off (ice, gels and the like stuck to Link): the game shows a
+"SHAKE!" bubble. Shake the stick left and right (or the walk keys) until Link is
+free.
+
+The shooting range (Molida Island, talk to Romanos): a sight sits on the stage;
+the stick moves it left and right, and it settles on a ghost near it. Action
+(or the item button) shoots there, a little ahead of a ghost that is moving. The
+sight turns red when a girl target stands in the way. The mouse still shoots
+wherever you click.
+
+Fishing (Menu > Fish over a school of fish): the stick is your hand on the rod.
+Pull it away from the fish (down) to raise the gauge, circle it to reel in, and let
+go when the fish jumps. Roll is the Back button.
+
+3D resolution (Settings > Display): the 3D world is drawn at 2x the DS's
+resolution by default, up to 8x. "3D drawn by" picks who draws it: the graphics
+card (OpenGL 3.3, the default; fast even at 8x) or the processor (the exact
+reference, up to 4x). If the graphics card can't (no OpenGL 3.3, an old driver),
+the processor takes over by itself. If the computer can't keep up at the chosen
+resolution, the game lowers it and says so on screen and in the title bar.
+
+Window drawn by (Settings > Display): "Graphics card" (the default) keeps the 3D
+picture on the card from start to finish - the fastest. "Compatible" is the older
+way (the picture goes through the computer's memory); choose it if the picture
+ever looks wrong. It takes effect the next time the game starts. If the card has
+no OpenGL 3.3 the game uses Compatible by itself.
+
+V-sync (Settings > Display, on by default): each picture waits for the monitor,
+so it never tears. Off shows each picture at once (slightly less delay; it may
+tear). Fast-forward ignores it.
+
+Two-screen scenes (Settings > Display): fights and scenes the DS shows across both
+screens are drawn as one picture from one camera (smooth, no seam): the lower
+screen's camera, widened, with what the game draws only on the upper screen (a
+boss flying high) moved into its view. "Two halves (DS)" puts the DS's two
+pictures together instead. Scenes whose screens show unrelated shots (the shop)
+always use the two halves.
+
+Texture packs: pictures in a "textures" folder next to ph-native.exe replace the
+game's 3D textures (Settings > Display > Texture pack). To make one, turn on
+Settings > Display > Save textures and play: every texture the game draws is
+written once to textures\dump\<code>.png. Edit a picture (it may be 2x or 4x
+larger for more detail, keep the same shape), save it under the same name in the
+textures folder, and it shows the next time the game starts.
+
+The map: the Map button beside the corner map (D-pad down on a controller, Z on
+the keyboard, or click it) opens the full map - on foot and at sea. The button
+under it hides or shows the corner map (a tap of M / R3, or click it); holding
+M / R3 shows the map large for a moment. Settings > Display > Corner map size makes
+the corner map Smallest, Small, Normal, Large or Largest; while that row is chosen the
+menu moves aside and the game behind it shows the map at each size.
+
+At sea, the Menu bar (Back / Tab) works with the stick and action button too:
+Save, Collection, Sea Chart, Slate, Salvage, Fish. The Menu and Items bars close
+with the roll button (B / Shift), with Menu again, or on the arrow at their end.
+
+In menus a gold ring shows what is selected; move it with the D-pad or stick and
+press the action button.
+
+The DS's own tricks
+-------------------
+Shouting: when someone asks Link to shout (the Salvage Arm, calling out to
+someone you can't see), "Mash to shout!" appears with a meter. Mash the action
+button (Space / A [Cross]) as fast as you can - the faster, the louder Link
+shouts. It ends when the game answers or when you walk off.
+Blowing (candles, windmills, dust): hold B on the keyboard or L3 on a controller.
+Walk up to a burning candle or a windmill and "Blow" shows above it: the action
+button blows there too (hold it a moment). Link has to face what he blows at,
+about two steps away or closer. When someone asks you to blow the dust off a
+chart, mashing the action button works as well.
+Your own microphone (Settings > Sound > Blowing and shouting: Buttons until you
+pick Microphone): the game listens to it the way it listens to the DS's. Blow
+across it to put out candles; shout when someone asks you to. The buttons above
+keep working either way. Microphone device picks which one to listen to: System
+default (whatever your computer uses), or any microphone plugged in by name (plug
+it in first, then press left / right on that row). The choice is kept; if that
+microphone is unplugged later the default is used. The Sound page shows a meter
+next to "Microphone": a breath across it should fill the meter. If it doesn't,
+raise Microphone sensitivity; if ordinary talking fills it, lower it.
+Drawing on a panel the game shows (the Cyclone Slate's symbols, the number on
+Grandpa's sign, a crested door): a ring pen appears on it. Move it with the
+stick or arrow keys and hold the action button to draw; roll (Shift / B)
+goes back. The mouse draws directly as before.
+Stopping time against Bellum (and Bellumbeck): when the hourglass icon is lit,
+"Stop time" shows above it; press Z (keyboard) or D-pad down (controller) and the
+figure eight is drawn for you (again if the game didn't take it). Clicking the
+icon with the mouse does the same.
+Closing the DS: with the sea chart open in front of a crest, hold C (keyboard)
+or LB + RB (controller); the picture folds shut like the DS and the chart is
+pressed onto the wall. Anywhere else this puts the game to sleep, as closing a
+DS does; let go to wake it.
+
+Keyboard and mouse
+------------------
+(These are the keys the game comes with. To change them: Esc > Controls >
+Keyboard keys. The game's text and the on-screen prompts then name your keys.)
+Arrow keys     walk (in menus: move the selection; elsewhere the DS D-pad)
+Space          action: what the prompt above the target says (speak / read /
+               open / lift / grab / attack), throw what he carries, next line
+               of text, choose the selected answer or button; on the map: draw
+Left Shift     roll; while carrying something: set it down (in menus: back)
+F              sword slash          G      spin attack
+E              use the equipped item (tap: at once; hold: aim, see Items)
+Tab            Menu                 M         tap: corner map on/off;
+                                              hold: look at the map
+B (hold)       blow into the microphone (candles, windmills, ...)
+C (hold)       close the DS lid (press the sea chart to a crest)
+Mouse          stylus (left button): click what you see - buttons, enemies, the map
+X / Z          DS A (item bar) / DS B (map, for notes)   S / A  DS X / Y
+Q / W          DS L / R (at sea: turn the camera)   Enter  Start
+R              switch Link / Gongoron (Goron Temple)
+Right Shift    Select   (Backspace also works)
+` (hold)       fast-forward         F9         mute / unmute
+- / =          volume down / up while playing (5% a press, hold to keep going;
+               a slider shows it at the top; also the keypad's - / +)
+
+(These are the buttons the game comes with. To change them: Esc > Controls >
+Controller buttons; the text and prompts then name your buttons. Back + Start and
+the Guide / PS button always open the settings menu.)
+Controller (Xbox, Steam Controller, PlayStation 4/5, Switch Pro; plug in any time;
+the window title says "controller connected: <name>" when the game sees it)
+----------
+Left stick     walk / run (further = faster); in menus: move the selection
+A [Cross]      action (what the prompt says: speak / read / open / lift / grab /
+               attack; throw; next text; choose); on the map: draw
+B [Circle]     roll; while carrying: set it down; in menus: back
+X [Square]     sword slash          Y [Triangle]  spin attack
+RB             use the equipped item (hold to aim)   LB  item bar
+Back [Share]   Menu                 Start [Options]  pause / save
+Guide / PS, or Back + Start          the settings menu
+LB + RB        close the DS lid     D-pad        DS D-pad (down: the map; up: switch
+                                                 Link / Gongoron in the Goron Temple); in
+                                                 menus: selection
+L3 (hold)      blow into the microphone  R3  tap: corner map on/off;
+                                             hold: look at the map
+Right stick    move the pointer (at sea: turn the camera)
+RT             tap / drag at the pointer (the pointer hides after 3 s unused;
+               RT then first brings it back in the middle)
+LT (hold)      fast-forward
+
+Steam Controller: while Steam is running it keeps the controller for itself and,
+for programs it didn't launch, turns it into keyboard and mouse ("desktop"
+layout), so the game never sees a controller. To use it here:
+  1. Steam > Games > Add a Non-Steam Game to My Library > Browse > pick
+     ph-native.exe in this folder.
+  2. Right-click it in your library > Properties. Leave START IN as this folder
+     and paste this into LAUNCH OPTIONS:
+       "..\Legend of Zelda, The - Phantom Hourglass (USA) (En,Fr,Es).nds" "..\BIOS\bios7.bin" --bios9 "..\BIOS\bios9.bin" --save "PhantomHourglass.sav" --window --wide 16:9
+  3. Start it from Steam. In its controller settings choose the "Gamepad"
+     layout (Xbox-style buttons).
+The title bar should then say "controller connected: Steam Virtual Gamepad" (or
+similar). Alternatively, quit Steam completely and the game reads the controller
+directly.
+
+In-game text
+------------
+Where the game explains its DS controls ("tap the door", "slide the stylus",
+"say something into the Mic", "close the DS"), the text describes these controls
+instead: keyboard and mouse, or your controller's buttons (Xbox names, or the
+PlayStation symbols on a PlayStation pad). It follows whatever you last pressed,
+so switching between keyboard and controller switches the text too. The changes
+are applied to your ROM's text as the game loads it.
+
+Window
+------
+The game starts in the single-screen layout: both DS screens are turned into one
+16:9 picture - the map becomes a minimap in the corner, menus become one wide
+board, two-screen boss fights become one tall view, Crayk's view a bubble.
+The opening at sea is shown full screen from the lower screen's camera, pulled
+back a little for a wider shot.
+
+F1    layout: Single screen / Focus (one screen + picture-in-picture) /
+      Stacked / Side by side
+F2    swap which screen is focused in Focus layout
+Tab   show / hide the picture-in-picture screen
+F3    move the picture-in-picture to another corner
+F4    sharp / smooth scaling
+F5    save state      F8    load state      F6 / F7  choose the state slot (1-10)
+      A save state keeps this exact moment; loading it goes straight back
+      there. States are kept in the "states" folder next to your save, so they
+      are still there next time (a new version of the game can't load older
+      states). They never change your save file: the game's own saves stay as
+      they are. Also on the settings menu's Game page (controller: Guide / PS).
+      Closing the game while playing keeps that moment too: "Continue where you
+      quit" on the Game page goes back to it (until the game saves itself again).
+F10   frame counter: frames per second (the game runs at 60) and where each
+      frame's time goes: game, 2D, 3D (card = the graphics card's part), screen
+      (putting the picture together), show (handing it to the window).
+      The same numbers are written every 10 seconds to perf-log.txt next to your
+      save, with where you were - if the game runs slowly somewhere, that file
+      says why; send it along.
+F11   fullscreen
+F12   screenshot: saved as a PNG in the "screenshots" folder next to the game
+      (handy for sending a picture of a problem)
+Widescreen (16:9 default / 21:9 / off (DS 4:3) / 16:10) is on the settings menu's
+      Display page. The 3D view is rendered wider than the DS screen. Hearts,
+      rupees, the Menu button and the menu bar move out to the new edges (and
+      still respond to touch there); menu screens are widened with their own
+      backgrounds. Scenes with 3D on both screens stay at normal width.
+Esc   the settings menu (Quit is on its Game page; your save is written on exit)
+
+The picture is composed at your window's own resolution, so the port's text and
+buttons stay sharp at any window size (up to 1440 lines).
+
+Naming a file: type the name on the keyboard (Backspace deletes, Enter is OK);
+on a controller the gold ring moves over the on-screen keys. Nintendo WFC Setup
+is gone from the file screen (it only stopped the game).
+
+If the game ever stops, a window says so and a crash report plus a copy of your
+save are written next to PhantomHourglass.sav (crash-<date>-<time>.txt) - please
+send them. pointer-log.txt in the same folder notes each time you used the mouse
+or the pad pointer and where; it shows which spots still need a button.
+The game may stop with a "FATAL" message in the console when
+it hits something the runtime doesn't handle yet - note what you were doing.
+
+Importing a save
+----------------
+Settings > Game > Import a save picks a save file from another emulator or an
+Action Replay: a 512 KiB .sav, a .duc (Action Replay; its header is removed) or a
+.dsv (DeSmuME; its footer is removed). It replaces the save of the profile in use;
+the old one is kept next to it as PhantomHourglass.sav.bak. The game restarts at
+the title. A 256 KiB save can't be used (the game would erase it).

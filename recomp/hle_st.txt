@@ -1,0 +1,22 @@
+# Functions replaced or wrapped by native code in the runtime (Spirit Tracks USA Rev 0, the decomp's "usa").
+#   module:address  replace|wrap  c_function
+# Rev 1 (tools/rev1 config) uses hle_st_usa1.txt; main/ITCM/DTCM addresses are the same in both.
+# NitroSDK thread context switch (OS_SaveContext / OS_LoadContext)
+main:020270f8  wrap     hle_os_save_context
+main:02027144  replace  hle_os_load_context
+# harness: scene log / test warp (runtime/src/st_warp.c); the scene-change request
+# (UnkStruct_027e09a4::func_ov001_020b6924, at 020b6904) and the loader it calls (func_ov001_020b6758, at 020b6738)
+ov001:020b6904 wrap hle_st_scene_request
+ov001:020b6738 wrap hle_st_scene_load
+# the adventure update (once per game frame while playing): the port's work in the game's context
+ov017:020bb640 wrap hle_st_adv_update
+# Link's touch control with no stylus down (UnkStruct_027e0ce0_40_Base_14::func_ov000_02096af4, at 02096ad4,
+# called from its update func_ov017_020be44c): the stick's direction and distance go in where a held stylus's
+# would (assist_st.c). The fields are the ones StraDaMa's D-Pad Patch for the DS game writes.
+ov000:02096ad4 wrap hle_st_no_touch
+# the Music and Sound effects volumes (runtime/src/st_sound.c): the NNS sound library's sequence start
+# (NNSi_SndPlayerStartSeq, tags a player as music or effects), its per-player volume (SND_SetPlayerVolume)
+# and the streams' volume (NNS_SndStrmSetVolume)
+main:020032c8 wrap hle_st_seq_start
+main:0202a34c wrap hle_st_player_volume
+main:020067b4 wrap hle_st_strm_volume

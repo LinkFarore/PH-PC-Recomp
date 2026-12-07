@@ -1,0 +1,904 @@
+# Dialogue for the PC controls: replaces the pages of in-game text that describe the
+# DS's stylus, touch screen, microphone, lid and buttons with the PC controls.
+#
+# Applied by runtime/src/dialogue.c to the message files of YOUR ROM when the game
+# loads them; this file holds only the replacement text written for the port, never
+# the game's own text. Each rule names a message page by file, message number and
+# page (three lines per page, as the message box shows them) and the CRC-32 of that
+# page as it is in the ROM; a rule whose page doesn't match (another language or
+# revision) is skipped.
+#
+#   @ <file> <message> <page>[-<last page>] <crc32 of the original page(s)>
+#   replacement lines (keyboard and mouse)
+#   --pad
+#   replacement lines (controller; optional, else the lines above are used)
+#
+# Codes: {c0} default colour, {c1} red, {c2} blue, {c3} green, {NAME} the player's
+# name, {xx...} any other message code as hex (copied from the original page; the
+# checker insists those are kept). Controller buttons, named for the pad in use:
+# {A} {B} {X} {Y} {LB} {RB} {LT} {RT} {BACK} {START} {L3} {R3} {PARTNER} (switch character)
+# (Xbox names, or the PlayStation symbols × ○ □ △ and L1 R1 L2 R2 ...).
+#
+# Check after editing: python3 tools/dialogue/dlgtool.py check
+
+# ---- first steps (Mercay Island) ----------------------------------------------
+@ demo 49 0-1 86c623f2
+Oh...can you walk?
+
+{c2}Use the {K:movekeys}{c0} to walk,
+or {c2}click{c0} where you want
+to go with the {c1}mouse{c0}.
+--pad
+Oh...can you walk?
+
+Walk with the {c2}left stick{c0}.
+
+@ main_isl 4 0 b5c76928
+Ho, there, friend!
+Click on me, or walk up
+and press {c2}{K:action}{c0}!
+--pad
+Ho, there, friend!
+Walk up to me and
+press {c2}{A}{c0}!
+
+@ main_isl 6 0 33969df2
+Yep! That's how it's done!
+Just {c2}click{c0} on people to
+speak with them.
+--pad
+Yep! That's how it's done!
+Just press {c2}{A}{c0} near people
+to speak with them.
+
+@ main_isl 7 2-3 4308c2c6
+Would you mind moving
+them? Simply {c2}click{c0} on a
+rock to pick it up.
+Then {c2}click{c0} where you want
+to throw it.{0aff0200014a3000}
+--pad
+Would you mind moving
+them? Walk up to a rock
+and press {c2}{A}{c0} to lift it.
+Then press {c2}{A}{c0} again to
+throw it.{0aff0200014a3000}
+
+@ main_isl 8 0 e831f564
+Try clicking on other things,
+like signs and barrels!
+--pad
+Press {A} by other things
+too, like signs and barrels!
+
+@ main_isl 0 0 746356ee
+You got{c1} Oshus's sword{c0}!
+Click an enemy to attack,
+or press {c2}{K:slash}{c0} to slash.
+--pad
+You got{c1} Oshus's sword{c0}!
+Press {c2}{A}{c0} near an enemy
+to attack, or {c2}{X}{c0} to slash.
+
+@ main_isl 45 1-2 e672d357
+Press {c2}{K:slash}{c0} to slash and {c2}{K:spin}{c0}
+for a spin attack, or swing
+with the mouse.
+Click enemies to attack, and
+drag quick lines to slash
+for deft swordplay.
+--pad
+Press {c2}{X}{c0} to slash, {c2}{Y}{c0} for a
+spin attack, and {c2}{A}{c0} to hit
+the enemy in front of you.
+Quick, well-timed strikes
+are the key to deft
+swordplay.
+
+# ---- Oshus's sword lesson -------------------------------------------------------
+@ main_isl 62 2 06dcf1a5
+Just {c2}click{c0} a {c1}target{c0} (or
+press {c2}{K:action}{c0}) to lock on and
+attack. Try it now.
+--pad
+Just press {c2}{A}{c0} near a {c1}target{c0}
+to lock on and close in for
+the attack. Try it now.
+
+@ main_isl 66 0 ce7399c7
+Practice the {c1}targeted
+attack{c0}. Click any target.
+--pad
+Practice the {c1}targeted
+attack{c0}: press {A} near any
+target.
+
+@ main_isl 67 0-1 e7cceb93
+Now for the {c1}side slash{c0}.
+Press {c2}{K:slash}{c0}, or {c2}drag a line{c0}
+between you and a target.
+Go! Slash at each target!
+--pad
+Now for the {c1}side slash{c0}.
+Just press {c2}{X}{c0} while facing
+your target.
+Go! Slash at each target!
+
+@ main_isl 68 0 748d5c47
+For the {c1}spin attack{c0}, press
+{c2}{K:spin}{c0}, or {c2}draw a circle{c0} around
+yourself. A nice, big one!
+--pad
+For the {c1}spin attack{c0}, just
+press {c2}{Y}{c0}!
+
+@ main_isl 74 1 68d83a6a
+Just click your targets.
+Try again!
+--pad
+Just press {A} near your
+targets. Try again!
+
+@ main_isl 76 1 e6beea2d
+If you're having a hard
+time, press {c2}{K:spin}{c0} or draw a
+bigger circle!
+--pad
+If you're having a hard
+time unleashing the move,
+just press {c2}{Y}{c0}!
+
+@ main_isl 77 4 ef784a46
+{c2}Press {K:spin}{c0} or {c2}circle around
+yourself with the mouse{c0} to
+spin attack, {NAME}.
+--pad
+{c2}Press {Y}{c0} to spin attack,
+{NAME}.
+
+@ main_isl 78 0 dd5759e0
+Yes! Press {K:spin} or draw big
+circles to unleash the
+spin attack!
+--pad
+Yes! Press {Y} to unleash
+the spin attack!
+
+@ main_isl 79 0 81ec348d
+What are you doing? Press
+{c2}{K:spin}{c0} or {c2}draw a big circle{c0}!
+--pad
+What are you doing? You
+must press {c2}{Y}{c0}!
+
+@ main_isl 41 1 d2a96978
+Want to do a {c1}somersault{c0}?
+Just press {c2}{K:roll}{c0} while you
+run!
+--pad
+Want to do a {c1}somersault{c0}?
+Just press {c2}{B}{c0} while you
+run!
+
+# ---- maps and notes --------------------------------------------------------------
+@ main_isl 11 2 8a5fde61
+To scribble on your map,
+click Menu, then Map, and
+draw on it with the mouse.
+--pad
+To scribble on your map,
+press {c2}down{c0} on the D-pad,
+then hold {RT} to draw.
+
+@ main_isl 185 2-3 7a4e1a6f
+To do that, {c2}click{c0} the {c1}Map{c0}
+icon (or press {c1}Z{c0}), then
+scribble with the mouse!
+--pad
+To do that, press {c2}down{c0} on
+the {c1}D-pad{c0}, then move the
+pointer and hold {c2}{RT}{c0}!
+
+@ main_isl 106 0 07c48cd0
+No standard map, this! One
+spot is flaky: move the {c1}pen{c0}
+there, hold {c2}{K:action}{c0} to rub!
+--pad
+No standard map, this! One
+spot is flaky: move the {c1}pen{c0}
+there and hold {A} to rub!
+
+@ main_isl 225 0-2 18ca0c8f
+You know that you use
+your {c1}equipped item{c0} by
+clicking the {c1}Item icon{c0}.
+You can also just press
+{c2}{K:item}{c0} to use your equipped
+item!
+Both ways are useful, so
+give them both a try!
+--pad
+Press {c2}{RB}{c0} to use your
+{c1}equipped item{c0}, and {c2}{LB}{c0} to
+pick a different one.
+
+@ kojima3 26 0 2021ca25
+What?! Look at your map!
+It's blank! There's no map
+of this island!
+
+@ kojima5 47 1 87e6a8cc
+Word is that something is
+buried under the {c1}Menu{c0}
+button on your screen{080114000300}...
+
+@ kaitei 53 0 fcf02895
+{NAME}, look at
+the top-left corner of
+your map. {080115001010}
+
+# ---- doors, keys and things to touch --------------------------------------------
+@ demo 77 0-1 e4bd02e3
+You got a {c1}small key{c0}! It will
+open a locked door.
+Click the locked door to
+unlock it!
+--pad
+You got a {c1}small key{c0}! It will
+open a locked door.
+Walk up to the door and
+press {A} to unlock it!
+
+@ system 88 1 e15c7d12
+Click a door to open it.
+You can only use it once.
+--pad
+Face a door and press {A}
+to open it. You can only
+use it once.
+
+@ brave 89 2 d787e2b7
+Try clicking the door,
+{NAME}!
+--pad
+Walk up to the door and
+press {A}, {NAME}!
+
+@ brave 91 1 6b896aaa
+Go and {c2}click{c0} the book to
+read it!
+--pad
+Walk up to the book and
+press {c2}{A}{c0} to read it!
+
+@ flame 14 1 64f122e1
+Come on! {c2}Click{c0} the door to
+open it, {NAME}!
+--pad
+Come on, {NAME}!
+Walk up to the door and
+press {c2}{A}{c0} to open it!
+
+@ flame 151 0 87e9479d
+To look at the map hanging
+beside the door, walk up
+and press {c2}{K:action}{c0}{080114000300}...
+--pad
+To look at the map hanging
+beside the door, walk up
+and press {c2}{A}{c0}{080114000300}...
+
+@ flame 17 0 a7cd2248
+Don't mark just anywhere{080114000300}...
+{080114000100}{c2}Mark{c0} only the location of
+the three torches.
+
+@ flame 221 0 81affa80
+Nothing happened. Maybe
+you're not marking the
+right places...
+
+@ flame 222 0 c96b895e
+You marked the right
+places...
+
+@ kaitei 56 1 73005704
+{c2}Click{c0} the{c2} door {c0}and let's
+go even deeper into the
+temple!
+--pad
+Face the{c2} door{c0}, press {c2}{A}{c0},
+and let's go even deeper
+into the temple!
+
+@ kaitei 91 1 9cbb3ae4
+Are you ready?
+Then click the {c2}door{c0}!
+--pad
+Are you ready? Then face
+the {c2}door{c0} and press {c2}{A}{c0}!
+
+@ kaitei 111 1 e2bcc527
+Come on, {NAME}!
+Get your courage up and
+{c2}click{c0} it!
+--pad
+Come on, {NAME}!
+Get your courage up, face
+it, and press {c2}{A}{c0}!
+
+@ kaitei 112 2 148ffb60
+Come on, {NAME},
+draw it on the door with
+the mouse!
+--pad
+Come on, {NAME},
+hold {RT} and draw it on
+the door!
+
+@ kaitei 107 1-2 b97f180e lid
+Open the Southwestern Sea
+chart. The crest should
+line up with it, right?
+Ahh! Maybe that's what it
+means by {c2}pressing the sea
+chart to the crest{c0}...
+With the chart open, hold
+{c2}{K:lid}{c0} to fold it onto the
+crest, like closing a book!
+--pad
+Open the Southwestern Sea
+chart. The crest should
+line up with it, right?
+Ahh! Maybe that's what it
+means by {c2}pressing the sea
+chart to the crest{c0}...
+With the chart open, hold
+{c2}{LB}{c0} and {c2}{RB}{c0} to fold it
+onto the crest!
+
+@ main_isl 34 0 cf9736e7
+{c2}Click{c0} a block to grab it.
+Then click the arrows that
+appear to move it.
+--pad
+Press {c2}{A}{c0} at a block to grab
+it. Then point at an arrow
+and press {RT} to move it.
+
+@ field 65 0 a0cfa0ba
+If there's something you
+want, {c2}click{c0} it!
+--pad
+If there's something you
+want, walk up to it and
+press {c2}{A}{c0}!
+
+@ ship 141 0 7f19399e
+Nothing caught your eye?
+Just pick the item you're
+interested in.
+
+@ ship 247 0 37aa94f5
+What are you looking for,
+huh? I must know! Make
+your selection!
+
+@ system 96 1 0fddb644
+{c2}Click near{c0} yourself to set
+it down, and {c2}click far away
+{c0}to throw it!
+--pad
+Press {c2}{B}{c0} to set it down and
+{c2}{A}{c0} to throw it!
+
+# ---- items -------------------------------------------------------------------------
+@ system 92 1 fab9ff7d
+Press {c2}{K:item}{c0} to throw one. Or
+click the {c1}Item icon{c0}, then
+click where it should land.
+--pad
+Press {c2}{RB}{c0} to throw one at
+what's in front of you.
+
+@ flame 6 1 f1d67030
+First, {c2}click{c0} the {c1}Item icon{c0} to
+equip the boomerang.
+--pad
+First, press {c2}{LB}{c0} and pick
+the boomerang from your
+{c1}items{c0}.
+
+@ flame 7 0 6f8ba650
+Then press {c2}{K:item}{c0} to throw it, or
+{c2}drag a line{c0} from Link and it
+will follow that path!
+--pad
+Then press {c2}{RB}{c0} to throw
+it, or hold {c2}{RT}{c0} and {c2}draw
+a line{c0} for it to follow!
+
+@ flame 220 0 cfbd73dc
+You got the {c1}boomerang{c0}!
+Press {K:item} to throw it, or
+draw its path with the
+mouse!
+--pad
+You got the {c1}boomerang{c0}!
+Press {RB} to throw it, or
+hold {RT} and draw its path!
+
+@ brave 95 0-1 b0e1203e
+You got the {c1}bow and
+arrow{c0}! Press {K:item} to shoot
+at what's in front of you.
+Or click and hold to aim
+and look around, then let
+go to fire.
+--pad
+You got the {c1}bow and
+arrow{c0}! Press {RB} to shoot
+at what's in front of you.
+To aim and look around,
+hold {RT} and move the
+pointer. Let go to fire.
+
+@ brave 96 0 0e2d0070
+You got the{c1} shovel{c0}! Press {K:item}
+or click a spot to dig. Dig
+in suspicious places.
+--pad
+You got the{c1} shovel{c0}! Press
+{RB} to dig. Dig in
+suspicious places.
+
+@ frost 219 0 0c04e13b
+You got a {c1}grappling hook{c0}!{08010a001400}
+Press {K:item} or click things to
+grab on to them!
+--pad
+You got a {c1}grappling hook{c0}!{08010a001400}
+Press {RB} to grab on to
+things in front of you!
+
+@ wisdom_dngn 0 1 db11cbfb
+Press {c2}{K:item}{c0} or click something
+to hit it. Click and hold to
+build up hammering power.
+--pad
+Press {c2}{RB}{c0} to hit what's in
+front of you. Hold {c2}{RT}{c0} on a
+spot to charge up power.
+
+@ power 113 1 e73be80b
+They will follow the path
+that you draw on your
+map with the mouse!
+--pad
+They will follow the path
+that you draw on your map
+with the pointer ({RT})!
+
+@ power 330 2 a00f6d57
+You can steer a Bombchu
+by drawing its path with
+the mouse!
+--pad
+You can steer a Bombchu
+by drawing its path: hold
+{RT} and move the pointer!
+
+@ power 110 3 00b9d1af
+You need only {c2}click{c0} the
+{c1}screen{c0} and you are free
+to move. Remember it.
+--pad
+Just {c2}walk{c0} and you're
+free to move. Remember it.
+
+@ power 121 0 7b84ac64
+{08011b000100}When you want to call on
+me, just press {c2}{K:partner}{c0} or
+click {c2}my icon{c0}.
+--pad
+{08011b000100}When you want to call on
+me, just press {c2}{PARTNER}{c0}.
+
+@ power 168 0 661a6610
+{08011b000000}When you want to switch
+to {c3}Goro-{NAME}{c0},{c3}
+{c2}click the icon{c0}!
+--pad
+{08011b000000}When you want to switch
+to {c3}Goro-{NAME}{c0},{c3}
+{c2}aim at the icon, press {RT}{c0}!
+
+@ power 162 1 e1041122
+Watch for a chance to use
+a {c1}targeted attack{c0} and {c2}hit{c0}
+its side repeatedly!
+
+@ bossLast1 1 1-2 f359b2a8
+The {c1}Hourglass icon{c0} will
+appear at the bottom of
+the screen. Click it...
+{c2}...and drag the mouse in
+the shape of the Phantom
+Hourglass{c0}...{c2}a figure eight{c0}!
+--pad
+The {c1}Hourglass icon{c0} will
+appear at the bottom. Aim
+at it and hold {RT}...
+{c2}...and move the pointer in
+the shape of the Phantom
+Hourglass{c0}...{c2}a figure eight{c0}!
+
+# ---- menus -------------------------------------------------------------------------
+@ system 170 1 63421bf0
+It's stored in the Item
+menu; select it to use it.
+It can only be used once.
+
+@ system 171 2 fc13896c
+It will be in your Item
+menu. Select it to use it,
+but only once.
+
+@ system 172 1 fc13896c
+It will be in your Item
+menu. Select it to use it,
+but only once.
+
+@ sennin 3 1-2 2da46ad3
+Open the {c1}Collection screen
+{c0}and {c2}select the Spirit icon {c0}to
+equip a powered-up spirit.
+Also, {c2}selecting the same
+spirit{c0} again unequips it.
+
+@ collect 156 0 6ea8946d
+Click the ship to change
+the viewing angle.
+--pad
+Point at the ship and press
+{RT} to change the viewing
+angle.
+
+@ kojima2 15 1 b9c4b866
+{c2}Choose{c0} the {c1}Quit Minigame{c0}
+option when you want to
+end this challenge.
+
+@ hidari 27 3 6eaaf3f0
+Go to where the fish are!
+When you are above them,
+choose {c2}Fish{c0} from the {c2}Menu{c0}!
+
+@ hidari 28 2 7b1bd1b0
+When you're right above
+one, choose {c2}Fish{c0} in the
+{c2}Menu{c0} and cast your {c1}rod{c0}!
+
+@ hidari 100 0 c670ee6f
+You got the {c1}fishing rod{c0}!
+Choose Fish from the menu
+while sailing to use it.
+
+@ torii 1 1 4f564594
+Open your {c1}menu{c0} while at
+sea and select the Salvage
+icon to use it.
+
+@ mainselect 4 0 459d4517
+Are you right-handed or
+left-handed?
+{06010000}Right{06010100}Left
+
+@ mainselect 7 0 07c61e19 lid
+Now, close the lid (hold
+{c2}{K:lid}{c0}). Don't quit the game
+while it's closed!
+--pad
+Now, close the lid: hold
+{c2}{LB}{c0} and {c2}{RB}{c0}. Don't
+quit the game meanwhile!
+
+@ mainselect 34 0 885beeb5
+{080114000000}Please select the name or
+friend code that you want
+to edit.
+
+@ system 0 0 a46aed12
+Please select the name or
+code that you would
+like to change.
+
+# ---- the final battle (one picture: no "top screen") ---------------------------------
+@ bossLast3 6 0 08a64deb
+All right, I'll turn his
+{c1}back{c0} toward you!
+
+@ bossLast3 8 0 80383286
+{080114000000}Hey, {NAME}!
+Look! His {c1}back{c0}!{08010e005a00}
+
+# ---- the microphone ---------------------------------------------------------------
+@ flame 39 1 959ab237 mic
+There's someone back there!
+To call out, {c2}mash {K:action}{c0}
+and let your voice ring out!
+--pad
+There's someone back there!
+To call out, {c2}mash {A}{c0} and
+let your voice ring out!
+
+@ flame 25 1 95debdd6 mic
+{080114000300}Ready? OK, {c2}call out{c0}:
+mash {K:action}! Loud and
+clear!
+--pad
+{080114000300}Ready? OK, {c2}call out{c0}:
+mash {A}! Loud and clear!
+
+@ torii 52 1 a6ac3047 mic
+Well, then! Mash {K:action} and
+shout something like: I want
+the {c1}Salvage Arm{c0}!
+--pad
+Well, then! Mash {A} and
+shout something like: I want
+the {c1}Salvage Arm{c0}!
+
+@ brave 48 0 0ceae7a5
+Big monsters with big ears
+hate loud sounds: hold
+{K:blow} to shout at them!
+--pad
+Big monsters with big ears
+hate loud sounds: hold
+{L3} to shout at them!
+
+@ flame 214 0 d7eaaa61
+{c2}Blow{c0} out the {c1}flames{c0} (hold
+{c2}{K:blow}{c0}) to illuminate the path
+ahead.
+--pad
+{c2}Blow{c0} out the {c1}flames{c0} (hold
+{c2}{L3}{c0}) to illuminate the path
+ahead.
+
+@ wind 4 0 add63771
+The hero must blow (hold
+{c2}{K:blow}{c0}) on the three sacred
+windmills to open the way.
+--pad
+The hero must blow (hold
+{c2}{L3}{c0}) on the three sacred
+windmills to open the way.
+
+@ main_isl 149 4 6d60a123 mic
+Make yourself useful and
+blow the dust off, will you,
+{NAME}? {c2}Mash {K:action}{c0}!
+--pad
+Make yourself useful and
+blow the dust off ({c2}mash {A}{c0}),
+will you, {NAME}?
+
+@ power 103 2 bbcf3987
+Hold {c2}{K:blow}{c0} to let your voice
+bellow, Brother. Shout to
+him like you mean it!
+--pad
+Hold {c2}{L3}{c0} to let your voice
+bellow, Brother. Shout to
+him like you mean it!
+
+@ torii 38 2 ceb38478 mic
+So show me just how much
+you want the Salvage Arm!
+{c2}Mash {K:action}{c0} and yell!
+--pad
+So show me just how much
+you want the Salvage Arm!
+{c2}Mash {A}{c0} and shout, man!
+
+@ torii 43 1 6fba8c3f mic
+So! Show me how much
+you want the Salvage Arm!
+{c2}MASH {KU:action}{c0} WITH GUSTO
+--pad
+So! Show me how much
+you want the Salvage Arm!
+{c2}MASH {A} WITH GUSTO!{c0}
+
+@ torii 44 2 e92ea243 mic
+If you really want the
+{c1}Salvage Arm{c0}, {c2}mash {K:action}{c0}
+and shout like you mean it!
+--pad
+If you really want the
+{c1}Salvage Arm{c0}, {c2}mash {A}{c0} and
+shout like you mean it!
+
+@ torii 48 0 89270ece mic
+Want the {c1}Salvage Arm{c0}?!
+{c2}Mash {K:action}{c0} and let it
+ring out {c1}loud and clear{c0}!
+--pad
+Want the {c1}Salvage Arm{c0}?!
+{c2}Mash {A}{c0} and let your voice
+ring out {c1}loud and clear{c0}!
+
+# ---- at sea ------------------------------------------------------------------------
+@ sea 62 2-3 0e580eee
+{c2}Steer{c0} with the {c1}{K:movekeys}{c0}:
+the ship heads where you
+point. {c2}{K:slash}{c0} stops and starts it.
+To plot a course instead,
+open the chart with {c2}{K:ds_b}{c0}
+and draw.{08010a001400} Try it out!
+--pad
+{c2}Steer{c0} with the {c1}left stick{c0}:
+the ship heads where you
+point. {X} stops or starts.
+To plot a course instead,
+press {c2}down{c0} on the D-pad
+and draw.{08010a001400} Try it out!
+
+@ sea 65 1 bc74e68f
+Press {c2}{K:action}{c0} and the cannon
+fires at what's in front!{08010a000f00}
+Have a blast with it, kid.
+--pad
+Press {A} and the cannon
+fires at what's in front!{08010a000f00}
+Have a blast with it, kid.
+
+@ sea 71 1-3 a2c00f2b
+See the {c1}engine{c0}? {c2}{K:slash}{c0} stops
+the ship, and {c2}{K:slash}{c0} again gets
+us going.
+While at sea, if you want
+to look around, turn the
+camera with {c2}{K:ds_l}{c0} and {c2}{K:ds_r}{c0}.
+Stay alert up there! Look
+in all directions for
+trouble, kid.
+--pad
+See the {c1}engine{c0}? {X} stops
+the ship, and {X} again gets
+us going.
+While at sea, if you want
+to look around, turn the
+camera with the {c2}right stick{c0}.
+Stay alert up there! Look
+in all directions for
+trouble, kid.
+
+@ sea 86 2-3 972fdea6
+To steer, press the
+{c2}{K:movekey}{c0} for the way you
+want to go.
+The ship turns to follow.
+No need to grab the
+wheel yourself!
+--pad
+To steer, push the {c2}left{c0}
+{c2}stick{c0} the way you want
+to go.
+The ship turns to follow.
+No need to grab the
+wheel yourself!
+
+@ sea 131 3 c31d5b61
+Press {c2}{K:roll}{c0} to make the ship
+jump,{08010a000f00}
+but only at the right time!
+--pad
+Press {B} to make the ship
+jump,{08010a000f00}
+but only at the right time!
+
+@ sea 132 2 a74d6b1b
+Time it right and press
+{c2}{K:roll}{c0} to make the ship
+leap!
+--pad
+Time it right and press
+{B} to make the ship
+leap!
+
+@ sea 9 4 3da41406
+Steer the arm with the
+{c2}{K:movekeys}{c0}; up and down
+change how fast it goes.
+--pad
+Steer the arm with the
+{c2}left stick{c0}; up and down
+change how fast it goes.
+
+# ---- fishing -----------------------------------------------------------------------
+@ sea 0 2-4 e1364afd
+If you don't do anything,
+the{c1} gauge {c0}will drop fast!
+
+Make the gauge rise: hold
+{c2}the {K:movekey} pointing
+away from the fish{c0}!
+While the gauge is up, reel
+in by {c2}going round the
+{K:movekeys}{c0} in a circle!
+--pad
+If you don't do anything,
+the{c1} gauge {c0}will drop fast!
+
+Make the gauge rise: pull
+the {c2}left stick away
+from the fish{c0}!
+While the gauge is up, reel
+in by {c2}circling the left
+stick{c0}!
+
+@ sea 1 0 b8c18af0
+Hold the {c2}{K:downkey}{c0}!
+Pull back on the rod to
+make the gauge go up!
+--pad
+Pull the {c2}left stick down{c0}!
+Pull back on the rod to
+make the gauge go up!
+
+@ sea 1 2 b5cb5f58
+When the gauge is up, go
+round the {c2}{K:movekeys}{c0} in a
+circle to reel in!{0cff0200014630483000}
+--pad
+When the gauge is up,
+circle the {c2}left stick{c0}
+to reel in!{0cff0200014630483000}
+
+@ sea 4 1 56a46ca8
+When it jumps, let go of
+the {K:movekeys} and ease
+up, or it'll get away!
+--pad
+When it jumps, let go of
+the stick and ease up, or
+it'll get away!
+
+@ sea 5 0 b4f3c3d8
+When the fish {c1}jumps{c0}, ease
+up on the rod! Let go of
+the {K:movekeys}!
+--pad
+When the fish {c1}jumps{c0}, ease
+up on the rod! Let go of
+the {c2}left stick{c0}!
+
+@ sea 6 2-3 847e0446
+Hold the {c2}{K:downkey}{c0}
+to pull up on your rod!
+
+To reel in, go round the
+{c2}{K:movekeys}{c0} in a circle!
+--pad
+Pull the {c2}left stick down{c0}
+to pull up on your rod!
+
+To reel in, {c2}circle the
+left stick{c0}!
+
+@ sea 7 0-1 59e4c197
+To lift up on your{c1} rod{c0},{c1}
+{c0}hold the {c2}{K:downkey}{c0}!
+
+{c2}Go round the {K:movekeys}{c0}
+in a circle to reel your
+{c1}line{c0} in!
+--pad
+To lift up on your{c1} rod{c0},{c1}
+{c0}pull the {c2}left stick
+down{c0}!
+{c2}Circle the left stick{c0}
+to reel your {c1}line{c0} in!

@@ -1,0 +1,204 @@
+/* The self-test: `ph-native --selftest` (Windows: "Run self-test.bat"). The game runs in its
+ * window while a built-in script plays it through the harness's own command line
+ * (control.c reads its commands from here instead of from a pipe): boot to the file screen,
+ * load file 1 of a COPY of your save, walk, slash, roll, the Menu, a save state, and
+ * measures the speed. Each step is checked against the game's own state; a picture is kept
+ * of each; selftest/report.html says what passed. Your save file is never written (the run
+ * uses selftest/run.sav) and the step that needs a save is skipped when there is none.
+ * Phantom Hourglass only for now. */
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include <SDL2/SDL.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
+#include "rt.h"
+#include "gamestate.h"
+#include "settings.h"
+#include "keybind.h"
+
+int g_selftest;
+char g_selftest_dir[1024];
+const char *ph_version(void);
+
+#define MAXSTEP 16
+static struct { const char *name; int result; char note[200]; char pic[64]; } g_step[MAXSTEP];   /* result: 0 not run, 1 pass, 2 fail, 3 skip */
+static int g_nstep, g_cur = -1;
+static char g_q[16][160]; static int g_qn, g_qi;
+static u64 g_deadline, g_t0frames; static double g_t0;
+static int g_phase, g_sub, g_have_save;
+static float g_px, g_pz;
+static double g_fps_measured;
+
+static void push(const char *fmt, ...) {
+    if (g_qn >= 16) return;
+    va_list ap; va_start(ap, fmt); vsnprintf(g_q[g_qn++], sizeof g_q[0], fmt, ap); va_end(ap);
+}
+static void tap(int x, int y, int after) { push("touch %d %d", x, y); push("run 4"); push("untouch"); push("run %d", after); }
+static void begin(const char *name, int frames) {
+    g_cur = g_nstep++; g_step[g_cur].name = name; g_step[g_cur].result = 0; g_deadline = g_frames + (u64)frames; g_sub = 0;
+    fprintf(stderr, "[selftest] %s\n", name);
+}
+static void shot(const char *file) {
+    snprintf(g_step[g_cur].pic, sizeof g_step[0].pic, "%s", file);
+    push("shots %s%s", g_selftest_dir, file);
+}
+static void done(int ok, const char *fmt, ...) {
+    g_step[g_cur].result = ok;
+    va_list ap; va_start(ap, fmt); vsnprintf(g_step[g_cur].note, sizeof g_step[0].note, fmt, ap); va_end(ap);
+    fprintf(stderr, "[selftest] %s: %s (%s)\n", g_step[g_cur].name, ok == 1 ? "PASS" : ok == 3 ? "skipped" : "FAIL", g_step[g_cur].note);
+    g_phase++; g_sub = 0;
+}
+static float q12f(u32 v) { return (float)(s32)v / 4096.0f; }
+static int in_control(void) {
+    extern u8 g_io9[];
+    u32 pl = rd32(0x027E0FC8);
+    u16 mb, wv, dc; memcpy(&mb, &g_io9[0x6C], 2); memcpy(&wv, &g_io9[0x44], 2); memcpy(&dc, &g_io9[0], 2);
+    int faded = ((mb >> 14) & 3) && (mb & 31);
+    int cine = (dc & 0x2000) && ((wv >> 8) > 8 || ((wv & 0xFF) < 184 && (wv & 0xFF) > (wv >> 8)));   /* letterboxed (single.c) */
+    return gs_mode() == GS_ADVENTURE && pl >= 0x02000000 && pl < 0x02400000 && !gs_msg_halted() && gs_course()[0] &&
+           gs_ui_mode() == 1 && !faded && !cine && rd32(0x027E0F94) != 0;
+}
+int assist_nav_active(void);
+
+static void report(void) {
+    char p[1100]; snprintf(p, sizeof p, "%sreport.html", g_selftest_dir);
+    FILE *f = fopen(p, "w");
+    if (!f) return;
+    int pass = 0, fail = 0;
+    for (int i = 0; i < g_nstep; i++) { pass += g_step[i].result == 1; fail += g_step[i].result != 1 && g_step[i].result != 3; }
+    time_t t = time(NULL); char when[64]; strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&t));
+    fprintf(f, "<!doctype html><meta charset=utf-8><title>Phantom Hourglass PC self-test</title>\n"
+               "<style>body{font:15px system-ui,sans-serif;margin:24px;background:#f4f1e8;color:#222}"
+               "td,th{padding:6px 10px;border-bottom:1px solid #ccc;text-align:left;vertical-align:top}"
+               ".p{color:#176b2c;font-weight:600}.f{color:#a3162b;font-weight:600}.s{color:#777}"
+               "img{width:480px;border-radius:6px;display:block}</style>\n"
+               "<h1>Self-test: %s</h1><p>Version %s, %s. %d passed, %d failed. %s</p><table>\n",
+            fail ? "something failed" : "all good", ph_version(), when, pass, fail,
+            fail ? "Please attach this folder (selftest) and ph-native.log to a bug report." : "");
+    for (int i = 0; i < g_nstep; i++) {
+        int r = g_step[i].result;
+        fprintf(f, "<tr><td>%s</td><td class=%s>%s</td><td>%s", g_step[i].name, r == 1 ? "p" : r == 3 ? "s" : "f",
+                r == 1 ? "pass" : r == 3 ? "skipped" : r == 2 ? "FAIL" : "not reached", g_step[i].note);
+        if (g_step[i].pic[0]) fprintf(f, "<img src=\"%s\">", g_step[i].pic);
+        fprintf(f, "</td></tr>\n");
+    }
+    fprintf(f, "</table>\n");
+    fclose(f);
+    fprintf(stderr, "[selftest] %d passed, %d failed: %s\n", pass, fail, p);
+#ifdef _WIN32
+    ShellExecuteA(NULL, "open", p, NULL, NULL, SW_SHOWNORMAL);
+#endif
+}
+
+/* the next command for control.c; NULL ends the run (the game then closes) */
+const char *selftest_line(void) {
+    static char line[160];
+    if (!g_game_ph && g_phase == 0) {   /* the steps read Phantom Hourglass's memory */
+        begin("Self-test", 1); done(3, "only made for Phantom Hourglass so far"); report(); return NULL;
+    }
+    for (;;) {
+        if (g_qi < g_qn) { snprintf(line, sizeof line, "%s", g_q[g_qi++]); return line; }
+        g_qi = g_qn = 0;
+        switch (g_phase) {
+        case 0:   /* boot: tap through the intro and the title until the file screen */
+            if (g_cur < 0 || g_step[g_cur].result) begin("Starts and reaches the file screen", 6000);
+            if (gs_mode() == GS_FILESELECT) { push("run 90"); shot("1-files.png"); done(1, "after %llu frames", (unsigned long long)g_frames); break; }
+            if (g_frames > g_deadline) { shot("1-files.png"); done(2, "never reached the file screen"); g_phase = 99; break; }
+            push("run 52"); tap(128, 96, 0);
+            break;
+        case 1:   /* load file 1 */
+            if (g_sub == 0) {
+                begin("Loads file 1 of your save (a copy)", 3000);
+                if (!g_have_save) { done(3, "no save file next to the game yet: play a little, save, and run this again"); g_phase = 7; break; }
+                tap(128, 63, 90); tap(210, 170, 140); tap(128, 81, 30); g_sub = 1; break;
+            }
+            if (in_control()) { g_sub++; if (g_sub > 30) { shot("2-field.png"); done(1, "in %s", gs_course()); break; } push("run 8"); break; }
+            if (g_frames > g_deadline) { shot("2-field.png"); done(2, "no control of Link (%s, mode %d)", gs_course(), gs_mode()); g_phase = 7; break; }
+            if (gs_msg_halted()) tap(128, 170, 12); else push("run 8");
+            break;
+        case 2:   /* walk */
+            if (g_sub == 0) {
+                begin("Walks with the stick", 600);
+                g_px = q12f(rd32(0x027E0F94)); g_pz = q12f(rd32(0x027E0F9C));
+                g_t0 = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); g_t0frames = g_frames;
+                push("assist walk_y 1"); push("run 45"); push("assist walk_y 0"); push("assist walk_x 1"); push("run 45"); push("assist walk_x 0"); push("run 10");
+                g_sub = 1; break;
+            } else {
+                double t = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency() - g_t0;
+                g_fps_measured = t > 0 ? (double)(g_frames - g_t0frames) / t : 0;
+                float d = hypotf(q12f(rd32(0x027E0F94)) - g_px, q12f(rd32(0x027E0F9C)) - g_pz);
+                shot("3-walk.png");
+                done(d > 0.5f ? 1 : 2, "moved %.1f units", d);
+            }
+            break;
+        case 3:   /* sword and roll */
+            if (g_sub == 0) {
+                begin("Sword slash, spin attack and roll", 600);
+                push("assist slash 1"); push("run 3"); push("assist slash 0"); push("run 40");
+                push("assist spin 1"); push("run 3"); push("assist spin 0"); push("run 60");
+                push("assist roll 1"); push("run 3"); push("assist roll 0"); push("run 60");
+                g_sub = 1; break;
+            }
+            shot("4-sword.png");
+            done(gs_mode() == GS_ADVENTURE ? 1 : 2, "still playing afterwards: %s", gs_mode() == GS_ADVENTURE ? "yes" : "no");
+            break;
+        case 4:   /* the Menu */
+            if (g_sub == 0) { begin("Opens and closes the Menu", 900); push("assist menu 1"); push("run 3"); push("assist menu 0"); push("run 70"); g_sub = 1; break; }
+            if (g_sub == 1) {
+                shot("5-menu.png");
+                g_sub = assist_nav_active() ? 2 : 3;   /* the Menu bar is up: menu focus is on */
+                push("assist roll 1"); push("run 3"); push("assist roll 0"); push("run 70");
+                push("assist roll 1"); push("run 3"); push("assist roll 0"); push("run 70");
+                break;
+            }
+            done(g_sub == 2 && !assist_nav_active() ? 1 : 2, g_sub == 2 ? (!assist_nav_active() ? "opened and closed" : "didn't close") : "didn't open");
+            break;
+        case 5:   /* (the map: opened by the Map button in play; its check is left to the test harness) */
+            g_phase++;
+            break;
+        case 6:   /* speed */
+            begin("Runs at full speed", 10);
+            done(g_fps_measured >= 57 ? 1 : 2, "%.0f frames per second while walking (60 is full speed)", g_fps_measured);
+            break;
+        case 7:   /* save state round trip */
+            if (g_sub == 0) {
+                if (!g_have_save || gs_mode() != GS_ADVENTURE) { g_phase = 8; break; }
+                begin("Saves and loads a save state (slot 10)", 600); push("state save 10"); push("run 30"); push("state load 10"); push("run 30"); g_sub = 1; break;
+            }
+            shot("7-state.png");
+            done(gs_mode() == GS_ADVENTURE ? 1 : 2, "the game went on after loading it");
+            break;
+        default:
+            report();
+            return NULL;
+        }
+    }
+}
+
+/* main.c: --selftest. The run's save: a copy of yours in selftest/ (your own is never written) */
+void selftest_setup(char *save, size_t n) {
+    g_selftest = 1;
+    snprintf(g_selftest_dir, sizeof g_selftest_dir, "%sselftest/", exe_dir());
+#ifdef _WIN32
+    CreateDirectoryA(g_selftest_dir, NULL);
+#else
+    { char c[1100]; snprintf(c, sizeof c, "mkdir -p '%s'", g_selftest_dir); if (system(c)) {} }
+#endif
+    char copy[1100]; snprintf(copy, sizeof copy, "%srun.sav", g_selftest_dir);
+    FILE *in = save && save[0] ? fopen(save, "rb") : NULL, *out = fopen(copy, "wb");
+    g_have_save = 0;
+    if (in && out) {
+        static unsigned char b[1 << 20]; size_t k = fread(b, 1, sizeof b, in);
+        fwrite(b, 1, k, out);
+        for (size_t i = 0; i < k; i++) if (b[i] != 0xFF && b[i] != 0) { g_have_save = 1; break; }
+    }
+    if (in) fclose(in);
+    if (out) fclose(out);
+    if (save) snprintf(save, n, "%s", copy);
+}

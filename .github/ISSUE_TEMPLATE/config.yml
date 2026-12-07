@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Controls and settings
+    url: https://github.com/LinkFarore/PH-PC-Recomp/blob/main/docs/CONTROLS.txt
+    about: Every key and button, and what each setting does.
