@@ -976,6 +976,37 @@ static float legend_button_w(float h, int which) {
     float w = text_width(k[which], h * 0.5f / 16.0f * 1.6f) + h * 0.7f;
     return w < h ? h : w;
 }
+/* the pen's legend: a dark panel of button + what it does, its foot near the bottom edge
+ * (the map's right-hand column) or the top (the drawing panels) */
+static void pen_legend(float bx, float pw, const int *keys, const char *const *lab, int rows, int top) {
+    float h = g_ch * 0.05f, gap = h * 0.35f, px = h * 0.6f / 16.0f;
+    float ph = rows * h + (rows + 1) * gap, by = top ? g_ch * 0.04f : g_ch - ph - g_ch * 0.04f;
+    fill(bx, by, pw, ph, 0xFF1B1D24u, 225, h * 0.4f);
+    for (int i = 0; i < rows; i++) {
+        float ry = by + gap + i * (h + gap);
+        legend_button(bx + gap, ry, h, keys[i]);
+        draw_text(bx + gap * 2 + legend_button_w(h, keys[i]), ry + (h - 14 * px) * 0.5f - px, px, lab[i], 0xFFF6F1E4u, 256);
+    }
+}
+static float pen_legend_w(const int *keys, const char *const *lab, int rows) {
+    float h = g_ch * 0.05f, gap = h * 0.35f, px = h * 0.6f / 16.0f, w = 0;
+    for (int i = 0; i < rows; i++) { float r = gap * 3 + legend_button_w(h, keys[i]) + text_width(lab[i], px); if (r > w) w = r; }
+    return w;
+}
+/* the pen cursor (the map's and the drawing panels' alike): a ring, red while drawing, and
+ * the straight line's dotted preview from where it starts */
+static void pen_cursor(const Placed *p, float x, float y, int drawing, int line, float lx, float ly) {
+    float s = p->s, ox = p->wide ? g_screen_wide_ext : 0, X = p->x + (x + ox) * s, Y = p->y + y * s;
+    if (line) {   /* dotted preview */
+        float LX = p->x + (lx + ox) * s, LY = p->y + ly * s, dx = X - LX, dy = Y - LY, d = sqrtf(dx * dx + dy * dy);
+        int n = (int)(d / (s * 4));
+        for (int i = 0; i <= n; i++) { float t = n ? (float)i / n : 0; fill(LX + dx * t - s * 0.7f, LY + dy * t - s * 0.7f, s * 1.4f, s * 1.4f, 0xFF201810u, 200, 0); }
+        ring(LX, LY, s * 2.5f, s * 1.0f, 0xFF201810u, 220);
+    }
+    ring(X, Y, s * 6.0f, s * 2.2f, 0xFF201810u, 170);
+    ring(X, Y, s * 6.0f, s * 1.0f, drawing ? 0xFFE84A3Au : 0xFFFFF4D6u, 255);
+    fill(X - s * 0.8f, Y - s * 0.8f, s * 1.6f, s * 1.6f, drawing ? 0xFFE84A3Au : 0xFF201810u, 255, 0);
+}
 static void draw_pen(void) {
     float x, y, lx, ly; int drawing, line;
     int kind = g_touch_ok ? assist_pen(&x, &y, &drawing, &line, &lx, &ly) : 0;
@@ -991,30 +1022,16 @@ static void draw_pen(void) {
     }
     if (kind != 1 || strcmp(g_ctx_name, "map")) return;
     const Placed *p = &g_touch_place;
-    float s = p->s, X = p->x + x * s, Y = p->y + y * s;
-    if (line) {   /* dotted preview */
-        float LX = p->x + lx * s, LY = p->y + ly * s, dx = X - LX, dy = Y - LY, d = sqrtf(dx * dx + dy * dy);
-        int n = (int)(d / (s * 4));
-        for (int i = 0; i <= n; i++) { float t = n ? (float)i / n : 0; fill(LX + dx * t - s * 0.7f, LY + dy * t - s * 0.7f, s * 1.4f, s * 1.4f, 0xFF201810u, 200, 0); }
-        ring(LX, LY, s * 2.5f, s * 1.0f, 0xFF201810u, 220);
-    }
-    ring(X, Y, s * 6.0f, s * 2.2f, 0xFF201810u, 170);
-    ring(X, Y, s * 6.0f, s * 1.0f, drawing ? 0xFFE84A3Au : 0xFFFFF4D6u, 255);
-    fill(X - s * 0.8f, Y - s * 0.8f, s * 1.6f, s * 1.6f, drawing ? 0xFFE84A3Au : 0xFF201810u, 255, 0);
+    float s = p->s;
+    { Placed q = *p; q.wide = 0; pen_cursor(&q, x, y, drawing, line, lx, ly); }   /* (the map is drawn without the widescreen shift) */
     /* the legend, bottom of the right-hand column */
     static const char *txt[] = {"Draw / press", "Pen / eraser", "Straight line", "Back"};
     float colx = 256 * s, colw = g_cw - colx;
     if (colw < g_ch * 0.3f) return;
-    float h = g_ch * 0.05f, gap = h * 0.35f, px = h * 0.6f / 16.0f;
-    float rows = 4, ph = rows * h + (rows + 1) * gap, pw = colw - g_ch * 0.08f;
-    float bx = colx + (colw - pw) * 0.5f, by = g_ch - ph - g_ch * 0.04f;
-    fill(bx, by, pw, ph, 0xFF1B1D24u, 225, h * 0.4f);
-    for (int i = 0; i < 4; i++) {
-        float ry = by + gap + i * (h + gap);
-        int k = i == 3 && line ? 3 : i;
-        legend_button(bx + gap, ry, h, k);
-        draw_text(bx + gap * 2 + legend_button_w(h, k), ry + (h - 14 * px) * 0.5f - px, px, i == 3 && line ? "Cancel line" : (i == 2 && line ? "Draw the line" : txt[i]), 0xFFF6F1E4u, 256);
-    }
+    const int keys[4] = {0, 1, 2, 3};
+    const char *lab[4] = {txt[0], txt[1], line ? "Draw the line" : txt[2], line ? "Cancel line" : txt[3]};
+    float pw = colw - g_ch * 0.08f;
+    pen_legend(colx + (colw - pw) * 0.5f, pw, keys, lab, 4, 0);
 }
 
 /* aiming an item: a reticle on the ground (or a small ring on the path's head) */
@@ -1624,22 +1641,16 @@ static void draw_surface_pen(void) {
     if (!g_touch_ok || assist_pen(&x, &y, &drawing, &line, &lx, &ly) != 3) return;
     int assist_draw_scene(void);
     int kind = assist_draw_scene();
+    /* the same pen and legend as the map's (the number sign used to draw unlike the map) */
+    pen_cursor(&g_touch_place, x, y, drawing, line, lx, ly);
+    const int keys[3] = {0, 2, 3};
+    const char *lab[3] = {kind == 1 ? "Draw a symbol" : "Draw", line ? "Draw the line" : "Straight line", line ? "Cancel line" : "Back"};
     const Placed *p = &g_touch_place;
-    float s = p->s, X = p->x + (x + (p->wide ? g_screen_wide_ext : 0)) * s, Y = p->y + y * s;
-    float r = g_ch * 0.022f;
-    ring(X, Y, r, r * 0.36f, 0xFF201810u, 170);
-    ring(X, Y, r, r * 0.17f, drawing ? 0xFFE84A3Au : 0xFFFFF4D6u, 255);
-    fill(X - r * 0.14f, Y - r * 0.14f, r * 0.28f, r * 0.28f, drawing ? 0xFFE84A3Au : 0xFF201810u, 255, 0);
-    static const char *what[] = {"", "Draw a symbol", "Draw (hold)"};
-    const char *t = kind > 0 && kind < (int)(sizeof what / sizeof *what) ? what[kind] : "Draw";
-    float h = g_ch * 0.058f, gap = h * 0.25f;
-    float w0 = pill(0, 0, h, -1, G_STICK, "Move the pen", 255, 0), w1 = pill(0, 0, h, -1, G_ACTION, t, 255, 0);
-    float w2 = pill(0, 0, h, -1, G_ROLL, "Back", 255, 0);
-    float wx = w0 + gap + w1 + gap + w2, x0 = (g_cw - wx) * 0.5f, y0 = g_ch - h - g_ch * 0.025f;
-    pill(x0, y0, h, -1, G_STICK, "Move the pen", 235, 1);
-    pill(x0 + w0 + gap, y0, h, -1, G_ACTION, t, 235, 1);
-    pill(x0 + w0 + gap + w1 + gap, y0, h, -1, G_ROLL, "Back", 235, 1);
-    (void)line; (void)lx; (void)ly;
+    float pw = pen_legend_w(keys, lab, 3) + g_ch * 0.02f;
+    float right = p->x + (256 + (p->wide ? 2 * g_screen_wide_ext : 0)) * p->s;   /* the panel's right edge */
+    float colw = g_cw - right;
+    float bx = colw >= pw + g_ch * 0.06f ? right + (colw - pw) * 0.5f : g_cw - pw - g_ch * 0.03f;
+    pen_legend(bx, pw, keys, lab, 3, 1);   /* (at the top: the panels keep their own buttons in the bottom corners) */
 }
 /* the DS gimmicks (assist.c): "mash to shout" with a level bar, "fold to press the
  * chart" while the map is up */
@@ -2129,12 +2140,46 @@ static int st_story(int a_top) {
         }
     return lit * 50 < n;   /* (under 2% lit: the black round the plate) */
 }
+/* Phantom Hourglass's opening (Niko's picture story): the pictures on the touch screen, the
+ * narration typing out in white on the black upper screen (rows 77..126). Over the picture
+ * the words came and went with the length of the line (a short one didn't read as a text
+ * box) and sat on the art in thin letters, and the picture's widescreen sides showed the
+ * room the picture board is set up in. So it reads as Spirit Tracks' storybook does: the
+ * picture alone, the words in their own band under it. Only plain words on black (a
+ * talk box is a solid panel), and through the short pauses between pages. */
+static u64 g_phs_text;
+static int ph_story(const u32 *img) {
+    if (!course_is("demo_op")) { g_phs_text = 0; return 0; }
+    int n = 0, x0 = 256, y0 = 192, x1 = -1, y1 = -1;
+    for (int y = 0; y < 192; y++) for (int x = 0; x < 256; x++) {
+        if (is_dark(img[y * 256 + x])) continue;
+        n++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (!n) {   /* between pages (about 90 frames, the next picture sliding in): still the story while the
+                 * picture fills the screen; when the camera pulls back from it, the scene after it begins */
+        if (!g_phs_text || g_frames - g_phs_text >= 150) return 0;
+        int w; const u32 *pic = touch_picture(0, &w);
+        if (!pic || w < 256) return 0;
+        int x0p = (w - 256) / 2, dark = 0, tot = 0;
+        for (int y = 2; y < 192; y += 187) for (int x = x0p; x < x0p + 256; x += 4) { tot++; dark += is_dark(pic[y * w + x]); }
+        return dark * 4 < tot;   /* (top and bottom rows under a quarter dark) */
+    }
+    int area = (x1 - x0 + 1) * (y1 - y0 + 1);   /* (a box is large and solid; the first letter of a page is small and solid) */
+    if (y0 < 56 || y1 > 150 || (area >= 3000 && n * 100 > area * 45)) { g_phs_text = 0; return 0; }
+    g_phs_text = g_frames;
+    return 1;
+}
 static void place_story(const u32 *top2d) {
     g_ctx_name = "storybook";
     int st = (int)lroundf(g_ch * 0.22f / 80.0f); if (st < 1) st = 1;
     float band = 80.0f * st, m = g_ch * 0.025f;
     float ph = g_ch - band - 2.5f * m;
     place_main_rect(0, g_cw * 0.5f, m, ph);
+    if (g_game_ph) {   /* the picture's own 256 columns: the widescreen sides are the room around it */
+        int w; touch_picture(0, &w);
+        float s = ph / 192.0f, ext = (w - 256) * 0.5f * s, dx = g_cw * 0.5f - w * 0.5f * s;
+        if (ext > 0.5f) { fill(dx - 1, m - 1, ext + 1, ph + 2, 0xFF000000u, 256, 0); fill(dx + w * s - ext, m - 1, ext + 1, ph + 2, 0xFF000000u, 256, 0); }
+    }
     if (!top2d) return;
     for (int y = 0; y < 80; y++) for (int x = 0; x < 256; x++) {   /* the words alone: the black stays the canvas's */
         u32 c = top2d[(64 + y) * 256 + x];
@@ -2911,10 +2956,13 @@ void single_compose(void) {
         int kind = classify_top(top, &bx0, &by0, &bx1, &by1);
         int halted = gs_msg_halted();
         int made = 0, marking = 0, mark = kind == TOP_PICTURE && assist_mark_scene(&made, &marking);
-        int story = (kind == TOP_TEXT || kind == TOP_EMPTY) && st_story(a_top);
-        if (story) place_story(kind == TOP_TEXT ? (a_top ? g_job_a2d : g_job_b2d) : NULL);
+        static int story_was;
+        int story = g_game_ph ? ph_story(top) : (kind == TOP_TEXT || kind == TOP_EMPTY) && st_story(a_top);
+        if (story && g_game_ph) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the words' layers are drawn from the frame after) */
+        else if (story) place_story(kind == TOP_TEXT ? (a_top ? g_job_a2d : g_job_b2d) : NULL);
         else if (mark) place_mark(top, made, marking);
         else { place_main(0); edge_cover(); }
+        story_was = story;
         if (mark || story) {}
         else if (kind == TOP_TEXT) {
             g_ctx_name = "field+text";
@@ -3205,6 +3253,7 @@ void single_compose(void) {
             if (touch == 1) g_need |= NEED_TOUCH | NEED_A2D;             /* menus, map */
             if (!a_has_3d) g_need |= NEED_TOUCH;                         /* 2D-only screens */
             if (kind == TOP_TEXT) g_need |= a_top ? NEED_A2D : NEED_B2D; /* the message box */
+            if (g_game_ph && !strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
             g_wide_touch_off = 0;
         }
     }

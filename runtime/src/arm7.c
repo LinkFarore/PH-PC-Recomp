@@ -618,6 +618,22 @@ void arm7_debug(void) {
     LOG(0, "ARM7 IRQ handler [0380fffc] %08x, check flags [0380fff8] %08x\n", *(u32 *)&g_wram7[0xFFFC], *(u32 *)&g_wram7[0xFFF8]);
 }
 
+/* harness "dump7 PATH": the ARM7's registers (r0-r15, cpsr, spsr), its I/O state and its
+ * two RAM areas, to compare runs (a state loaded in a new process against the run that saved it) */
+void arm7_dump(const char *path) {
+    FILE *f = fopen(path, "wb"); if (!f) return;
+    static const int regs[] = { UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
+        UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12,
+        UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR, UC_ARM_REG_SPSR };
+    for (unsigned i = 0; i < sizeof regs / sizeof regs[0]; i++) { u32 v = 0; if (g_uc) uc_reg_read(g_uc, regs[i], &v); fwrite(&v, 4, 1, f); }
+    extern u64 g_now;
+    u32 io[8] = { (u32)g_halted, g_ime7, g_ie7, g_if7, (u32)g_arm7_instrs, (u32)(g_arm7_instrs >> 32), (u32)g_now, (u32)(g_now >> 32) };
+    fwrite(io, 4, 8, f);
+    fwrite(g_wram7, 1, sizeof g_wram7, f);
+    extern u8 g_swram[0x8000]; fwrite(g_swram, 1, 0x8000, f);
+    fclose(f);
+}
+
 /* save states (state.c): the ARM7's registers (its memory is the port's own arrays,
  * which the state copies with everything else) */
 void *arm7_state_save(void *ctx) {

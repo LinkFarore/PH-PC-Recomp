@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.1 (in progress)
+
+**Fixed**
+- The opening story (Niko's pictures): each picture is shown on its own, framed on black, with
+  the narration typing out in a band of its own underneath, in sharp letters. Before, the words
+  were laid over the picture in thin letters, came and went while a line was still short, and
+  the picture's wide sides showed the room it's set up in.
+- Oshus's sword lesson names your buttons for the side slash ("sketch a line" lines).
+- Grandpa's number sign on Mercay shows the "Read" prompt.
+- Drawing on the game's drawing panels (the number sign, crest doors, the Cyclone Slate) uses
+  the same pen and the same button guide as drawing on the map.
+
 ## 0.9.0 (first public release)
 
 The first release of the port as a ready-to-run program: download, add your own game and

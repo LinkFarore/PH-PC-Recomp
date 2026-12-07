@@ -304,6 +304,8 @@ static u32 mark_painting(void);
 static int map_verb(int type) {
     switch (type) {
     case 31: case 35: return V_READ;                         /* signs */
+    case 148: return V_READ;                                 /* the number sign at Oshus's sword door (Mercay; one in the
+                                                              * game): pressed, it opens the drawing panel (touch mode 54) */
     case 2: case 3: case 14: case 53: return V_LIFT;         /* rock, pots, barrel (type 1 is grass: cut, not lifted) */
     case 10: return V_OPEN;                                  /* treasure chest */
     default: return V_NONE;

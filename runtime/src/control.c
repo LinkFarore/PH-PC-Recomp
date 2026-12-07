@@ -173,6 +173,10 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             g_spawn_type = (u32)(u8)t[0] << 24 | (u32)(u8)t[1] << 16 | (u32)(u8)t[2] << 8 | (u8)t[3];
             g_spawn_pos[0] = (int)(x * 4096); g_spawn_pos[1] = (int)(y * 4096); g_spawn_pos[2] = (int)(z * 4096); g_spawn_pending = 1;
             reply("ok");
+        } else if (!strcmp(cmd, "dump7")) {   /* dump7 PATH: the ARM7's registers and RAM (arm7_dump) */
+            void arm7_dump(const char *path); arm7_dump(a1); reply("ok");
+        } else if (!strcmp(cmd, "watch")) {   /* watch HEX [LOG]: log ARM9 writes to that main-RAM word (mem9.c), and the log level */
+            extern u32 g_watch; g_watch = (u32)strtoul(a1, 0, 16) & ~3u; if (a2[0]) g_log = atoi(a2); reply("ok %08x", g_watch);
         } else if (!strcmp(cmd, "keyshud")) {   /* keyshud: the keys under the hearts (single.c draw_keys): count, the frame last drawn */
             extern int g_keys_n, g_keys_drawn; reply("ok %d %d", g_keys_n, g_keys_drawn);
         } else if (!strcmp(cmd, "teleport")) {   /* teleport X Y Z: put Link there (the game's own Teleport; world units) */

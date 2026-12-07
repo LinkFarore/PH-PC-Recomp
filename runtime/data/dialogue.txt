@@ -124,6 +124,48 @@ Just press {c2}{X}{c0} while facing
 your target.
 Go! Slash at each target!
 
+@ main_isl 71 3-4 ff45ace6
+Just press {c2}{K:slash}{c0}, or {c2}drag a
+line{c0} between you and your
+target to slash at it.
+This move takes a little
+practice. Press {K:slash} to
+slash!
+--pad
+Just press {c2}{X}{c0} while facing
+your target to slash
+at it.
+This move takes a little
+practice. Press {X} to
+slash!
+
+@ main_isl 72 0 8011dc01
+Yes, like that! And to keep
+slashing, just press
+{K:slash} again and again!
+--pad
+Yes, like that! And to keep
+slashing, just press
+{X} again and again!
+
+@ main_isl 73 0 93c86833
+What's that? {c2}Press {K:slash}{c0}
+while facing your target
+to slash!
+--pad
+What's that? {c2}Press {X}{c0}
+while facing your target
+to slash!
+
+@ main_isl 75 0 ee01e6c4
+That's not it! {c2}Press {K:slash}
+{c0}while facing your
+target!
+--pad
+That's not it! {c2}Press {X}
+{c0}while facing your
+target!
+
 @ main_isl 68 0 748d5c47
 For the {c1}spin attack{c0}, press
 {c2}{K:spin}{c0}, or {c2}draw a circle{c0} around
