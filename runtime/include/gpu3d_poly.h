@@ -21,7 +21,12 @@ typedef struct {
     u64 key;               /* what it is, whatever the view (one-camera scenes: gpu3d.c) */
     u8 clipped;
     float vw, vh, vx0, vy0;   /* its viewport, to project it again */
+    Vtx in[4]; u8 nin;        /* the polygon before clipping (clip space), for frames made in between (interp3d.c) */
+    u16 clip_xw;              /* the width it was clipped to (gpu3d.c g_clip_xw) */
 } Poly;
+/* gpu3d.c: clip and project `in` (n clip-space vertices) as p was: p's corners, nv, ymin / ymax
+ * are replaced. 0 when nothing of it is left. */
+int gpu3d_project(Poly *p, const Vtx *in, int n);
 
 /* One high-resolution picture for gl3d_render: the polygons (DS-size screen
  * coordinates, in drawing order), the 3D registers, and where the picture goes. */

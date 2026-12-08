@@ -283,6 +283,9 @@ static void add_polygon(Vtx *in, int n) {
     g_nverts[g_cur] += cost;
     if (g_prim >= 2 && !clipped) g_strip_linked = 1;
     Poly *p = &g_polys[g_cur][g_npolys[g_cur]];
+    p->nin = (u8)(n <= 4 ? n : 0);
+    if (n <= 4) memcpy(p->in, in, sizeof(Vtx) * n);
+    p->clip_xw = (u16)g_clip_xw;
     p->nv = m;
     p->attr = attr;
     p->tex = g_tex_param;
@@ -320,6 +323,37 @@ static void add_polygon(Vtx *in, int n) {
         if (v->sy > p->ymax) p->ymax = v->sy;
     }
     g_npolys[g_cur]++;
+}
+
+/* the same clipping and projection for a polygon made in between two pictures (interp3d.c) */
+int gpu3d_project(Poly *p, const Vtx *in, int n) {
+    if (n < 3 || n > 4) return 0;
+    Vtx b1[10], b2[10];
+    memcpy(b1, in, sizeof(Vtx) * n);
+    int keep = g_clip_xw; g_clip_xw = p->clip_xw ? p->clip_xw : 256;
+    int m = n;
+    m = clip_plane(b1, m, b2, 2, 1); if (m >= 3) m = clip_plane(b2, m, b1, 2, -1);
+    if (m >= 3) m = clip_plane(b1, m, b2, 0, 1); if (m >= 3) m = clip_plane(b2, m, b1, 0, -1);
+    if (m >= 3) m = clip_plane(b1, m, b2, 1, 1); if (m >= 3) m = clip_plane(b2, m, b1, 1, -1);
+    g_clip_xw = keep;
+    if (m < 3) return 0;
+    p->nv = m; p->ymin = 1e9f; p->ymax = -1e9f;
+    for (int i = 0; i < m; i++) {
+        Vtx *v = &b1[i];
+        if (v->w <= 0) v->w = 1;
+        float w = (float)v->w;
+        v->sx = ((float)v->x + w) * p->vw / (2.0f * w) + p->vx0;
+        v->sy = ((float)-v->y + w) * p->vh / (2.0f * w) + p->vy0;
+        if (p->wbuffer) v->sz = w;
+        else {
+            float z = (((float)v->z * 16384.0f / w) + 16383.0f) * 512.0f;
+            v->sz = z < 0 ? 0 : z > 16777215.0f ? 16777215.0f : z;
+        }
+        p->v[i] = *v;
+        if (v->sy < p->ymin) p->ymin = v->sy;
+        if (v->sy > p->ymax) p->ymax = v->sy;
+    }
+    return m;
 }
 
 /* ------------------------------------------------------------ lighting */
@@ -1498,6 +1532,7 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
      * back buffer holds no picture: if it isn't drawn this frame (1x chosen, lowered
      * for speed, not asked for) the presentation must not show an old one. */
     g_3d_hd_s[g_hd_back] = 0; g_3d_hd_card[g_hd_back] = 0;
+    { void interp3d_drop(int); interp3d_drop(g_hd_back); }
     if (g_hd_scale > 1 && g_frames - g_hd_used < 20 && 256 + 2 * ext <= 448) {
         int S = g_hd_scale > HD_SMAX ? HD_SMAX : g_hd_scale;
         double t0 = host_seconds();
@@ -1507,6 +1542,8 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
         int readback = !glshow_active() || g_frames - g_hd_cpu_used < 20;
         GlFrame gf = {disp3d, S, ext, g_regs, tex_sample, tex_hash, &g_3d_hd[hb][0][0], &g_3d_hd_alpha[hb][0][0], 448 * HD_SMAX, hb, readback};
         int drawn = gl3d_render(order, nt, &gf);
+        { void interp3d_keep(int, const Poly *const *, int, const GlFrame *); void interp3d_drop(int);
+          if (drawn) interp3d_keep(hb, order, nt, &gf); else interp3d_drop(hb); }   /* (frames in between: interp3d.c) */
         if (drawn) {   /* on the graphics card (gl3d.c) */
             if (drawn == 1) { g_3d_hd_w[hb] = (256 + 2 * ext) * S; g_3d_hd_s[hb] = S; g_3d_hd_ext[hb] = ext; }
             g_3d_hd_card[hb] = 1;

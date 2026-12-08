@@ -187,6 +187,18 @@ boss flying high) moved into its view. "Two halves (DS)" puts the DS's two
 pictures together instead. Scenes whose screens show unrelated shots (the shop)
 always use the two halves.
 
+Texture filter (Settings > Display): smooths the 3D world's textures. Smooth blends
+neighbouring texels; xBR 2x-4x and HQ2x-4x first redraw each texture 2 to 4 times
+larger with rounded edges. Off is the DS's own look. Needs "3D drawn by" the
+graphics card.
+
+Frame rate (Settings > Display): the game draws its 3D world about 30 times a
+second. 60, 120, 144, 165 or 240 add pictures in between, made from the game's own
+two newest pictures (no extra delay), so turning and moving look smooth. The
+hearts, map and text keep the game's own pace. With V-sync on, pick your
+monitor's rate (a higher choice is held to it). Needs the 3D and the window drawn
+by the graphics card.
+
 Texture packs: pictures in a "textures" folder next to ph-native.exe replace the
 game's 3D textures (Settings > Display > Texture pack). To make one, turn on
 Settings > Display > Save textures and play: every texture the game draws is

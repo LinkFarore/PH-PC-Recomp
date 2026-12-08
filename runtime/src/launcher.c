@@ -9,6 +9,9 @@
 #include <commdlg.h>
 #endif
 #include <dirent.h>
+#ifndef _WIN32
+#include <unistd.h>   /* execv */
+#endif
 #include <sys/stat.h>
 #include "rt.h"
 #include "settings.h"
@@ -51,7 +54,53 @@ static int rom_kind(const char *p) {
     return !memcmp(h + 0xC, "AZEE", 4);   /* Phantom Hourglass (USA) */
 #endif
 }
-static int is_ph_rom(const char *p) { return rom_kind(p) == 1; }
+/* Spirit Tracks ships one program per cartridge revision side by side: st-native (Rev 0, the one
+ * shortcuts start) and st-native-rev1 (Rev 1). A program given the other revision's dump starts its
+ * sibling with the same files (launcher_handoff), so either dump plays from either program. */
+int launcher_sibling(int rev, char *out, size_t n) {
+#ifdef GAME_ST
+    snprintf(out, n, "%sst-native%s%s", exe_dir(), rev == 1 ? "-rev1" : "",
+#ifdef _WIN32
+             ".exe"
+#else
+             ""
+#endif
+             );
+    return rev != g_gen_rom_version && (rev == 0 || rev == 1) && file_size(out) > 0;
+#else
+    (void)rev; (void)out; (void)n; return 0;
+#endif
+}
+static int is_ph_rom(const char *p) {
+    int k = rom_kind(p);
+    char sib[1200];
+    return k == 1 || (k == 2 && launcher_sibling(g_other_rev_v, sib, sizeof sib));   /* (the sibling plays it) */
+}
+/* main.c: this ROM is the other revision; run the sibling program with the same arguments and end
+ * with its exit code (waiting, so a launcher like Steam still sees the game running). 0: no sibling. */
+int launcher_handoff(int rev, int argc, char **argv) {
+    char sib[1200];
+    if (!launcher_sibling(rev, sib, sizeof sib)) return 0;
+    fprintf(stderr, "this is a Rev %d dump: starting %s\n", rev, sib);
+    fflush(stderr);
+#ifdef _WIN32
+    char cmd[8192]; int o = snprintf(cmd, sizeof cmd, "\"%s\"", sib);
+    for (int i = 1; i < argc && o < (int)sizeof cmd - 8; i++) o += snprintf(cmd + o, sizeof cmd - (size_t)o, " \"%s\"", argv[i]);
+    extern int g_log_to_file;   /* (the log is the sibling's to write: one log, the program that plays) */
+    if (g_log_to_file) { if (freopen("NUL", "w", stderr)) {} if (freopen("NUL", "w", stdout)) {} }
+    STARTUPINFOA si; PROCESS_INFORMATION pi; memset(&si, 0, sizeof si); si.cb = sizeof si;
+    if (!CreateProcessA(sib, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 0;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code);
+    exit((int)code);
+#else
+    char *av[64]; int k = 0; av[k++] = sib;
+    for (int i = 1; i < argc && k < 63; i++) av[k++] = argv[i];
+    av[k] = NULL;
+    execv(sib, av);
+    return 0;
+#endif
+}
 
 /* the message when a chosen file can't be used */
 static const char *wrong_rom_text(const char *p) {

@@ -1,8 +1,9 @@
 /* The Windows program's icon and version (build_win.sh / BUILD-WINDOWS.ps1 compile this with
  * windres). ph.ico is made at build time from YOUR ROM's banner (tools/make_icon.py), so it is
  * never committed; without it the exe gets no icon. PH_VA / PH_VB / PH_VC / PH_VSTR come from
- * the VERSION file. */
+ * the VERSION file. One file for both games: the names come from game_names.h. */
 #include <winver.h>
+#include "game_names.h"   /* GAME_PRODUCT, GAME_EXE_FILE (build with -I runtime/include, and -DGAME_ST for ST) */
 #ifdef PH_ICON
 1 ICON "ph.ico"
 #endif
@@ -19,13 +20,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "PH-PC-Recomp contributors"
-            VALUE "FileDescription", "Phantom Hourglass PC Recomp"
+            VALUE "CompanyName", GAME_COMPANY
+            VALUE "FileDescription", GAME_PRODUCT
             VALUE "FileVersion", PH_VSTR
-            VALUE "InternalName", "ph-native"
+            VALUE "InternalName", GAME_EXE
             VALUE "LegalCopyright", "Port: GPL-2.0-or-later. The game belongs to Nintendo; play it from your own copy."
-            VALUE "OriginalFilename", "ph-native.exe"
-            VALUE "ProductName", "Phantom Hourglass PC Recomp"
+            VALUE "OriginalFilename", GAME_EXE_FILE
+            VALUE "ProductName", GAME_PRODUCT
             VALUE "ProductVersion", PH_VSTR
         END
     END

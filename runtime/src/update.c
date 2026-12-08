@@ -5,7 +5,7 @@
  *             "tag_name" ("v0.9.1") and the asset whose name ends in "-windows-x64.zip".
  *  - install: download that zip, read it (stored or deflate entries; stb_image's inflate),
  *             write every file into the exe's folder. The running exe can't be overwritten but
- *             can be renamed: ph-native.exe -> ph-native.exe.old, then the new one is written
+ *             can be renamed: the exe -> <exe>.old, then the new one is written
  *             (the .old file is removed at the next start). The player's own files are never
  *             touched: settings.ini, saves (*.sav, *.bak), states/, textures/, screenshots/,
  *             the logs. Then the game restarts (program_restart).
@@ -23,11 +23,12 @@
 #include <winhttp.h>
 #endif
 #include "settings.h"
+#include "game_names.h"
 
 #ifndef PH_VERSION
 #define PH_VERSION "dev"
 #endif
-#define UPDATE_REPO "LinkFarore/PH-PC-Recomp"
+#define UPDATE_REPO GAME_REPO   /* game_names.h */
 
 const char *ph_version(void) { return PH_VERSION; }
 
@@ -57,8 +58,8 @@ static char *http_get(const char *url, size_t *len, int progress) {
     URL_COMPONENTS uc; memset(&uc, 0, sizeof uc); uc.dwStructSize = sizeof uc;
     wchar_t host[256], path[1024]; uc.lpszHostName = host; uc.dwHostNameLength = 256; uc.lpszUrlPath = path; uc.dwUrlPathLength = 1024;
     if (!WinHttpCrackUrl(wurl, 0, 0, &uc)) { snprintf(g_err, sizeof g_err, "bad address"); return NULL; }
-    HINTERNET s = WinHttpOpen(L"PH-PC-Recomp-updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!s) s = WinHttpOpen(L"PH-PC-Recomp-updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET s = WinHttpOpen(L"" GAME_EXE "-updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!s) s = WinHttpOpen(L"" GAME_EXE "-updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : NULL;
     HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                          uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0) : NULL;
@@ -129,7 +130,7 @@ static int do_check(void) {
 #ifdef _WIN32
 char *stbi_zlib_decode_noheader_malloc(const char *buffer, int len, int *outlen);
 static int keep_players(const char *name) {   /* the player's own files: never replaced */
-    static const char *keep[] = {"settings.ini", "states/", "states-2/", "states-3/", "textures/", "screenshots/", "ph-native.log",
+    static const char *keep[] = {"settings.ini", "states/", "states-2/", "states-3/", "textures/", "screenshots/", GAME_LOG_FILE,
                                  "input-log.txt", "pointer-log.txt", "perf-log.txt", "save-log.txt"};
     for (unsigned i = 0; i < sizeof keep / sizeof keep[0]; i++) if (!strncmp(name, keep[i], strlen(keep[i]))) return 1;
     size_t l = strlen(name);
@@ -239,9 +240,14 @@ const char *update_status(void) {
 void update_startup(void) {
 #ifdef _WIN32
     char p[1100];
-    snprintf(p, sizeof p, "%sph-native.exe.old", exe_dir()); DeleteFileA(p);
-    snprintf(p, sizeof p, "%sunicorn.dll.old", exe_dir()); DeleteFileA(p);
-    snprintf(p, sizeof p, "%sSDL2.dll.old", exe_dir()); DeleteFileA(p);
+    {   /* every *.old an update left (the exe or exes, unicorn.dll, SDL2.dll) */
+        WIN32_FIND_DATAA fd; snprintf(p, sizeof p, "%s*.old", exe_dir());
+        HANDLE h = FindFirstFileA(p, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do { char q[1400]; snprintf(q, sizeof q, "%s%s", exe_dir(), fd.cFileName); DeleteFileA(q); } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
     extern int g_control;
     if (!g_control && setting_int("check_for_updates", 1)) update_check();
 #endif

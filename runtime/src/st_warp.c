@@ -104,7 +104,7 @@ void hle_st_adv_update(Cpu *c) {
             wr32(e, (u32)g_goto); wr8(e + 0xA, (u32)g_goto_room); wr8(e + 0xB, (u32)g_goto_spawn);
             wr8(e + 0xC, 0); wr8(e + 0xE, 0xFF);   /* (no cutscene) */
             fprintf(stderr, "[goto] f%llu scene %d room %d spawn %d\n", (unsigned long long)g_frames, g_goto, g_goto_room, g_goto_spawn);
-            st_call3(c, g_gen_rom_version == 1 ? 0x02071000u : 0x02070fe0u, warp, e, 7, sp);
+            st_call3(c, g_gen_rom_version == 1 ? 0x02071014u : 0x02070fe0u, warp, e, 7, sp);
         }
         g_goto = -1;
         (void)self;

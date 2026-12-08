@@ -10,6 +10,8 @@
 #include "devtools.h"
 #include "padbind.h"
 #include "gpu3d_poly.h"
+#include "texfilter.h"
+#include "interp3d.h"
 /* the highest 3D resolution: 8x on the graphics card, 4x in software */
 static int hd_max(void) { return g_gl3d && gl3d_available() != 0 ? HD_SMAX : (HD_SMAX < 4 ? HD_SMAX : 4); }
 int state_resume_available(void); int state_info(int k, char *buf, int n); const u32 *state_thumbnail(int k, int *w, int *h);
@@ -84,6 +86,8 @@ static void settings_apply(void) {
     g_text_speed = clampi(setting_int("text_speed", 0), 0, 2);
     g_gl3d = setting_int("renderer_gpu", 1);
     g_hd_scale = clampi(setting_int("3d_resolution", 2), 1, hd_max());
+    { extern int g_tex_filter; g_tex_filter = clampi(setting_int("texture_filter", 0), 0, TF_COUNT - 1); }
+    g_frame_rate = clampi(setting_int("frame_rate", 0), 0, FR_COUNT - 1);
     g_tex_packs = setting_int("texture_pack", 1);
     g_tex_dump = setting_int("dump_textures", 0);
     single_set_minimap_hidden(setting_int("corner_map_hidden", 0));
@@ -125,6 +129,8 @@ static void settings_store(void) {
     setting_set_int("ocean_king_timer_hud", g_tok_timer_hud);
     setting_set_int("text_speed", g_text_speed);
     setting_set_int("3d_resolution", g_hd_scale);
+    { extern int g_tex_filter; setting_set_int("texture_filter", g_tex_filter); }
+    setting_set_int("frame_rate", g_frame_rate);
     setting_set_int("renderer_gpu", g_gl3d);
     setting_set_int("texture_pack", g_tex_packs);
     setting_set_int("dump_textures", g_tex_dump);
@@ -178,7 +184,7 @@ static int tab_shown(int id) { tabs_build(); for (int i = 0; i < g_ntab_ids; i++
 enum { ACT_NONE, ACT_RESUME, ACT_QUIT };
 enum {
     R_NONE,
-    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
+    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
     R_VOLUME, R_MUSIC, R_SFX, R_MUTE, R_MUTEBG, R_MIC, R_MICDEV, R_MICGAIN,
     R_PAGE, R_BIND, R_RESETBINDS,
     R_PROMPTS, R_DEADZONE, R_SEACAM, R_SEACAMSPD, R_KEYS, R_PADS, R_RUMBLE,
@@ -203,6 +209,11 @@ static void menu_rows(MenuView *v) {
         ROW(R_HDSCALE, "3D resolution", "The 3D world drawn at up to 8 times the DS's resolution with the graphics card, 4 with the processor (single-screen layout).", 1, "%dx%s", g_hd_scale, g_hd_scale == 1 ? " (DS)" : "");
         ROW(R_GL3D, "3D drawn by", "The graphics card (OpenGL) is fast at high resolutions; the processor is the exact reference. If the card can't, the processor takes over.", 1, "%s",
             !g_gl3d ? "Processor" : gl3d_available() == 0 ? "Processor (no OpenGL 3.3)" : "Graphics card");
+        { extern int g_tex_filter;
+          ROW(R_TEXFILTER, "Texture filter", "Smooths the 3D world's textures. xBR and HQ redraw each one 2 to 4 times larger with rounded edges. Needs the graphics card.", 1, "%s",
+              k_tex_filter_names[g_tex_filter % TF_COUNT]); }
+        ROW(R_FRAMERATE, "Frame rate", "The game draws its 3D 30 times a second; more adds pictures in between (no delay). With V-sync on, choose your monitor's rate.", 1, "%s",
+            k_frame_rate_names[g_frame_rate % FR_COUNT]);
         ROW(R_SMOOTH, "Scaling", "Sharp keeps the DS pixels crisp in the two-screen layouts; smooth blends them.", 1, "%s", g_smooth ? "Smooth" : "Sharp");
         ROW(R_MINIMAP, "Corner map", "The small map in the corner while you play (M / R3 also switches).", 1, "%s", single_minimap_hidden() ? "Hidden" : "Shown");
         ROW(R_MINISIZE, "Corner map size", "How big the map in the corner is. The picture behind this menu shows each size as you choose it.", 1, "%s", single_minimap_size_name(g_mini_size));
@@ -363,6 +374,8 @@ static int menu_change(MenuView *v, int dir) {
     case R_WIDE: { int n = (int)(sizeof g_wide_modes / sizeof g_wide_modes[0]); gpu3d_set_wide(g_wide_modes[(wide_index() + step + n) % n].ext); break; }
     case R_FULL: set_fullscreen(!is_fullscreen()); break;
     case R_HDSCALE: { int m = hd_max(); g_hd_scale = (g_hd_scale - 1 + step + m) % m + 1; break; }
+    case R_FRAMERATE: g_frame_rate = (g_frame_rate + step + FR_COUNT) % FR_COUNT; break;
+    case R_TEXFILTER: { extern int g_tex_filter; g_tex_filter = (g_tex_filter + step + TF_COUNT) % TF_COUNT; break; }
     case R_GL3D: g_gl3d ^= 1; if (g_hd_scale > hd_max()) g_hd_scale = hd_max(); break;
     case R_SMOOTH: g_smooth ^= 1; break;
     case R_MINIMAP: single_set_minimap_hidden(!single_minimap_hidden()); break;

@@ -30,7 +30,8 @@ controller**: no stylus, no second screen.
   the Salvage Arm, fishing, minigames: all on buttons. The mouse still works as the stylus.
 - **The game's text talks about your controls.** Lines that explained the stylus or the
   microphone name your keys or your controller's buttons instead.
-- **PC extras:** up to 8x 3D resolution, save states, three save profiles, rebindable keys
+- **PC extras:** up to 8x 3D resolution, texture filters (Smooth, xBR, HQ2x-4x), higher frame rates (60 to
+  240, with pictures made in between), save states, three save profiles, rebindable keys
   and buttons, texture packs, sea camera, faster sailing, an optional free camera, rumble,
   your own microphone if you want it. Enhancements are off unless you turn them on.
 

@@ -13,6 +13,7 @@ cp "$HERE/docs/CONTROLS.txt" "$STAGE/"
 cp "$HERE/LICENSE" "$STAGE/LICENSE.txt"
 cp "$HERE/THIRD-PARTY.md" "$STAGE/licenses/THIRD-PARTY.md"
 cp "$HERE/third_party/unicorn/COPYING" "$STAGE/licenses/Unicorn-COPYING.txt" 2>/dev/null || true
+cp "$HERE/runtime/third_party/hqx/COPYING" "$STAGE/licenses/hqx-LGPL-2.1.txt"
 SDLL=$(ls "$HERE"/third_party/win/sdl/SDL2-*/LICENSE.txt 2>/dev/null | head -1); [ -n "$SDLL" ] && cp "$SDLL" "$STAGE/licenses/SDL2-LICENSE.txt"
 printf '@echo off\r\nrem Plays the game for a minute on a copy of your save and writes selftest\\report.html\r\nstart "" "%%~dp0ph-native.exe" --selftest\r\n' > "$STAGE/Run self-test.bat"
 cat > "$STAGE/README.txt" <<TXT

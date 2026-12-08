@@ -1,6 +1,16 @@
 # Changelog
 
-## 0.9.1 (in progress)
+## 0.9.2 (in progress)
+
+**New** (both off until you turn them on in Settings > Display)
+- **Texture filter**: Smooth, xBR 2x / 3x / 4x or HQ2x / HQ3x / HQ4x for the 3D world's textures.
+  xBR and HQ redraw each texture 2 to 4 times larger with rounded edges; see-through outlines
+  (leaves, fences) are rounded too.
+- **Frame rate**: 60, 120, 144, 165 or 240 pictures a second. The game draws its 3D world about
+  30 times a second; the pictures in between are made from its own two newest pictures, so
+  there is no added delay. The 2D on top (hearts, map, text) keeps the game's pace.
+
+## 0.9.1
 
 **Fixed**
 - The opening story (Niko's pictures): each picture is shown on its own, framed on black, with

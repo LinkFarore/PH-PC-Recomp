@@ -568,7 +568,7 @@ void hle_st_no_touch_orig(Cpu *c);
 void hle_st_no_touch(Cpu *c) {
     u32 self = c->r[0], from = c->r[14];
     hle_st_no_touch_orig(c);
-    if (from != (g_gen_rom_version == 1 ? 0x020be574u : 0x020be554u) || g_walk_m <= 0) return;
+    if (from != (g_gen_rom_version == 1 ? 0x020be594u : 0x020be554u) || g_walk_m <= 0) return;
     /* the screen direction on the ground, through the camera (row vectors: view = world * R + t) */
     float c0 = q12(rd32(ST_G3DGLB + 0x4C)), c1 = q12(rd32(ST_G3DGLB + 0x50));
     float c6 = q12(rd32(ST_G3DGLB + 0x64)), c7 = q12(rd32(ST_G3DGLB + 0x68));
@@ -1042,6 +1042,12 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             if (b >= 0) tap((g_tg[b].x0 + g_tg[b].x1) * 0.5f, (g_tg[b].y0 + g_tg[b].y1) * 0.5f);
             else if (mode == GS_ADVENTURE && ui == 6) *ext &= (u16)~2u;   /* (the menu bar: the DS's Y folds it, as it opened it; B would open the map) */
             else *keys &= (u16)~2u;   /* no arrow: the DS's B */
+        }
+        /* the menu bar: Menu folds it away again, as it opened it (a PC menu key toggles) */
+        else if (in.menu && !prev.menu && g_nscript == 0 && mode == GS_ADVENTURE && ui == 6) {
+            int b = back_target();
+            if (b >= 0) tap((g_tg[b].x0 + g_tg[b].x1) * 0.5f, (g_tg[b].y0 + g_tg[b].y1) * 0.5f);
+            else *ext &= (u16)~2u;
         }
         if (g_focus >= 0) { g_focus_rect = g_tg[g_focus]; g_focus_ok = 1; }
         else if (g_focus == -1) g_focus_ok = 0;

@@ -29,8 +29,10 @@
 #include "rt.h"
 #include "gpu3d_poly.h"
 #include "perf.h"
+#include "texfilter.h"
 
 int g_gl3d = 1;
+int g_tex_filter;   /* Settings > Display > Texture filter (texfilter.h); off by default */
 
 #ifndef PH_SDL
 int gl3d_render(const Poly *const *order, int n, const GlFrame *f) { (void)order; (void)n; (void)f; return 0; }
@@ -127,7 +129,9 @@ static const char *k_poly_fs =
     "uniform usampler2D u_tex;\n"
     "uniform int u_pass;\n"     /* 0 opaque, 1 blend, 2 fill empty, 3 attributes, 4 stencil only, 5 replace */
     "uniform int u_mode, u_alpha, u_polyid, u_fmt, u_wrap, u_disp, u_aref, u_wbuf, u_zbias, u_nofog, u_S, u_nedge;\n"
-    "uniform ivec2 u_tsize, u_rsize;\n"   /* the DS texture's size; the picture's (a replacement's) */
+    "uniform ivec2 u_tsize, u_rsize;\n"
+    "uniform int u_smooth, u_hard;\n"
+    "uniform ivec4 u_strect;\n"   /* the polygon's own texels (1/16 texel), when they lie within one tile of the texture */   /* the DS texture's size; the picture's (a replacement's) */
     "uniform int u_toon[32];\n"
     "uniform vec3 u_edge[10];\n"
     "uniform vec2 u_yr;\n"
@@ -148,18 +152,34 @@ static const char *k_poly_fs =
     "    else { r6 = six(t & 31); g6 = six((t >> 5) & 31); b6 = six((t >> 10) & 31); }\n"
     "  }\n"
     "  if (u_fmt != 0) {\n"
-    "    int s = int(v_st.x), t = int(v_st.y), x, y;\n"
-    "    if (u_rsize.x > 0) {\n"
-    "      x = int(floor(float(s) * float(u_rsize.x) / (16.0 * float(u_tsize.x))));\n"
-    "      y = int(floor(float(t) * float(u_rsize.y) / (16.0 * float(u_tsize.y))));\n"
-    "      x = wrap(x, u_rsize.x, (u_wrap & 1) != 0, (u_wrap & 4) != 0);\n"
-    "      y = wrap(y, u_rsize.y, (u_wrap & 2) != 0, (u_wrap & 8) != 0);\n"
+    "    vec4 tx;\n"   /* the texel, 0..31 each */
+    "    ivec2 R = u_rsize.x > 0 ? u_rsize : u_tsize;\n"   /* (an enlarged picture is sampled at its own size) */
+    "    bool rx = (u_wrap & 1) != 0, ry = (u_wrap & 2) != 0, mx = (u_wrap & 4) != 0, my = (u_wrap & 8) != 0;\n"
+    "    if (u_smooth != 0) {\n"   /* texture filter: the four nearest texels blended; see-through ones lend no colour */
+    "      vec2 q = v_st / 16.0 * vec2(R) / vec2(u_tsize) - 0.5;\n"
+    "      if (u_strect.z >= u_strect.x) {\n"   /* (no blending in texels the polygon doesn't use: a texture holding several parts) */
+    "        vec2 k = vec2(R) / vec2(u_tsize) / 16.0, lo = vec2(u_strect.xy) * k, hi = vec2(u_strect.zw) * k;\n"
+    "        q = clamp(q, lo, max(lo, hi - 1.0));\n"
+    "      }\n"
+    "      ivec2 i0 = ivec2(floor(q)); vec2 fr = q - floor(q);\n"
+    "      int x0 = wrap(i0.x, R.x, rx, mx), x1 = wrap(i0.x + 1, R.x, rx, mx), y0 = wrap(i0.y, R.y, ry, my), y1 = wrap(i0.y + 1, R.y, ry, my);\n"
+    "      vec4 a = vec4(texelFetch(u_tex, ivec2(x0, y0), 0)), b = vec4(texelFetch(u_tex, ivec2(x1, y0), 0));\n"
+    "      vec4 c = vec4(texelFetch(u_tex, ivec2(x0, y1), 0)), d = vec4(texelFetch(u_tex, ivec2(x1, y1), 0));\n"
+    "      vec4 w = vec4((1.0 - fr.x) * (1.0 - fr.y), fr.x * (1.0 - fr.y), (1.0 - fr.x) * fr.y, fr.x * fr.y);\n"
+    "      vec4 v = w * vec4(a.a > 0.0, b.a > 0.0, c.a > 0.0, d.a > 0.0);\n"
+    "      float sv = v.x + v.y + v.z + v.w;\n"
+    "      tx.rgb = sv > 0.0 ? (a.rgb * v.x + b.rgb * v.y + c.rgb * v.z + d.rgb * v.w) / sv : a.rgb;\n"
+    "      tx.a = a.a * w.x + b.a * w.y + c.a * w.z + d.a * w.w;\n"
+    "      if (u_hard != 0) tx.a = tx.a >= 15.5 ? 31.0 : 0.0;\n"   /* (on / off transparency stays on / off) */
     "    } else {\n"
-    "      x = wrap(s >> 4, u_tsize.x, (u_wrap & 1) != 0, (u_wrap & 4) != 0);\n"
-    "      y = wrap(t >> 4, u_tsize.y, (u_wrap & 2) != 0, (u_wrap & 8) != 0);\n"
+    "      int x, y;\n"
+    "      if (u_rsize.x > 0) {\n"
+    "        x = int(floor(v_st.x * float(R.x) / (16.0 * float(u_tsize.x))));\n"
+    "        y = int(floor(v_st.y * float(R.y) / (16.0 * float(u_tsize.y))));\n"
+    "      } else { x = int(v_st.x) >> 4; y = int(v_st.y) >> 4; }\n"
+    "      tx = vec4(texelFetch(u_tex, ivec2(wrap(x, R.x, rx, mx), wrap(y, R.y, ry, my)), 0));\n"
     "    }\n"
-    "    uvec4 tx = texelFetch(u_tex, ivec2(x, y), 0);\n"
-    "    int ta = int(tx.a), tr6 = six(int(tx.r)), tg6 = six(int(tx.g)), tb6 = six(int(tx.b));\n"
+    "    int ta = int(tx.a + 0.5), tr6 = six(int(tx.r + 0.5)), tg6 = six(int(tx.g + 0.5)), tb6 = six(int(tx.b + 0.5));\n"
     "    if (u_mode == 1) {\n"
     "      if (ta == 31) { r6 = tr6; g6 = tg6; b6 = tb6; }\n"
     "      else if (ta > 0) { r6 = (tr6 * ta + r6 * (31 - ta)) >> 5; g6 = (tg6 * ta + g6 * (31 - ta)) >> 5; b6 = (tb6 * ta + b6 * (31 - ta)) >> 5; }\n"
@@ -253,7 +273,7 @@ static const char *k_post_fs =
     "}\n";
 
 static GLuint g_prog, g_post, g_vao, g_vbo;
-static struct { GLint size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex; } U;
+static struct { GLint size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex, smooth, hard, strect; } U;
 static struct { GLint c0, c1, z, ns, S, disp, cid, fogshift, fogofs, dim, edgec, fogd, fogc; } P;
 
 static GLuint compile(GLenum kind, const char *src) {
@@ -317,7 +337,7 @@ have_context:
     if (!g_prog || !g_post) { fail("the shaders didn't compile"); return 0; }
 #define L(f) U.f = qGetUniformLocation(g_prog, "u_" #f);
     L(size) L(pass) L(mode) L(alpha) L(polyid) L(fmt) L(wrap) L(disp) L(aref) L(wbuf) L(zbias) L(nofog) L(S) L(nedge)
-    L(tsize) L(rsize) L(toon) L(edge) L(yr) L(tex)
+    L(tsize) L(rsize) L(toon) L(edge) L(yr) L(tex) L(smooth) L(hard) L(strect)
 #undef L
 #define L(f) P.f = qGetUniformLocation(g_post, "u_" #f);
     L(c0) L(c1) L(z) L(ns) L(S) L(disp) L(cid) L(fogshift) L(fogofs) L(dim) L(edgec) L(fogd) L(fogc)
@@ -335,9 +355,9 @@ have_context:
 }
 
 /* ---------------------------------------------------------------- targets */
-static GLuint g_fbo, g_t0, g_t1, g_tz, g_ofbo[2], g_otex[2];
+static GLuint g_fbo, g_t0, g_t1, g_tz, g_ofbo[3], g_otex[3];   /* output pictures: front, back, and an in-between one (frame interpolation) */
 static int g_tw, g_th, g_ns;
-static struct { int w, h, S, ext; u64 frame; } g_opic[2];   /* what each output picture holds */
+static struct { int w, h, S, ext; u64 frame; } g_opic[3];   /* what each output picture holds */
 static int targets(int w, int h, int S) {
     int ns = S <= 2 ? 4 : S <= 4 ? 2 : 1;   /* (the DS's anti-aliasing; fewer samples where pixels are small) */
     GLint maxs = 1; qGetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &maxs);
@@ -346,7 +366,7 @@ static int targets(int w, int h, int S) {
     if (ns > maxd) ns = maxd;
     if (ns < 1) ns = 1;
     if (w == g_tw && h == g_th && ns == g_ns) return 1;
-    if (g_fbo) { qDeleteFramebuffers(1, &g_fbo); qDeleteFramebuffers(2, g_ofbo); GLuint t[5] = {g_t0, g_t1, g_tz, g_otex[0], g_otex[1]}; qDeleteTextures(5, t); }
+    if (g_fbo) { qDeleteFramebuffers(1, &g_fbo); qDeleteFramebuffers(3, g_ofbo); GLuint t[6] = {g_t0, g_t1, g_tz, g_otex[0], g_otex[1], g_otex[2]}; qDeleteTextures(6, t); }
     memset(g_opic, 0, sizeof g_opic);
     qGenFramebuffers(1, &g_fbo); qBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     GLuint *tex[3] = {&g_t0, &g_t1, &g_tz};
@@ -360,8 +380,8 @@ static int targets(int w, int h, int S) {
     GLenum bufs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
     qDrawBuffers(2, bufs);
     if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fail("the graphics card won't draw into the picture buffers"); return 0; }
-    qGenFramebuffers(2, g_ofbo); qGenTextures(2, g_otex);
-    for (int i = 0; i < 2; i++) {
+    qGenFramebuffers(3, g_ofbo); qGenTextures(3, g_otex);
+    for (int i = 0; i < 3; i++) {
         qBindFramebuffer(GL_FRAMEBUFFER, g_ofbo[i]);
         qBindTexture(GL_TEXTURE_2D, g_otex[i]);
         qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -380,7 +400,7 @@ static int targets(int w, int h, int S) {
  * found again by what it looks like (its hash), so a texture that changes in VRAM is
  * decoded again and one that moves isn't. */
 enum { NCACHE = 4096, NMEMO = 1024 };
-typedef struct { u64 hash; GLuint id; int w, h; u64 used; } CTex;
+typedef struct { u64 hash; GLuint id; int w, h; u64 used; u8 big; } CTex;   /* big: enlarged (a pack's picture or a filter): sampled by its own size */
 static CTex g_cache[NCACHE];
 static int g_ncached;
 static struct { u32 key, pltt; u64 frame; const TexRepl *repl; CTex *t; } g_memo[NMEMO];
@@ -409,7 +429,8 @@ static int g_uploads, g_draws;
 static CTex *texture(const Poly *p, const GlFrame *f) {
     u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) & (NMEMO - 1);
     if (g_memo[k].frame == g_frames + 1 && g_memo[k].key == key && g_memo[k].pltt == p->pltt && g_memo[k].repl == p->repl) return g_memo[k].t;
-    u64 h = f->hash(p) ^ (p->repl ? 0x9E3779B97F4A7C15ull : 0);
+    int tf = p->repl ? 0 : texfilter_scale(g_tex_filter) > 1 ? g_tex_filter : 0;   /* (a pack's picture is used as it is) */
+    u64 h = f->hash(p) ^ (p->repl ? 0x9E3779B97F4A7C15ull : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full);
     if (g_ncached > NCACHE * 3 / 4) cache_evict();
     CTex *c = cache_find(h);
     if (!c) return NULL;
@@ -430,6 +451,11 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
                     u8 *o = &d[(y * w + x) * 4];
                     o[0] = cc & 31; o[1] = (cc >> 5) & 31; o[2] = (cc >> 10) & 31; o[3] = (u8)a;
                 }
+        }
+        c->big = p->repl != NULL;
+        if (tf) {   /* enlarged by the chosen filter (texfilter.c) */
+            int fmt = (p->tex >> 26) & 7, ow, oh; u8 *big;
+            if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; }
         }
         qGenTextures(1, &c->id);
         qBindTexture(GL_TEXTURE_2D, c->id);
@@ -457,7 +483,7 @@ static inline u32 reg32(const GlFrame *f, u32 a) { u32 v; memcpy(&v, &f->regs[a 
 /* What the card was last told while one picture is drawn: most polygons repeat the
  * state of the one before, and every call not made is time the driver doesn't spend
  * (a picture is ~1,000 draws, and was ~25,000 calls). */
-enum { K_PASS, K_MODE, K_ALPHA, K_ID, K_WBUF, K_ZBIAS, K_NOFOG, K_FMT, K_WRAP, K_NEDGE, K_TSIZE, K_RSIZE, K_N };
+enum { K_PASS, K_MODE, K_ALPHA, K_ID, K_WBUF, K_ZBIAS, K_NOFOG, K_FMT, K_WRAP, K_NEDGE, K_TSIZE, K_RSIZE, K_SMOOTH, K_HARD, K_N };
 #define GS_NONE 0x7FFFFFF1
 static struct { int u[K_N][2]; GLuint tex; int yr_open, cm[2], dmask, smask, dfunc, sfunc[3], sop[3], blend, beq, bfunc[4]; } GS;
 static void gs_reset(void) {   /* (nothing is known) */
@@ -569,6 +595,7 @@ int gl3d_fetch_ds(int slot, int x, int y, int w, int h, u32 *out, size_t cap, in
 }
 int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     static int env = -1; if (env < 0) { const char *e = getenv("PH_GL3D"); env = e ? atoi(e) : 1; }   /* PH_GL3D=0: software */
+    { static int tfe = -1; if (tfe < 0) { const char *e = getenv("PH_TEXFILTER"); tfe = e ? atoi(e) : 0; if (e) g_tex_filter = tfe; } }   /* (tests: a texture filter without the menu) */
     if (!g_gl3d || !env || g_state == 0) return 0;
     SDL_GLContext before = SDL_GL_GetCurrentContext(); SDL_Window *bwin = SDL_GL_GetCurrentWindow();
     if (g_state < 0 && !init()) return 0;
@@ -643,8 +670,20 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
         if (t) {
             if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
             u2(K_TSIZE, U.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
-            u2(K_RSIZE, U.rsize, p->repl ? t->w : 0, p->repl ? t->h : 0);
+            u2(K_RSIZE, U.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
             u1(K_WRAP, U.wrap, (int)((p->tex >> 16) & 15));
+            u1(K_SMOOTH, U.smooth, g_tex_filter != TF_OFF);
+            u1(K_HARD, U.hard, !p->repl && fmt != 1 && fmt != 6);
+            if (g_tex_filter != TF_OFF) {   /* the texels this polygon covers, if within one tile */
+                int s0 = p->v[0].s, s1 = s0, t0 = p->v[0].t, t1 = t0;
+                for (int k = 1; k < p->nv; k++) { int a = p->v[k].s, b = p->v[k].t; if (a < s0) s0 = a; if (a > s1) s1 = a; if (b < t0) t0 = b; if (b > t1) t1 = b; }
+                int TW = (8 << ((p->tex >> 20) & 7)) * 16, TH = (8 << ((p->tex >> 23) & 7)) * 16;
+                #define FDIV(a, b) ((a) >= 0 ? (a) / (b) : -((-(a) + (b) - 1) / (b)))
+                int one = FDIV(s0, TW) == FDIV(s1 - 1, TW) && FDIV(t0, TH) == FDIV(t1 - 1, TH) && s1 > s0 && t1 > t0;
+                #undef FDIV
+                if (one) qUniform4i(U.strect, s0, t0, s1, t1);   /* (as the polygon's coordinates: wrapped after clamping) */
+                else qUniform4i(U.strect, 0, 0, -1, -1);
+            }
         }
         /* the polygon's edges (edge marking), inside positive, in DS pixels */
         if (disp & 0x30) {
@@ -718,7 +757,7 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     /* edge marking, fog, anti-aliasing: the finished picture */
     qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_BLEND);
     qColorMask(1, 1, 1, 1);
-    int slot = f->slot & 1;
+    int slot = f->slot == 2 ? 2 : f->slot & 1;
     qBindFramebuffer(GL_FRAMEBUFFER, g_ofbo[slot]);
     qViewport(0, 0, PW, PH);
     qUseProgram(g_post);
@@ -960,7 +999,7 @@ static void small_tex(GLuint *id, int unit, int w, int h, int realloc, GLenum fm
     else qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, px);
 }
 int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, const u8 *bl, int *w, int *h, int *scale) {
-    slot &= 1;
+    slot = slot == 2 ? 2 : slot & 1;
     if (!g_show || g_state != 1) { if (getenv("PH_GLDBG")) fprintf(stderr, "[show] hd: show %d state %d\n", g_show, g_state); return 0; }
     int S = g_opic[slot].S;
     if (S < 2 || g_opic[slot].w != W * S || g_opic[slot].ext != ext) {

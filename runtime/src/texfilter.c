@@ -1,0 +1,219 @@
+/* Texture filters for the 3D drawn on the graphics card (Settings > Display > Texture filter).
+ *
+ * The game's textures are small pictures (8 to 1024 texels a side, mostly 32-128) that the DS
+ * draws without any smoothing. Here a texture is enlarged once, when it is first decoded, and
+ * kept with the others in gl3d.c's texture cache:
+ *   xBR 2x / 3x / 4x  Hyllian's xBR (level 2), written here in C from his shader (MIT licence,
+ *                     notice below): edges are found by the brightness differences around each
+ *                     texel and the corners are filled along the edge's direction.
+ *   HQ2x / 3x / 4x    Maxim Stepin's hqx, from runtime/third_party/hqx (LGPL 2.1 or later).
+ * Both see a texel's transparency as part of its colour, so the outline of a see-through
+ * texture (leaves, fences, hair) is smoothed like any other edge. Before enlarging, the
+ * colour of each fully see-through texel is taken from its visible neighbours: the filters
+ * blend across the outline, and the hidden colour (often black) would otherwise show as a
+ * dark fringe.
+ *
+ * Kept outside the save states (link_order.mk): only buffers.
+ *
+ * ---- Hyllian's xBR-lv2, from which xbr_scale() below is written ----
+ * Copyright (C) 2011-2016 Hyllian - sergiogdb@gmail.com
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+ * and associated documentation files (the "Software"), to deal in the Software without
+ * restriction, including without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or
+ * substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+ * BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+ * DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include "texfilter.h"
+
+/* hqx (LGPL 2.1+): built in texfilter_hq2.c / _hq3.c / _hq4.c (one each: their macros clash) */
+#include "../third_party/hqx/hqx.h"
+
+const char *const k_tex_filter_names[TF_COUNT] = {
+    "Off (as the DS)", "Smooth", "xBR 2x", "xBR 3x", "xBR 4x", "HQ2x", "HQ3x", "HQ4x"
+};
+
+int texfilter_scale(int mode) {
+    switch (mode) {
+    case TF_XBR2: case TF_HQ2: return 2;
+    case TF_XBR3: case TF_HQ3: return 3;
+    case TF_XBR4: case TF_HQ4: return 4;
+    default: return 1;
+    }
+}
+
+/* ---- xBR level 2 (Hyllian), per output texel ---- */
+typedef struct { float r, g, b, a; } C4;
+static inline C4 c4(uint32_t c) {
+    C4 o = { ((c >> 16) & 255) / 255.0f, ((c >> 8) & 255) / 255.0f, (c & 255) / 255.0f, (c >> 24) / 255.0f };
+    return o;
+}
+static inline float luma(C4 c) { return c.r * 14.352f + c.g * 28.176f + c.b * 5.472f + c.a * 48.0f; }   /* (plus transparency) */
+static inline C4 mix4(C4 a, C4 b, float t) {
+    C4 o = { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t };
+    return o;
+}
+static inline float cdf(C4 a, C4 b) { return fabsf(a.r - b.r) + fabsf(a.g - b.g) + fabsf(a.b - b.b) + fabsf(a.a - b.a); }
+static inline float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+static inline float stepf(float edge, float x) { return x >= edge ? 1.0f : 0.0f; }
+#define EQ_T 15.0f
+static inline float df(float a, float b) { return fabsf(a - b); }
+static inline float eq(float a, float b) { return df(a, b) <= EQ_T ? 1.0f : 0.0f; }
+static inline float neq(float a, float b) { return 1.0f - eq(a, b); }
+static inline float dif(float a, float b) { return a != b ? 1.0f : 0.0f; }
+
+static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
+    /* (the edges are carried outwards, as hqx does: a texture often holds several parts, and its
+     * opposite edge is then something else) */
+    #define CL(v, n) ((v) < 0 ? 0 : (v) >= (n) ? (n) - 1 : (v))
+    #define P(dx, dy) src[CL(y + (dy), h) * w + CL(x + (dx), w)]
+    const float S = (float)k;
+    const float delta = 1.0f / S;
+    const float dl[4] = {0.5f / S, 1.0f / S, 0.5f / S, 1.0f / S};
+    const float du[4] = {1.0f / S, 0.5f / S, 1.0f / S, 0.5f / S};
+    const float Ao[4] = {1, -1, -1, 1}, Bo[4] = {1, 1, -1, -1}, Co[4] = {1.5f, 0.5f, -0.5f, 0.5f};
+    const float Bx[4] = {0.5f, 2, -0.5f, -2}, Cx[4] = {1, 1, -0.5f, 0};
+    const float By[4] = {2, 0.5f, -2, -0.5f}, Cy[4] = {2, 0, -1, 0.5f};
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            C4 A1 = c4(P(-1, -2)), B1 = c4(P(0, -2)), C1 = c4(P(1, -2));
+            C4 A = c4(P(-1, -1)), B = c4(P(0, -1)), C = c4(P(1, -1));
+            C4 D = c4(P(-1, 0)), E = c4(P(0, 0)), F = c4(P(1, 0));
+            C4 G = c4(P(-1, 1)), H = c4(P(0, 1)), I = c4(P(1, 1));
+            C4 G5 = c4(P(-1, 2)), H5 = c4(P(0, 2)), I5 = c4(P(1, 2));
+            C4 A0 = c4(P(-2, -1)), D0 = c4(P(-2, 0)), G0 = c4(P(-2, 1));
+            C4 C4_ = c4(P(2, -1)), F4 = c4(P(2, 0)), I4 = c4(P(2, 1));
+            float b[4] = {luma(B), luma(D), luma(H), luma(F)};
+            float c[4] = {luma(C), luma(A), luma(G), luma(I)};
+            float d[4] = {b[1], b[2], b[3], b[0]};
+            float e = luma(E);
+            float f[4] = {b[3], b[0], b[1], b[2]};
+            float g[4] = {c[2], c[3], c[0], c[1]};
+            float hh[4] = {b[2], b[3], b[0], b[1]};
+            float ii[4] = {c[3], c[0], c[1], c[2]};
+            float i4[4] = {luma(I4), luma(C1), luma(A0), luma(G5)};
+            float i5[4] = {luma(I5), luma(C4_), luma(A1), luma(G0)};
+            float h5[4] = {luma(H5), luma(F4), luma(B1), luma(D0)};
+            float f4[4] = {h5[1], h5[2], h5[3], h5[0]};
+            float irlv0[4], irlv1[4], irlv2l[4], irlv2u[4], edri[4], edr[4], edr_l[4], edr_u[4], px[4];
+            for (int j = 0; j < 4; j++) {
+                irlv0[j] = dif(e, f[j]) * dif(e, hh[j]);
+                irlv1[j] = irlv0[j] * (neq(f[j], b[j]) * neq(f[j], c[j]) + neq(hh[j], d[j]) * neq(hh[j], g[j]) +
+                                       eq(e, ii[j]) * (neq(f[j], f4[j]) * neq(f[j], i4[j]) + neq(hh[j], h5[j]) * neq(hh[j], i5[j])) +
+                                       eq(e, g[j]) + eq(e, c[j]));
+                irlv2l[j] = dif(e, g[j]) * dif(d[j], g[j]);
+                irlv2u[j] = dif(e, c[j]) * dif(b[j], c[j]);
+                float wd1 = df(e, c[j]) + df(e, g[j]) + df(ii[j], h5[j]) + df(ii[j], f4[j]) + 4.0f * df(hh[j], f[j]);
+                float wd2 = df(hh[j], d[j]) + df(hh[j], i5[j]) + df(f[j], i4[j]) + df(f[j], b[j]) + 4.0f * df(e, ii[j]);
+                edri[j] = stepf(wd1, wd2) * irlv0[j];
+                edr[j] = stepf(wd1 + 0.1f, wd2) * stepf(0.5f, irlv1[j]);
+                edr_l[j] = stepf(2.0f * df(f[j], g[j]), df(hh[j], c[j])) * irlv2l[j] * edr[j];
+                edr_u[j] = stepf(2.0f * df(hh[j], c[j]), df(f[j], g[j])) * irlv2u[j] * edr[j];
+                px[j] = stepf(df(e, f[j]), df(e, hh[j]));
+            }
+            for (int oy = 0; oy < k; oy++)
+                for (int ox = 0; ox < k; ox++) {
+                    float fpx = (ox + 0.5f) / S, fpy = (oy + 0.5f) / S, mx[4];
+                    for (int j = 0; j < 4; j++) {
+                        float fx = Ao[j] * fpy + Bo[j] * fpx;
+                        float fx_l = Ao[j] * fpy + Bx[j] * fpx;
+                        float fx_u = Ao[j] * fpy + By[j] * fpx;
+                        float fx45i = clamp01((fx + delta - Co[j] - 0.25f) / (2.0f * delta)) * edri[j];
+                        float fx45 = clamp01((fx + delta - Co[j]) / (2.0f * delta)) * edr[j];
+                        float fx30 = clamp01((fx_l + dl[j] - Cx[j]) / (2.0f * dl[j])) * edr_l[j];
+                        float fx60 = clamp01((fx_u + du[j] - Cy[j]) / (2.0f * du[j])) * edr_u[j];
+                        float m1 = fx30 > fx60 ? fx30 : fx60, m2 = fx45 > fx45i ? fx45 : fx45i;
+                        mx[j] = m1 > m2 ? m1 : m2;
+                    }
+                    C4 r1 = E, r2 = E;
+                    r1 = mix4(r1, px[0] > 0.5f ? F : H, mx[0]);
+                    r1 = mix4(r1, px[2] > 0.5f ? D : B, mx[2]);
+                    r2 = mix4(r2, px[1] > 0.5f ? B : F, mx[1]);
+                    r2 = mix4(r2, px[3] > 0.5f ? H : D, mx[3]);
+                    C4 r = cdf(E, r2) >= cdf(E, r1) ? r2 : r1;
+                    uint32_t o = ((uint32_t)(clamp01(r.a) * 255.0f + 0.5f) << 24) | ((uint32_t)(clamp01(r.r) * 255.0f + 0.5f) << 16) |
+                                 ((uint32_t)(clamp01(r.g) * 255.0f + 0.5f) << 8) | (uint32_t)(clamp01(r.b) * 255.0f + 0.5f);
+                    dst[(size_t)(y * k + oy) * (w * k) + x * k + ox] = o;
+                }
+        }
+    #undef P
+    #undef CL
+}
+
+/* see-through texels take their visible neighbours' colour (two rings out from the outline),
+ * so blending across an outline doesn't pull in the hidden colour (often black) */
+static void bleed(uint32_t *p, int w, int h) {
+    uint8_t *known = malloc((size_t)w * h), *next = malloc((size_t)w * h);
+    if (!known || !next) { free(known); free(next); return; }
+    for (int i = 0; i < w * h; i++) known[i] = (p[i] >> 24) != 0;
+    for (int pass = 0; pass < 2; pass++) {
+        memcpy(next, known, (size_t)w * h);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                if (known[y * w + x]) continue;
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = x + dx, yy = y + dy;
+                        if (xx < 0 || yy < 0 || xx >= w || yy >= h || !known[yy * w + xx]) continue;
+                        uint32_t q = p[yy * w + xx];
+                        r += (q >> 16) & 255; g += (q >> 8) & 255; b += q & 255; n++;
+                    }
+                if (!n) continue;
+                p[y * w + x] = ((uint32_t)(r / n) << 16) | ((uint32_t)(g / n) << 8) | (uint32_t)(b / n);   /* (alpha stays 0) */
+                next[y * w + x] = 1;
+            }
+        memcpy(known, next, (size_t)w * h);
+    }
+    free(known); free(next);
+}
+
+int texfilter_run(int mode, const uint8_t *in5, int w, int h, int hard_alpha, uint8_t **out5, int *ow, int *oh) {
+    int k = texfilter_scale(mode);
+    if (k < 2 || w <= 0 || h <= 0) return 0;
+    static uint32_t *src, *dst; static size_t srccap, dstcap;
+    size_t n = (size_t)w * h, m = n * k * k;
+    if (n > srccap) { free(src); src = malloc(n * 4); srccap = src ? n : 0; if (!src) return 0; }
+    if (m > dstcap) { free(dst); dst = malloc(m * 4); dstcap = dst ? m : 0; if (!dst) return 0; }
+    int any_clear = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t *q = &in5[i * 4];
+        uint32_t a = q[3] >= 31 ? 255 : (uint32_t)q[3] * 255 / 31;
+        if (!a) any_clear = 1;
+        src[i] = (a << 24) | ((uint32_t)(q[0] * 255 / 31) << 16) | ((uint32_t)(q[1] * 255 / 31) << 8) | (uint32_t)(q[2] * 255 / 31);
+    }
+    if (any_clear) bleed(src, w, h);
+    switch (mode) {
+    case TF_HQ2: hq2x_32(src, dst, w, h); break;
+    case TF_HQ3: hq3x_32(src, dst, w, h); break;
+    case TF_HQ4: hq4x_32(src, dst, w, h); break;
+    default: xbr_scale(src, w, h, k, dst); break;
+    }
+    static uint8_t *res; static size_t rescap;
+    if (m * 4 > rescap) { free(res); res = malloc(m * 4); rescap = res ? m * 4 : 0; if (!res) return 0; }
+    for (size_t i = 0; i < m; i++) {
+        uint32_t c = dst[i], a = c >> 24;
+        uint8_t *o = &res[i * 4];
+        o[0] = (uint8_t)((((c >> 16) & 255) * 31 + 127) / 255);
+        o[1] = (uint8_t)((((c >> 8) & 255) * 31 + 127) / 255);
+        o[2] = (uint8_t)(((c & 255) * 31 + 127) / 255);
+        /* a texture the DS draws with on / off transparency stays on / off (at half way), or the
+         * opaque pass would drop the blended outline; a see-through format keeps the blend */
+        o[3] = hard_alpha ? (a >= 128 ? 31 : 0) : (uint8_t)((a * 31 + 127) / 255);
+    }
+    *out5 = res; *ow = w * k; *oh = h * k;
+    return 1;
+}

@@ -7,8 +7,10 @@ main:02027144  replace  hle_os_load_context
 # (UnkStruct_027e09a4::func_ov001_020b6924) and the loader it calls (020b6758), Rev 1
 ov001:020b6944 wrap hle_st_scene_request
 ov001:020b6778 wrap hle_st_scene_load
-ov017:020bb660 wrap hle_st_adv_update
-ov000:02096af4 wrap hle_st_no_touch
+# (Rev 1 addresses from tools/rev1's config: the decomp's names are not Rev 1 addresses; overlays shift
+#  by different amounts, e.g. ov001 / ov017 +0x40, ov000 +0x34 .. +0x54)
+ov017:020bb680 wrap hle_st_adv_update
+ov000:02096b28 wrap hle_st_no_touch
 # the Music and Sound effects volumes (runtime/src/st_sound.c): the NNS sound library's sequence start
 # (NNSi_SndPlayerStartSeq, tags a player as music or effects), its per-player volume (SND_SetPlayerVolume)
 # and the streams' volume (NNS_SndStrmSetVolume)

@@ -14,7 +14,7 @@ mkdir -p "$HERE/build/win"
 VER=$(tr -d ' \r\n' < "$HERE/VERSION"); IFS=. read -r VA VB VC <<< "$VER"
 ROM=${PH_ROM:-$HERE/build/rom.nds}
 ICON=; if [ -f "$ROM" ] && python3 "$HERE/tools/make_icon.py" "$ROM" "$HERE/build/win/ph.ico" >/dev/null; then ICON=-DPH_ICON; fi
-x86_64-w64-mingw32-windres $ICON -DPH_VA=$VA -DPH_VB=$VB -DPH_VC=${VC:-0} -DPH_VSTR='\"'$VER'\"' -I "$HERE/build/win" \
+x86_64-w64-mingw32-windres $ICON -DPH_VA=$VA -DPH_VB=$VB -DPH_VC=${VC:-0} -DPH_VSTR='\"'$VER'\"' -I "$HERE/build/win" -I "$HERE/runtime/include" \
     "$HERE/runtime/win/ph.rc" -O coff -o "$HERE/build/win/ph_res.o"
 cat > "$HERE/build/win/Makefile" <<MK
 CC := x86_64-w64-mingw32-gcc

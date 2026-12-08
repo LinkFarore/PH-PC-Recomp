@@ -5,7 +5,8 @@
  * measures the speed. Each step is checked against the game's own state; a picture is kept
  * of each; selftest/report.html says what passed. Your save file is never written (the run
  * uses selftest/run.sav) and the step that needs a save is skipped when there is none.
- * Phantom Hourglass only for now. */
+ * Phantom Hourglass and Spirit Tracks each have their own steps (they read each game's memory). */
+#include "game_names.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -73,14 +74,14 @@ static void report(void) {
     int pass = 0, fail = 0;
     for (int i = 0; i < g_nstep; i++) { pass += g_step[i].result == 1; fail += g_step[i].result != 1 && g_step[i].result != 3; }
     time_t t = time(NULL); char when[64]; strftime(when, sizeof when, "%Y-%m-%d %H:%M", localtime(&t));
-    fprintf(f, "<!doctype html><meta charset=utf-8><title>Phantom Hourglass PC self-test</title>\n"
+    fprintf(f, "<!doctype html><meta charset=utf-8><title>%s self-test</title>\n"
                "<style>body{font:15px system-ui,sans-serif;margin:24px;background:#f4f1e8;color:#222}"
                "td,th{padding:6px 10px;border-bottom:1px solid #ccc;text-align:left;vertical-align:top}"
                ".p{color:#176b2c;font-weight:600}.f{color:#a3162b;font-weight:600}.s{color:#777}"
                "img{width:480px;border-radius:6px;display:block}</style>\n"
                "<h1>Self-test: %s</h1><p>Version %s, %s. %d passed, %d failed. %s</p><table>\n",
-            fail ? "something failed" : "all good", ph_version(), when, pass, fail,
-            fail ? "Please attach this folder (selftest) and ph-native.log to a bug report." : "");
+            GAME_PRODUCT, fail ? "something failed" : "all good", ph_version(), when, pass, fail,
+            fail ? "Please attach this folder (selftest) and " GAME_LOG_FILE " to a bug report." : "");
     for (int i = 0; i < g_nstep; i++) {
         int r = g_step[i].result;
         fprintf(f, "<tr><td>%s</td><td class=%s>%s</td><td>%s", g_step[i].name, r == 1 ? "p" : r == 3 ? "s" : "f",
@@ -96,12 +97,121 @@ static void report(void) {
 #endif
 }
 
+/* Spirit Tracks: the same checks through ST's own state. Link: *(*(*027E0CE0 + 0x40) + 0x32C), x at
+ * +0, z at +8 (20.12; the last two records are in DTCM); in control: adventure, the touch screen in play (UI 1), no message, no fade */
+static int st_ptr(u32 v) { return !(v & 3) && ((v >= 0x02000000 && v < 0x02400000) || (v >= 0x027E0000 && v < 0x02800000)); }   /* main RAM or DTCM */
+static int st_link_xz(float *x, float *z) {
+    u32 a = rd32(0x027E0CE0); if (!st_ptr(a)) return 0;
+    u32 b = rd32(a + 0x40); if (!st_ptr(b)) return 0;
+    u32 p = rd32(b + 0x32C); if (!st_ptr(p)) return 0;
+    *x = q12f(rd32(p)); *z = q12f(rd32(p + 8)); return 1;
+}
+static int st_in_control(void) {
+    extern u8 g_io9[];
+    u16 mb; memcpy(&mb, &g_io9[0x6C], 2);
+    int faded = ((mb >> 14) & 3) && (mb & 31);
+    float x, z;
+    if (gs_mode() != GS_ADVENTURE || gs_ui_changing() || gs_msg_halted() || faded) return 0;
+    return gs_is_train() ? 1 : gs_ui_mode() == 1 && st_link_xz(&x, &z);   /* (a train save starts at the rail map or the controls) */
+}
+static void press(const char *assist, int after) { push("assist %s 1", assist); push("run 4"); push("assist %s 0", assist); push("run %d", after); }
+static const char *st_line(char *line, size_t n) {
+    for (;;) {
+        if (g_qi < g_qn) { snprintf(line, n, "%s", g_q[g_qi++]); return line; }
+        g_qi = g_qn = 0;
+        switch (g_phase) {
+        case 0:   /* boot: Start through the opening and the title, Action past any message, to the file list */
+            if (g_cur < 0 || g_step[g_cur].result) { begin("Starts and reaches the file screen", 6000); push("run 600"); break; }
+            if (gs_mode() == GS_FILESELECT) {
+                if (g_sub++ < 3) { push("run 120"); if (gs_msg_halted()) press("action", 30); break; }
+                shot("1-files.png"); done(1, "after %llu frames", (unsigned long long)g_frames); break;
+            }
+            if (g_frames > g_deadline) { shot("1-files.png"); done(2, "never reached the file screen"); g_phase = 99; break; }
+            push("keys START"); push("run 4"); push("keys"); push("run 110");
+            break;
+        case 1:   /* file 1: Action on it, then on its Start and Adventure, until Link is in control */
+            if (g_sub == 0) {
+                begin("Loads file 1 of your save (a copy)", 4000);
+                if (!g_have_save) { done(3, "no save file next to the game yet: play a little, save, and run this again"); g_phase = 7; break; }
+                g_sub = 1;
+            }
+            if (st_in_control()) { if (g_sub++ > 30) { shot("2-field.png"); done(1, "%s %s", gs_is_train() ? "on the train in" : "in", gs_course()); break; } push("run 8"); break; }
+            if (g_frames > g_deadline) {
+                extern u8 g_io9[]; u16 mb; memcpy(&mb, &g_io9[0x6C], 2); float x, z;
+                shot("2-field.png");
+                done(2, "no control of Link (%s, mode %d, UI %d%s%s%s%s)", gs_course(), gs_mode(), gs_ui_mode(), gs_ui_changing() ? ", UI changing" : "",
+                     gs_msg_halted() ? ", a message" : "", ((mb >> 14) & 3) && (mb & 31) ? ", faded" : "", st_link_xz(&x, &z) ? "" : ", no Link");
+                g_phase = 7; break;
+            }
+            g_sub = 1;
+            if (gs_mode() == GS_FILESELECT || gs_msg_halted()) press("action", 60); else push("run 20");
+            break;
+        case 2:   /* walk (on foot: a train save goes on with the train's own checks off) */
+            if (g_sub == 0) {
+                begin("Walks with the stick", 600);
+                if (gs_is_train()) { done(3, "your save starts on the train: walking and the sword are checked on foot"); g_phase = 4; break; }
+                st_link_xz(&g_px, &g_pz);
+                g_t0 = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); g_t0frames = g_frames;
+                push("assist walk_y 1"); push("run 45"); push("assist walk_y 0"); push("assist walk_x 1"); push("run 45"); push("assist walk_x 0"); push("run 10");
+                g_sub = 1; break;
+            } else {
+                double t = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency() - g_t0;
+                g_fps_measured = t > 0 ? (double)(g_frames - g_t0frames) / t : 0;
+                float x = g_px, z = g_pz; st_link_xz(&x, &z);
+                float d = hypotf(x - g_px, z - g_pz);
+                shot("3-walk.png");
+                done(d > 0.5f ? 1 : 2, "moved %.1f units", d);
+            }
+            break;
+        case 3:   /* sword, spin and roll */
+            if (g_sub == 0) {
+                begin("Sword slash, spin attack and roll", 600);
+                press("slash", 40); press("spin", 60); press("roll", 60);
+                g_sub = 1; break;
+            }
+            shot("4-sword.png");
+            done(gs_mode() == GS_ADVENTURE ? 1 : 2, "still playing afterwards: %s", gs_mode() == GS_ADVENTURE ? "yes" : "no");
+            break;
+        case 4:   /* the Menu bar (touch-screen UI 6) opens and closes */
+            if (g_sub == 0) {
+                begin("Opens and closes the Menu", 900);
+                if (gs_mode() != GS_ADVENTURE) { done(3, "not in play"); break; }
+                if (gs_is_train()) { done(3, "on the train (the Menu is checked on foot)"); break; }
+                if (!g_t0frames) { g_t0 = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); g_t0frames = g_frames; }
+                press("menu", 80); g_sub = 1; break;
+            }
+            if (g_sub == 1) { shot("5-menu.png"); g_sub = gs_ui_mode() == 6 ? 2 : 3; press("menu", 80); break; }
+            if (g_sub == 2 && gs_ui_mode() != 1 && g_frames < g_deadline) { push("run 20"); break; }
+            if (!g_fps_measured) {   /* (no walk: the speed is measured over the Menu instead) */
+                double t = SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency() - g_t0;
+                g_fps_measured = t > 0 ? (double)(g_frames - g_t0frames) / t : 0;
+            }
+            done(g_sub == 2 && gs_ui_mode() == 1 ? 1 : 2, g_sub == 2 ? (gs_ui_mode() == 1 ? "opened and closed" : "didn't close") : "didn't open");
+            break;
+        case 5: g_phase++; break;
+        case 6:
+            begin("Runs at full speed", 10);
+            done(g_fps_measured >= 57 ? 1 : g_fps_measured > 0 ? 2 : 3, g_fps_measured > 0 ? "%.0f frames per second in play (60 is full speed)" : "not measured (on the train)", g_fps_measured);
+            break;
+        case 7:
+            if (g_sub == 0) {
+                if (!g_have_save || gs_mode() != GS_ADVENTURE) { g_phase = 8; break; }
+                begin("Saves and loads a save state (slot 10)", 600); push("state save 10"); push("run 30"); push("state load 10"); push("run 30"); g_sub = 1; break;
+            }
+            shot("7-state.png");
+            done(gs_mode() == GS_ADVENTURE ? 1 : 2, "the game went on after loading it");
+            break;
+        default:
+            report();
+            return NULL;
+        }
+    }
+}
+
 /* the next command for control.c; NULL ends the run (the game then closes) */
 const char *selftest_line(void) {
     static char line[160];
-    if (!g_game_ph && g_phase == 0) {   /* the steps read Phantom Hourglass's memory */
-        begin("Self-test", 1); done(3, "only made for Phantom Hourglass so far"); report(); return NULL;
-    }
+    if (!g_game_ph) return st_line(line, sizeof line);
     for (;;) {
         if (g_qi < g_qn) { snprintf(line, sizeof line, "%s", g_q[g_qi++]); return line; }
         g_qi = g_qn = 0;
@@ -118,7 +228,7 @@ const char *selftest_line(void) {
                 if (!g_have_save) { done(3, "no save file next to the game yet: play a little, save, and run this again"); g_phase = 7; break; }
                 tap(128, 63, 90); tap(210, 170, 140); tap(128, 81, 30); g_sub = 1; break;
             }
-            if (in_control()) { g_sub++; if (g_sub > 30) { shot("2-field.png"); done(1, "in %s", gs_course()); break; } push("run 8"); break; }
+            if (in_control()) { g_sub++; if (g_sub > 30) { shot("2-field.png"); done(1, "%s %s", gs_is_train() ? "on the train in" : "in", gs_course()); break; } push("run 8"); break; }
             if (g_frames > g_deadline) { shot("2-field.png"); done(2, "no control of Link (%s, mode %d)", gs_course(), gs_mode()); g_phase = 7; break; }
             if (gs_msg_halted()) tap(128, 170, 12); else push("run 8");
             break;
@@ -191,6 +301,11 @@ void selftest_setup(char *save, size_t n) {
     { char c[1100]; snprintf(c, sizeof c, "mkdir -p '%s'", g_selftest_dir); if (system(c)) {} }
 #endif
     char copy[1100]; snprintf(copy, sizeof copy, "%srun.sav", g_selftest_dir);
+    if (save && !strcmp(save, copy)) {   /* already the run's copy (the other revision's program was started with it) */
+        FILE *in = fopen(copy, "rb"); g_have_save = 0;
+        if (in) { int c; while ((c = fgetc(in)) != EOF) if (c != 0xFF && c != 0) { g_have_save = 1; break; } fclose(in); }
+        return;
+    }
     FILE *in = save && save[0] ? fopen(save, "rb") : NULL, *out = fopen(copy, "wb");
     g_have_save = 0;
     if (in && out) {

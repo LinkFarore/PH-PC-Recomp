@@ -135,6 +135,7 @@ static void frame_show(void) { if (g_gls) glshow_present(); else SDL_RenderPrese
 /* V-sync (settings): the picture waits for the monitor. With OpenGL "adaptive" when the
  * card has it: a late picture is shown at once instead of waiting a whole refresh. */
 static int g_vsync = 1;
+static struct { int ok, smooth, cw, ch, split, ww, wh; float dx, dy, dw, dh; SDL_Rect rc; } g_sub;   /* how the last picture was drawn (frames in between) */
 static void vsync_apply(void) {
     extern int g_control;
     int on = g_vsync && !g_control;
@@ -1000,6 +1001,7 @@ void frontend_frame(void) {
         tex_put(atop ? T_BOT : T_TOP, 0, 0, wa, 192, ext > 0 ? g_screen_wide[1] : g_screen[1], wa);
     }
     SDL_Rect src_scr[2] = {src_a, src_b};
+    g_sub.ok = 0;
     layout(ww, wh);
     frame_clear(ww, wh);
     if (g_layout == LAYOUT_SINGLE) {
@@ -1028,7 +1030,10 @@ void frontend_frame(void) {
                 float ddx = g_rect_canvas.x + mx * sx, ddy = g_rect_canvas.y + my * sy, ddw = mdw * sx, ddh = mdh * sy;
                 float pxw = ddw * g_ux;   /* output pixels across */
                 int smooth = mk == 3 || !(fabsf(pxw / mw - roundf(pxw / mw)) < 0.01f && pxw >= mw);   /* whole multiples: sharp */
-                if (mk == 2) glshow_hd_draw(ddx * g_ux, ddy * g_uy, ddw * g_ux, ddh * g_uy, smooth);   /* already on the card */
+                if (mk == 2) {
+                    glshow_hd_draw(ddx * g_ux, ddy * g_uy, ddw * g_ux, ddh * g_uy, smooth);   /* already on the card */
+                    g_sub.ok = 1; g_sub.dx = ddx * g_ux; g_sub.dy = ddy * g_uy; g_sub.dw = ddw * g_ux; g_sub.dh = ddh * g_uy; g_sub.smooth = smooth;
+                }
                 else {
                     double tu = host_seconds();
                     tex_size(T_MAIN, mw, mh);
@@ -1046,6 +1051,7 @@ void frontend_frame(void) {
                 perf_add(PF_UPLOAD, host_seconds() - tu);
             }
             tex_draw(T_CANVAS, 0, 0, (float)cw, (float)chh, (float)g_rect_canvas.x, (float)g_rect_canvas.y, (float)g_rect_canvas.w, (float)g_rect_canvas.h, g_split_ok ? 2 : 0, 255, 1);
+            g_sub.cw = cw; g_sub.ch = chh; g_sub.rc = g_rect_canvas; g_sub.split = g_split_ok; g_sub.ww = ww; g_sub.wh = wh;
         }
         goto drawn;
     }
@@ -1106,6 +1112,56 @@ drawn:
     u64 freq = SDL_GetPerformanceFrequency();
     u64 frame = (u64)(freq / 59.8261);
     g_next_tick += frame;
+    {   /* more than 60 pictures a second (Settings > Display > Frame rate): until the next game
+         * frame is due, pictures in between (interp3d.c), each the 3D at that moment with this
+         * frame's 2D. With V-sync each waits for the monitor; without, for its own time. */
+        extern int g_frame_rate; extern const int k_frame_rates[];
+        int rate = g_frame_rate > 0 ? k_frame_rates[g_frame_rate] : 0;
+        extern int g_control;
+        if (rate > 60 && g_vsync && !g_control) {   /* (with V-sync no more than the monitor shows: each picture waits for it) */
+            static int hz; static u64 asked;
+            if (!hz || g_frames - asked > 600) { SDL_DisplayMode dm; asked = g_frames; hz = SDL_GetWindowDisplayMode(g_win, &dm) == 0 && dm.refresh_rate > 0 ? dm.refresh_rate : 60; }
+            if (rate > hz) rate = hz;
+        }
+        if (rate > 60 && g_sub.ok && g_gls && !g_fast && !g_pad_fast && g_layout == LAYOUT_SINGLE) {
+            int gpu2d_hd_gl_sub(double frac);
+            u64 start = g_next_tick - frame, step = (u64)(freq / rate);   /* (start: when this frame's picture was due) */
+            static int test = -1; if (test < 0) { const char *e = getenv("PH_SUBTEST"); test = e ? atoi(e) : 0; }   /* debug: N pictures in between, by count not time */
+            for (int k = 1; k < 8; k++) {
+                u64 at = start + step * k;
+                u64 now = SDL_GetPerformanceCounter();
+                if (test) { if (k > test) break; goto made_up; }
+                if (now + step / 2 >= g_next_tick) break;   /* (the next game frame is nearly due) */
+                if (!g_vsync) {
+                    if (at > g_next_tick) break;
+                    if (at > now) { u64 ms = (at - now) * 1000 / freq; if (ms > 2) SDL_Delay((u32)(ms - 2)); while (SDL_GetPerformanceCounter() < at) { } }
+                }
+                u64 tn; tn = SDL_GetPerformanceCounter();
+                double frac; frac = tn > start ? (double)(tn - start) / (double)frame : 0;
+                if (test) { made_up: frac = (double)k / (test + 1); }
+                if (frac <= 0) frac = 0.01;
+                if (frac >= 1) break;
+                if (!gpu2d_hd_gl_sub(frac)) break;
+                frame_clear(g_sub.ww, g_sub.wh);
+                glshow_hd_draw(g_sub.dx, g_sub.dy, g_sub.dw, g_sub.dh, g_sub.smooth);
+                tex_draw(T_CANVAS, 0, 0, (float)g_sub.cw, (float)g_sub.ch, (float)g_sub.rc.x, (float)g_sub.rc.y, (float)g_sub.rc.w, (float)g_sub.rc.h, g_sub.split ? 2 : 0, 255, 1);
+                draw_pointer();
+                {   /* debug: PH_SUBSHOT=DIR,FRAME writes the pictures in between of frames FRAME..FRAME+3 */
+                    static int on = -1; static char dir[256]; static long at;
+                    if (on < 0) { const char *e = getenv("PH_SUBSHOT"); on = 0; if (e) { const char *c = strrchr(e, ','); if (c) { snprintf(dir, sizeof dir, "%.*s", (int)(c - e), e); at = atol(c + 1); on = 1; } } }
+                    if (on && (long)g_frames >= at && (long)g_frames < at + 4) {
+                        int ow, oh; out_size(&ow, &oh);
+                        int write_png(const char *path, const u32 *argb, int w, int h);
+                        u32 *buf = malloc((size_t)ow * oh * 4); char fn[400];
+                        snprintf(fn, sizeof fn, "%s/sub_%06llu_%d.png", dir, (unsigned long long)g_frames, k);
+                        if (buf && frame_read(buf, ow, oh)) write_png(fn, buf, ow, oh);
+                        free(buf);
+                    }
+                }
+                frame_show();
+            }
+        }
+    }
     u64 now = SDL_GetPerformanceCounter();
     if (g_fast || g_pad_fast) g_next_tick = now;
     else if (g_next_tick > now) {

@@ -3,6 +3,7 @@
  *
  *   ph-native <rom.nds> <bios7.bin> [--frames N] [--log N] [--dump DIR]
  */
+#include "game_names.h"
 #include <signal.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -315,7 +316,8 @@ static void boot(void) {
 #ifdef _WIN32
 /* The Windows exe is a GUI program (no console window when it is double-clicked). Its messages
  * go to the console it was started from (cmd / PowerShell), to a new console with --console,
- * and otherwise to ph-native.log next to the exe, which is what a bug report asks for. */
+ * and otherwise to <exe>.log (game_names.h) next to the exe, which is what a bug report asks for. */
+int g_log_to_file;   /* messages go to <exe>.log (launcher.c lets it go before starting the other revision's program) */
 static void win_console(int argc, char **argv) {
     int want = 0;
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--console")) want = 1;
@@ -329,8 +331,8 @@ static void win_console(int argc, char **argv) {
     char p[MAX_PATH]; DWORD n = GetModuleFileNameA(NULL, p, sizeof p);
     if (n && n < sizeof p) {
         char *sl = strrchr(p, '\\'); if (sl) sl[1] = 0; else p[0] = 0;
-        strncat(p, "ph-native.log", sizeof p - strlen(p) - 1);
-        if (freopen(p, "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); if (freopen(p, "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0); }
+        strncat(p, GAME_LOG_FILE, sizeof p - strlen(p) - 1);
+        if (freopen(p, "w", stderr)) { setvbuf(stderr, NULL, _IONBF, 0); if (freopen(p, "a", stdout)) setvbuf(stdout, NULL, _IONBF, 0); g_log_to_file = 1; }
     }
 }
 #endif
@@ -398,6 +400,11 @@ int main(int argc, char **argv) {
     if (fread(g_rom, 1, g_rom_size, f) != g_rom_size) { perror("read rom"); return 1; }
     fclose(f);
     g_game_ph = g_rom_size >= 0x10 && !memcmp(g_rom + 0xC, "AZEE", 4);
+    if (g_rom_size >= 0x20 && !memcmp(g_rom + 0xC, g_gen_game_code, 4) && g_rom[0x1E] != (u8)g_gen_rom_version) {
+        /* the same game, the other revision: its own program, if it's here (Spirit Tracks: launcher.c) */
+        int launcher_handoff(int rev, int argc, char **argv);
+        launcher_handoff(g_rom[0x1E], argc, argv);
+    }
     if (g_rom_size < 0x20 || memcmp(g_rom + 0xC, g_gen_game_code, 4) || g_rom[0x1E] != (u8)g_gen_rom_version) {
         /* the recompiled code only matches the exact ROM it was made from */
         fprintf(stderr, "%s: this build was made from %.4s revision %d; this ROM is %.4s revision %d\n", argv[1],
@@ -405,6 +412,8 @@ int main(int argc, char **argv) {
                 g_rom_size >= 0x20 ? g_rom[0x1E] : -1);
         return 1;
     }
+    { const char *ph_version(void);   /* the log's first line: which program, which game, which revision (bug reports) */
+      fprintf(stderr, "%s %s (%s), %.4s Rev %d\n", GAME_PRODUCT, ph_version(), GAME_EXE, (const char *)g_rom + 0xC, g_rom[0x1E]); }
     { void ipc_card_set_chip(u32); ipc_card_set_chip(0xC2u | ((((g_rom_size >> 20) - 1) & 0xFFu) << 8)); }
     { u8 *arena_main_ram(void); g_main = arena_main_ram(); }   /* at a fixed address: save states (arena.c) */
     { void state_keep(void *p, size_t n); state_keep(&g_rom, sizeof g_rom); state_keep(&g_rom_size, sizeof g_rom_size); }

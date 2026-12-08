@@ -1234,8 +1234,11 @@ int gpu2d_scratch_regions(void **ptr, size_t *size, int max) {
  * pictures: mk = kind, brightness step, the two blend factors; bl = the colour
  * below (low, high byte), the line's master brightness factor and mode. */
 #include "gpu3d_poly.h"
+#include "interp3d.h"
+static const u32 *g_sub_src; static int g_sub_W, g_sub_ext, g_sub_ok;   /* the last composition's 2D (for the pictures in between) */
 int gpu2d_hd_gl(int *w, int *h, int *scale) {
     extern u64 g_hd_used; g_hd_used = g_frames;   /* wanted: keep rendering it */
+    g_sub_ok = 0;
     if (!glshow_active() || !g_mark_w) { if (getenv("PH_GLDBG")) fprintf(stderr, "[show] hd: active %d mark_w %d\n", glshow_active(), g_mark_w); return 0; }
     int W = g_mark_w, ext = 0;
     const u32 *src = g_screen[0];
@@ -1252,7 +1255,26 @@ int gpu2d_hd_gl(int *w, int *h, int *scale) {
             b[x * 4] = (u8)g_mk_below[i]; b[x * 4 + 1] = (u8)(g_mk_below[i] >> 8); b[x * 4 + 2] = (u8)mf; b[x * 4 + 3] = (u8)mmode;
         }
     }
-    return glshow_hd_compose(g_hd_front, src, W, ext, mk, bl, w, h, scale);
+    g_sub_src = src; g_sub_W = W; g_sub_ext = ext; g_sub_ok = 1;
+    int slot = g_hd_front;
+    {   /* frame interpolation (interp3d.c): on the frames the DS shows the same 3D picture again,
+         * the picture in between it and the next */
+        int iv = interp3d_interval(), age = interp3d_age();
+        if (g_frame_rate && iv > 1 && age > 0 && age < iv && interp3d_render((double)age / iv)) slot = 2;
+    }
+    return glshow_hd_compose(slot, src, W, ext, mk, bl, w, h, scale);
+}
+/* A picture between two frames (the frontend at more than 60 pictures a second): `frac` of a
+ * frame after the one composed last; the same 2D. 1 when it was made (then shown with
+ * glshow_hd_draw as usual). */
+int gpu2d_hd_gl_sub(double frac) {
+    if (!g_sub_ok || !g_frame_rate) return 0;
+    int iv = interp3d_interval(), age = interp3d_age();
+    if (iv < 1 || age < 0) return 0;
+    double t = (age + frac) / iv;
+    if (t >= 1.0 || !interp3d_render(t)) return 0;
+    int w, h, sc;
+    return glshow_hd_compose(2, g_sub_src, g_sub_W, g_sub_ext, g_hd_mk, g_hd_bl, &w, &h, &sc);
 }
 const u32 *gpu2d_hd_picture(int *w, int *h, int *scale) {
     u32 *pic = g_hd_pic;

@@ -175,6 +175,12 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             reply("ok");
         } else if (!strcmp(cmd, "dump7")) {   /* dump7 PATH: the ARM7's registers and RAM (arm7_dump) */
             void arm7_dump(const char *path); arm7_dump(a1); reply("ok");
+        } else if (!strcmp(cmd, "serial")) {   /* how many 3D pictures the game has drawn (gpu3d.c) */
+            extern u32 g_3d_serial; reply("ok %u %llu", g_3d_serial, (unsigned long long)g_frames);
+        } else if (!strcmp(cmd, "framerate")) {   /* framerate N: Settings > Display > Frame rate (interp3d.h; 0 off, 1 = 60, 2 = 120 ...) */
+            extern int g_frame_rate; g_frame_rate = atoi(a1); reply("ok %d", g_frame_rate);
+        } else if (!strcmp(cmd, "texfilter")) {   /* texfilter N: Settings > Display > Texture filter (texfilter.h TF_*) */
+            extern int g_tex_filter; g_tex_filter = atoi(a1); extern const char *gl3d_info(void); reply("ok %d %s", g_tex_filter, gl3d_info());
         } else if (!strcmp(cmd, "watch")) {   /* watch HEX [LOG]: log ARM9 writes to that main-RAM word (mem9.c), and the log level */
             extern u32 g_watch; g_watch = (u32)strtoul(a1, 0, 16) & ~3u; if (a2[0]) g_log = atoi(a2); reply("ok %08x", g_watch);
         } else if (!strcmp(cmd, "keyshud")) {   /* keyshud: the keys under the hearts (single.c draw_keys): count, the frame last drawn */

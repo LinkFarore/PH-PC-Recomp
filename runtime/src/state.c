@@ -364,6 +364,7 @@ int state_save(int k, const char **err) {
     if (r < 0) { *err = "out of memory"; return -1; }
     if (r == 1) {   /* a load landed here */
         g_since = g_frames;
+        { extern u32 g_state_loads; g_state_loads++; }   /* (interp3d.c: its copies of the 3D lists are from before) */
         if (g_after_load_reply) { void control_state_loaded(int slot); g_after_load_reply = 0; control_state_loaded(g_last_loaded); }
         void frontend_state_loaded(int slot); frontend_state_loaded(g_last_loaded);
         return 1;
@@ -450,7 +451,7 @@ void state_scan_pointers(void) {
     while (fgets(line, sizeof line, m) && nr < 512) {
         unsigned long lo, hi; char perm[8], path[256] = "";
         if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %255s", &lo, &hi, perm, path) < 3) continue;
-        if (perm[1] != 'w' || strstr(path, "ph-native")) continue;
+        if (perm[1] != 'w' || strstr(path, "-native")) continue;
         if (lo >= arena_lo() && hi <= arena_hi()) continue;
         r[nr].lo = lo; r[nr].hi = hi; snprintf(r[nr].what, 64, "%s", path[0] ? path : "anon"); nr++;
     }
