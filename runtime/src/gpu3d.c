@@ -1666,8 +1666,20 @@ static void display_capture(void) {
  * skipped. g_3d_serial counts the renders actually made. */
 int g_3d_skip_parity = -1;
 u32 g_3d_serial;
+/* Spirit Tracks' title: while the logo is up the game alternates two unrelated cameras between swaps
+ * (the logo's and the scene's; NNS_G3dGlb 027E0208 +0x4C, the 3x4 camera matrix). Through the opening
+ * the camera only moves between swaps (differences under ~700), so swaps in a row with a jump far over
+ * that mean the logo is shown (single.c frames the title by it). */
+int g_3d_cam_alt;
+static u32 g_cam_prev[12];
 void gpu3d_vblank(void) {
     display_capture();
+    if (g_swap_pending && !g_game_ph) {
+        u32 c[12]; s32 d = 0;
+        for (int i = 0; i < 12; i++) { c[i] = rd32(0x027E0208u + 0x4C + 4 * i); s32 e = (s32)(c[i] - g_cam_prev[i]); if (e < 0) e = -e; if (e > d) d = e; }
+        memcpy(g_cam_prev, c, sizeof c);
+        g_3d_cam_alt = d > 16384 ? g_3d_cam_alt + 1 : 0;
+    }
     if (g_swap_pending) {
         g_swap_pending = 0;
         if (g_3d_skip_parity >= 0 && (int)(g_frames & 1) == g_3d_skip_parity) return;

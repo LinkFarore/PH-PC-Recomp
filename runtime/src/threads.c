@@ -204,6 +204,28 @@ void hle_os_load_context(Cpu *c) {
     thread_switch_to_ctx(c, ctx);
 }
 
+/* A thread the game creates on the record of one that has ended. A thread that ends (its function returns
+ * into OS_ExitThread, or another thread destroys it) is never switched to again, so its coroutine stays
+ * parked where it last switched away, inside the exit. Threads are found by their record's address, so
+ * when the game makes a new thread on the same record (Spirit Tracks does on Save and Quit and on loading
+ * a file: a worker thread made, run to its end and made again) the old coroutine was resumed in the old
+ * thread's exit path instead of the new thread starting: a jump to 0 and a call into the heap, a crash or
+ * a hang. Now the old coroutine is let go when the record is reused, and the new thread starts fresh at
+ * its own entry the first time it is switched to. (Wraps OS_CreateThread: ST main 02026ba4.) */
+void hle_os_create_thread_orig(Cpu *c);
+void hle_os_create_thread(Cpu *c) {
+    u32 th = c->r[0];
+    for (int i = 0; i < g_nall; i++) {
+        Fiber *f = g_all[i];
+        if (f->key != th || f == g_cur) continue;
+        LOG(0, "thread %d (ctx %08x) made again: the old one is let go\n", f->id, th);
+        memmove(&g_all[i], &g_all[i + 1], sizeof g_all[0] * (size_t)(g_nall - i - 1));
+        g_nall--;
+        break;
+    }
+    hle_os_create_thread_orig(c);
+}
+
 u32 thread_switch_count(void) { return g_switches; }
 
 /* the game's main thread starts on arena slot 0's stack (so a state's copy of it is

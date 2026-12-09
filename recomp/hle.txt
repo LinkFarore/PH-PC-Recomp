@@ -5,6 +5,9 @@
 #          and c_function runs instead.
 main:0200dd04  wrap     hle_os_save_context
 main:0200dd50  replace  hle_os_load_context
+# OS_CreateThread (Thumb): a thread made again on an ended thread's record must start fresh (threads.c;
+# Spirit Tracks' Save and Quit hung on this; ST main:02026ba4)
+main:0200d5e4  wrap     hle_os_create_thread
 # widescreen: the map decides which tiles to draw by unprojecting the four screen
 # corners (x = 0 / 255) onto the ground; in widescreen those corners move outward
 ov000:0208a404 wrap hle_map_view_bounds

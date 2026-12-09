@@ -55,12 +55,17 @@ static inline int yuv_diff(uint32_t yuv1, uint32_t yuv2) {
             ( abs((yuv1 & Vmask) - (yuv2 & Vmask)) > trV ) );
 }
 
+/* (PH-PC-Recomp: a difference in alpha is a difference too, so the edges of see-through
+ * texels are smoothed like any other edge) */
+static inline int alpha_diff(uint32_t c1, uint32_t c2)
+{
+    int a1 = (int)(c1 >> 24), a2 = (int)(c2 >> 24);
+    return abs(a1 - a2) > 0x40;
+}
+
 static inline int Diff(uint32_t c1, uint32_t c2)
 {
-    /* (PH-PC-Recomp: a difference in alpha is a difference too, so the edges of
-     * see-through texels are smoothed like any other edge) */
-    int a1 = (int)(c1 >> 24), a2 = (int)(c2 >> 24);
-    if (abs(a1 - a2) > 0x40) return 1;
+    if (alpha_diff(c1, c2)) return 1;
     return yuv_diff(rgb_to_yuv(c1), rgb_to_yuv(c2));
 }
 

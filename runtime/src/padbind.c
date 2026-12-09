@@ -35,7 +35,11 @@ void padbind_defaults(void) {
 }
 static void init_once(void) { static int done; if (!done) { done = 1; padbind_defaults(); } }
 int padbind_generation(void) { init_once(); return g_gen; }
-const char *padbind_label(int a) { return a >= 0 && a < PB_COUNT ? k_def[a].label : ""; }
+const char *padbind_label(int a) {
+    extern int g_game_ph;   /* (the partner key: Phantom Hourglass's Gongoron, Spirit Tracks' Phantom Zelda) */
+    if (a == PB_PARTNER && !g_game_ph) return "Phantom Zelda";
+    return a >= 0 && a < PB_COUNT ? k_def[a].label : "";
+}
 
 const char *padbind_button_name(int b, int ps) {
     static const char *xb[PS_COUNT] = {"A", "B", "X", "Y", "Back", "Guide", "Start", "L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right", "LT", "RT"};

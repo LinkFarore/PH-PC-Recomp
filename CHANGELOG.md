@@ -1,6 +1,36 @@
 # Changelog
 
-## 0.9.2 (in progress)
+## 0.9.3
+
+**Fixed** (the frame rate and texture filter settings that came in 0.9.2)
+- **Higher frame rates move evenly.** The game draws its 3D world about 30 times a second, but it
+  holds every fifth or so of those pictures a frame longer while still moving the world the same
+  step. The pictures in between now follow the game's own pictures instead of the clock, so the
+  world keeps an even pace. In 0.9.2 the view slowed down for a moment five times a second and
+  sometimes jumped back slightly; on detailed ground this looked like a judder or a shimmer while
+  the camera moved. The 3D is now shown about 1/30 of a second later than the game would, the
+  time needed to have a picture ready on either side of the moment shown.
+- **No more flicker in the pictures in between:**
+  - people and other moving things keep their shape (two layers of one model, like Linebeck's
+    scarf on his coat, no longer swap places);
+  - grass, bushes and cuccos no longer flash other pictures from their texture;
+  - the sea, the sky and fading spray move smoothly;
+  - things that appear or vanish between two of the game's pictures switch over halfway;
+  - thin lines of background colour no longer open up between pieces of the ground.
+- Texture filter: soft see-through textures (light beams, glows, shadows) and animated ones are
+  smoothed instead of redrawn, which drew streaks across them. HQ filters round see-through
+  outlines (leaves, fences) more cleanly, and xBR prepares textures about 3 times faster.
+
+**Fixed** (at sea and in conversation)
+- The ship can be turned around with the stick from a standstill: pulled back or to the side,
+  it turns on the spot and sets off. Stopped against a reef or the sea's edge, it could only be
+  moved again by drawing a route.
+- The selection ring no longer stays on the sailing screen after the pause menu closes.
+- Remarks from the top screen are shown on the main screen everywhere, not only Linebeck's
+  usual lines at sea: his longer lines (shown whole, with your name), and calls on islands
+  such as Romanos's on Molida.
+
+## 0.9.2
 
 **New** (both off until you turn them on in Settings > Display)
 - **Texture filter**: Smooth, xBR 2x / 3x / 4x or HQ2x / HQ3x / HQ4x for the 3D world's textures.

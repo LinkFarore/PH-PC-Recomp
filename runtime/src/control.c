@@ -301,7 +301,10 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             }
             reply("ok%s", t);
         } else if (!strcmp(cmd, "remarkforce")) {   /* remarkforce N|-1: draw sea message N as the remark (skips the width check) */
-            extern int g_recent_force; g_recent_force = atoi(a1); reply("ok");
+            extern int g_recent_force; extern const char *g_remark_force_file; static char ff[32];
+            if (a2[0]) { snprintf(ff, sizeof ff, "st:%s", a1); g_remark_force_file = ff; g_recent_force = atoi(a2); }   /* (ST: remarkforce FILE N) */
+            else { g_remark_force_file = NULL; g_recent_force = atoi(a1); }
+            reply("ok");
         } else if (!strcmp(cmd, "recent")) {   /* recent FILE [AGE]: the latest message the game looked up in FILE (dialogue_recent) */
             static char t[2048]; int m = dialogue_recent(a1, *a2 ? atoi(a2) : 1 << 30, t, sizeof t);
             for (char *q = t; *q; q++) { if (*q == 1) *q = '~'; else if (*q == '\n') *q = '|'; }
@@ -316,6 +319,10 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             reply(cv ? "ok %s" : "err no canvas", single_context());
         } else if (!strcmp(cmd, "ljob")) {   /* debug: "ljob E MASK" renders that layer set next frame */
             extern void single_debug_job(int e, int mask); single_debug_job(atoi(a1), (int)strtol(a2, 0, 16)); reply("ok");
+        } else if (!strcmp(cmd, "near")) {   /* near R: ST actors and map objects within R units of Link (id, distance, position, state, flags, params) */
+            int assist_st_near(float r, char *out, int n); static char t[65536]; assist_st_near(a1[0] ? (float)atof(a1) : 4.0f, t, sizeof t); reply("ok %s", t);
+        } else if (!strcmp(cmd, "where")) {   /* where the game is: the perf log's line (course, scene, room, mode, UI) */
+            void game_where(char *out, int n); char w[128]; game_where(w, sizeof w); reply("ok %s", w);
         } else if (!strcmp(cmd, "menujob")) {   /* debug: menujob K PATH: a two-screen menu's layers (0/1 backdrops, 2/3 content, 4 sprites) */
             extern const u32 *single_debug_menu(int); int write_png_alpha(const char *, const u32 *, int, int); write_png_alpha(a2, single_debug_menu(atoi(a1)), 256, 192); reply("ok");
         } else if (!strcmp(cmd, "fsbgshot")) {   /* debug: the file screen's board, as rendered */

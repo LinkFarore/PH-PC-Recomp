@@ -3,6 +3,8 @@
 # NitroSDK thread context switch (OS_SaveContext / OS_LoadContext)
 main:020270f8  wrap     hle_os_save_context
 main:02027144  replace  hle_os_load_context
+# OS_CreateThread: a thread made again on the record of one that has ended starts fresh (threads.c)
+main:02026ba4  wrap     hle_os_create_thread
 # harness: scene log / test warp (runtime/src/st_warp.c); the scene-change request
 # (UnkStruct_027e09a4::func_ov001_020b6924) and the loader it calls (020b6758), Rev 1
 ov001:020b6944 wrap hle_st_scene_request
@@ -17,3 +19,9 @@ ov000:02096b28 wrap hle_st_no_touch
 main:020032c8 wrap hle_st_seq_start
 main:0202a34c wrap hle_st_player_volume
 main:020067b4 wrap hle_st_strm_volume
+# the INF1 entry a loaded message file hands out (record, message index): which line the game just
+# looked up (dialogue.c dialogue_recent; Zelda's train remarks are drawn again from their text). Rev 0 = Rev 1
+ov000:02067548 wrap hle_st_bmg_entry
+# the message window's character step (func_ov000_020686d8 in the decomp, at 020686b8; Rev 0 = Rev 1): the
+# Gameplay page's Text speed writes more than one plain character a step (hle_enh.c)
+ov000:020686b8 wrap hle_st_msg_char

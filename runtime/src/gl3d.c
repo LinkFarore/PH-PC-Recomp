@@ -426,11 +426,44 @@ static void cache_evict(void) {   /* the ones not used for a minute */
     memset(g_memo, 0, sizeof g_memo);
 }
 static int g_uploads, g_draws;
+static double g_tf_ms; static int g_tf_n;   /* time spent enlarging textures (PH_HDPROF) */
+/* Textures that keep changing (animated ones: water, fire, flashing; the game rewrites the same
+ * place in VRAM): a filter enlarges each new picture on the processor, many times a second,
+ * which stutters. A place whose picture changed twice within two seconds is left unfiltered. */
+static struct { u32 key, pltt; u64 h, at; u8 n; } g_place[1024];
+static int changing(u32 key, u32 pltt, u64 h) {
+    u32 i = ((key * 2654435761u) ^ (pltt * 2246822519u)) >> 22;
+    if (g_place[i].key != key || g_place[i].pltt != pltt) {
+        g_place[i].key = key; g_place[i].pltt = pltt; g_place[i].h = h; g_place[i].at = g_frames; g_place[i].n = 0;
+        return 0;
+    }
+    if (g_place[i].h != h) {
+        g_place[i].n = g_frames - g_place[i].at < 120 ? (g_place[i].n < 255 ? g_place[i].n + 1 : 255) : 1;
+        g_place[i].h = h; g_place[i].at = g_frames;
+    }
+    return g_place[i].n >= 2;
+}
+/* debug: PH_TFDUMP=DIR writes each texture before and after its filter (KEY_PLTT_in / _out.png) */
+static void tf_dump(const u8 *d, int w, int h, u32 key, u32 pltt, const char *what) {
+    static const char *dir = (const char *)1;
+    if (dir == (const char *)1) dir = getenv("PH_TFDUMP");
+    if (!dir) return;
+    int write_png_alpha(const char *path, const u32 *argb, int w, int h);
+    u32 *px = malloc((size_t)w * h * 4); char fn[512];
+    if (!px) return;
+    for (int i = 0; i < w * h; i++)
+        px[i] = ((u32)(d[i * 4 + 3] * 255 / 31) << 24) | ((u32)(d[i * 4] * 255 / 31) << 16) | ((u32)(d[i * 4 + 1] * 255 / 31) << 8) | (u32)(d[i * 4 + 2] * 255 / 31);
+    snprintf(fn, sizeof fn, "%s/%08x_%05x_%s.png", dir, key, pltt, what);
+    write_png_alpha(fn, px, w, h);
+    free(px);
+}
 static CTex *texture(const Poly *p, const GlFrame *f) {
     u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) & (NMEMO - 1);
     if (g_memo[k].frame == g_frames + 1 && g_memo[k].key == key && g_memo[k].pltt == p->pltt && g_memo[k].repl == p->repl) return g_memo[k].t;
     int tf = p->repl ? 0 : texfilter_scale(g_tex_filter) > 1 ? g_tex_filter : 0;   /* (a pack's picture is used as it is) */
-    u64 h = f->hash(p) ^ (p->repl ? 0x9E3779B97F4A7C15ull : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full);
+    u64 h0 = f->hash(p);
+    if (tf && changing(key, p->pltt, h0)) tf = 0;   /* (one that keeps changing isn't enlarged: smooth sampling instead) */
+    u64 h = h0 ^ (p->repl ? 0x9E3779B97F4A7C15ull : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full);
     if (g_ncached > NCACHE * 3 / 4) cache_evict();
     CTex *c = cache_find(h);
     if (!c) return NULL;
@@ -455,7 +488,10 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
         c->big = p->repl != NULL;
         if (tf) {   /* enlarged by the chosen filter (texfilter.c) */
             int fmt = (p->tex >> 26) & 7, ow, oh; u8 *big;
-            if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; }
+            double t0 = host_seconds();
+            tf_dump(d, w, hh, key, p->pltt, "in");
+            if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; tf_dump(d, w, hh, key, p->pltt, "out"); }
+            g_tf_ms += (host_seconds() - t0) * 1e3; g_tf_n++;
         }
         qGenTextures(1, &c->id);
         qBindTexture(GL_TEXTURE_2D, c->id);
@@ -793,7 +829,7 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     qBindFramebuffer(GL_FRAMEBUFFER, 0);
     perf_add(PF_GL_READ, host_seconds() - t_read);
     {   static int on = -1, k; static long up, dr; if (on < 0) on = getenv("PH_HDPROF") != NULL;
-        if (on) { up += g_uploads; dr += g_draws; if (++k == 50) { fprintf(stderr, "[gl3d] per frame: %ld draws, %.1f texture uploads, %d cached\n", dr / 50, up / 50.0, g_ncached); k = 0; up = dr = 0; } }
+        if (on) { up += g_uploads; dr += g_draws; if (++k == 50) { fprintf(stderr, "[gl3d] per frame: %ld draws, %.1f texture uploads, %d cached; filter %.1f ms for %d textures in 50 frames\n", dr / 50, up / 50.0, g_ncached, g_tf_ms, g_tf_n); k = 0; up = dr = 0; g_tf_ms = 0; g_tf_n = 0; } }
         g_uploads = g_draws = 0; }
     if (before && before != g_ctx) SDL_GL_MakeCurrent(bwin, before);
     return g_state == 1 ? (did_read ? 1 : 2) : 0;   /* 2: drawn, kept on the card only */

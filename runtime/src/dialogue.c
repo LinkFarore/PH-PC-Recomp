@@ -478,15 +478,41 @@ void hle_bmg_entry(Cpu *c) {
  * other codes dropped. Returns the message index, or -1. */
 int g_recent_force = -1;   /* (test, control "remarkforce N": dialogue_recent gives message N) */
 static int msg_text(int idx, int msg, char *out, int max);
+static int st_file(const char *file);
+static int st_msg_text(int nf, int msg, char *out, int max);
+static u64 st_recent_frame(int nf, int *msg);
 int dialogue_recent(const char *file, int max_age, char *out, int max) {
+    if (!strncmp(file, "st:", 3)) {   /* Spirit Tracks: its own files and lookup hook (below) */
+        int nf = st_file(file), m = -1;
+        if (nf < 0) return -1;
+        if (g_recent_force >= 0) return st_msg_text(nf, g_recent_force, out, max);
+        u64 f = st_recent_frame(nf, &m);
+        if (!f || g_frames - f > (u64)max_age) return -1;
+        return st_msg_text(nf, m, out, max);
+    }
     int idx = -1;
     for (int i = 0; i < NBMG && i < 40; i++) if (!strcmp(BMG_NAMES[i], file)) idx = i;
     if (idx >= 0 && g_recent_force >= 0) return msg_text(idx, g_recent_force, out, max);
     if (idx < 0 || !g_last_msg[idx].frame || g_frames - g_last_msg[idx].frame > (u64)max_age) return -1;
     return msg_text(idx, g_last_msg[idx].msg, out, max);
 }
+/* Phantom Hourglass: the file of the K-th most recent lookup (0 the latest) no older than MAX_AGE
+ * frames (remarks over the map: Linebeck's at sea, and calls from off screen on islands) */
+const char *dialogue_ph_recent_file(int k, int max_age) {
+    int used[40] = {0};
+    for (int i = 0; i <= k; i++) {
+        int best = -1;
+        for (int f = 0; f < NBMG && f < 40; f++)
+            if (!used[f] && g_last_msg[f].frame && g_frames - g_last_msg[f].frame <= (u64)max_age && (best < 0 || g_last_msg[f].frame > g_last_msg[best].frame)) best = f;
+        if (best < 0) return NULL;
+        if (i == k) return BMG_NAMES[best];
+        used[best] = 1;
+    }
+    return NULL;
+}
 /* the frame of the latest lookup in FILE (0: none) */
 u64 dialogue_recent_frame(const char *file) {
+    if (!strncmp(file, "st:", 3)) { int nf = st_file(file), m; return nf < 0 ? 0 : st_recent_frame(nf, &m); }
     for (int i = 0; i < NBMG && i < 40; i++) if (!strcmp(BMG_NAMES[i], file)) return g_last_msg[i].frame;
     return 0;
 }
@@ -506,6 +532,14 @@ static int msg_text(int idx, int msg, char *out, int max) {
             if (v == 0x1A) {   /* a code: length, group, type, data; group 0xFF type 0 = colour */
                 int len = rd8(p + 2);
                 if (rd8(p + 3) == 0xFF && rd16(p + 4) == 0 && len >= 8) { out[o++] = 1; out[o++] = (char)('0' + rd16(p + 6) % 10); }
+                if (rd8(p + 3) == 0xFE && rd16(p + 4) == 0)   /* the player's name (the save's, UTF-16 at 020ec5f8, found by searching RAM) */
+                    for (u32 a = 0x020EC5F8u, i = 0; i < 8 && o < max - 8; i++) {
+                        u16 ch = (u16)rd16(a + i * 2);
+                        if (!ch) break;
+                        if (ch < 0x80) out[o++] = (char)ch;
+                        else if (ch < 0x800) { out[o++] = (char)(0xC0 | ch >> 6); out[o++] = (char)(0x80 | (ch & 63)); }
+                        else { out[o++] = (char)(0xE0 | ch >> 12); out[o++] = (char)(0x80 | ((ch >> 6) & 63)); out[o++] = (char)(0x80 | (ch & 63)); }
+                    }
                 p += (u32)(len < 4 ? 4 : len);
                 continue;
             }
@@ -726,6 +760,93 @@ void dialogue_st_frame(void) {
         }
     }
     memcpy(g_stl, now, sizeof(StLoaded) * (size_t)nn); g_nstl = nn;
+}
+
+/* which message each Spirit Tracks file last handed out, and when (the twin of PH's hle_bmg_entry):
+ * ov000:02067548 takes a file's record (its first word: the INF1 section, 0x20 into the file) and a
+ * message index and returns that message's INF1 entry */
+typedef struct { int msg; u64 frame; } StRecent;
+static StRecent g_st_recent[48];
+void hle_st_bmg_entry_orig(Cpu *c);
+void hle_st_bmg_entry(Cpu *c) {
+    u32 rec = c->r[0]; int m = (int)(c->r[1] & 0xFFFF);
+    { static int on = -1; if (on < 0) on = getenv("PH_BMGLOG") != NULL;
+      if (on) { extern u32 g_recent[16]; extern unsigned g_recent_i; u32 sp = c->r[13];
+        LOG(0, "bmg f%llu msg %d lr %08x fn %08x %08x %08x %08x stk %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned long long)g_frames, m, c->r[14],
+            g_recent[(g_recent_i - 1) & 15], g_recent[(g_recent_i - 2) & 15], g_recent[(g_recent_i - 3) & 15], g_recent[(g_recent_i - 4) & 15],
+            rd32(sp), rd32(sp + 4), rd32(sp + 8), rd32(sp + 12), rd32(sp + 16), rd32(sp + 20), rd32(sp + 24), rd32(sp + 28)); } }
+    hle_st_bmg_entry_orig(c);
+    u32 hdr = rd32(rec) - 0x20;
+    for (int k = 0; k < g_nstl; k++)
+        if (g_stl[k].hdr == hdr) { g_st_recent[g_stl[k].nf].msg = m; g_st_recent[g_stl[k].nf].frame = g_frames; return; }
+    for (int f = 0; f < g_nstf; f++) {   /* (a file loaded since the last scan) */
+        int same = rd32(hdr) == 0x4753454Du;   /* "MESG" */
+        for (int b = 8; b < 64 && same; b += 4) { u32 v; memcpy(&v, g_stf[f].head + b, 4); same = rd32(hdr + b) == v; }
+        if (same) { g_st_recent[f].msg = m; g_st_recent[f].frame = g_frames; return; }
+    }
+}
+static u64 st_recent_frame(int nf, int *msg) { if (nf < 0 || nf >= 48) return 0; *msg = g_st_recent[nf].msg; return g_st_recent[nf].frame; }
+static int st_file(const char *file) { for (int f = 0; f < g_nstf; f++) if (!strcmp(g_stf[f].name, file)) return f; return -1; }
+/* Spirit Tracks: the file of the K-th most recent lookup (0 the latest) no older than MAX_AGE frames
+ * (remarks over the map come from many files: Zelda's on the train, a call from off screen in a village) */
+const char *dialogue_st_recent_file(int k, int max_age) {
+    int used[48] = {0};
+    for (int i = 0; i <= k; i++) {
+        int best = -1;
+        for (int f = 0; f < g_nstf && f < 48; f++)
+            if (!used[f] && g_st_recent[f].frame && g_frames - g_st_recent[f].frame <= (u64)max_age && (best < 0 || g_st_recent[f].frame > g_st_recent[best].frame)) best = f;
+        if (best < 0) return NULL;
+        if (i == k) return g_stf[best].name;
+        used[best] = 1;
+    }
+    return NULL;
+}
+/* a loaded Spirit Tracks message as dialogue_recent gives it (UTF-8, '\n' between lines, "\x01" +
+ * '0'..'9' where the colour changes; other codes dropped); -1 if the file isn't loaded */
+static int st_msg_text(int nf, int msg, char *out, int max) {
+    for (int k = 0; k < g_nstl; k++) {
+        if (g_stl[k].nf != nf) continue;
+        u32 hdr = g_stl[k].hdr, nsec = rd32(hdr + 0xC), so = 0x20, inf = 0, dat = 0;
+        for (u32 i = 0; i < nsec && i < 8; i++) {
+            u32 mg = rd32(hdr + so), sz = rd32(hdr + so + 4);
+            if (mg == 0x31464E49u) inf = hdr + so;
+            if (mg == 0x31544144u) dat = hdr + so + 8;
+            if (sz < 8) break;
+            so += sz;
+        }
+        if (!inf || !dat) return -1;
+        u32 n = rd16(inf + 8), esz = rd16(inf + 10);
+        if ((u32)msg >= n) return -1;
+        u32 p = dat + (rd32(inf + 0x10 + (u32)msg * esz) & ~1u);
+        int o = 0;
+        while (o < max - 8) {
+            u16 v = (u16)rd16(p);
+            if (!v) break;
+            if (v == 0x1A) {   /* a code: length, group, type, data; group 0xFF type 0 = colour */
+                int len = rd8(p + 2);
+                if (rd8(p + 3) == 0xFF && rd16(p + 4) == 0 && len >= 8) { out[o++] = 1; out[o++] = (char)('0' + rd16(p + 6) % 10); }
+                if (rd8(p + 3) == 0xFE && rd16(p + 4) == 0) {   /* the player's name: gSaveManager +0x21C +6 (Rev 0 020b6288, Rev 1 020b62d0) */
+                    u32 nm = (g_gen_rom_version ? 0x020B62D0u : 0x020B6288u) + 0x222;
+                    for (int i = 0; i < 16 && o < max - 8; i++) {
+                        u16 ch = (u16)rd16(nm + 2 * i);
+                        if (!ch) break;
+                        if (ch < 0x80) out[o++] = (char)ch;
+                        else if (ch < 0x800) { out[o++] = (char)(0xC0 | ch >> 6); out[o++] = (char)(0x80 | (ch & 63)); }
+                        else { out[o++] = (char)(0xE0 | ch >> 12); out[o++] = (char)(0x80 | ((ch >> 6) & 63)); out[o++] = (char)(0x80 | (ch & 63)); }
+                    }
+                }
+                p += (u32)((len < 4 ? 4 : len) + 1) & ~1u;
+                continue;
+            }
+            if (v < 0x80) out[o++] = (char)v;
+            else if (v < 0x800) { out[o++] = (char)(0xC0 | v >> 6); out[o++] = (char)(0x80 | (v & 63)); }
+            else { out[o++] = (char)(0xE0 | v >> 12); out[o++] = (char)(0x80 | ((v >> 6) & 63)); out[o++] = (char)(0x80 | (v & 63)); }
+            p += 2;
+        }
+        out[o] = 0;
+        return msg;
+    }
+    return -1;
 }
 
 /* a loaded Spirit Tracks message as the game will read it (control.c "dlg st:<file> <msg>");

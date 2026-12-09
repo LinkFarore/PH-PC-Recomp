@@ -10,7 +10,7 @@ extern u32 g_state_loads;                      /* state.c counts loads */
 void interp3d_keep(int slot, const Poly *const *order, int n, const GlFrame *gf);   /* gpu3d.c: a list drawn on the card */
 void interp3d_drop(int slot);
 void interp3d_reset(void);
-int interp3d_render(double t);                 /* 1: the picture t of the way to the next is in output picture 2 */
 int interp3d_interval(void);                   /* frames between the shown 3D picture and the next (0: unknown) */
 int interp3d_age(void);                        /* frames since the next one was drawn */
+int interp3d_show(double frac);                /* the 3D for a picture frac of a frame into this one: 0 shown, 1 newest, 2 drawn in between (output picture 2) */
 #endif

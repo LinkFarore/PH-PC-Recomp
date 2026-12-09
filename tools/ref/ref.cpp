@@ -25,6 +25,7 @@
 #include "GPU3D.h"
 
 using namespace melonDS;
+static unsigned g_serial3d;
 
 namespace melonDS::Platform {
 struct FileHandle { FILE *f; };
@@ -209,6 +210,7 @@ static void control_loop(NDS *nds) {
                 nds->SetKeyMask(mask);
                 if (touch) nds->TouchScreen(tx, ty); else nds->ReleaseScreen();
                 nds->RunFrame(); fr++;
+                { static u32 lastbank = 0; u32 b = nds->GPU.GPU3D.CurRAMBank; if (b != lastbank) { g_serial3d++; lastbank = b; } }
                 if (warp && rd32(0x021b2e54) != warp_seen && rd32(0x021b2e54) < 71 && rd32(0x021b2e60) == 0xFFFFFFFEu) {   // the file-load record
                     if (warp_exit) {   // like a door: course, dest map/entrance; the rest stays the game's
                         for (int i = 0; i < 4; i++) poke8(nds, 0x021b2e54 + i, warprec[i]);
@@ -250,6 +252,7 @@ static void control_loop(NDS *nds) {
         }
         else if (c == "ram") { FILE *f = fopen(a1, "wb"); if (f) { fwrite(nds->MainRAM, 1, 0x400000, f); fclose(f); } reply(f ? "ok" : "err"); }
         else if (c == "frame") reply("ok %ld", fr + 1);
+        else if (c == "serial") reply("ok %u %ld", g_serial3d, fr + 1);
         else if (c == "spudbg") {   // debug: internal state of channel 1 and capture 0
             auto &ch = nds->SPU.Channels[1]; auto &cp = nds->SPU.Capture[0];
             reply("ok ch1 src %07x len %u pos %d fifo_off %u vol %u shift %u pan %u tmr %u | cap0 dst %07x len %u pos %d wroff %u",

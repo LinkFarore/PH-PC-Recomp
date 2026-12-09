@@ -72,7 +72,11 @@ void keybind_defaults(void) {
 }
 static void init_once(void) { static int done; if (!done) { done = 1; keybind_defaults(); } }
 
-const char *keybind_label(int a) { return a >= 0 && a < KB_COUNT ? k_def[a].label : ""; }
+const char *keybind_label(int a) {
+    extern int g_game_ph;   /* (the partner key: Phantom Hourglass's Gongoron, Spirit Tracks' Phantom Zelda) */
+    if (a == KB_PARTNER && !g_game_ph) return "Phantom Zelda";
+    return a >= 0 && a < KB_COUNT ? k_def[a].label : "";
+}
 const char *keybind_default_word(int a) { return a >= 0 && a < KB_COUNT ? k_def[a].word : ""; }
 
 const char *keybind_key_name(int k) {

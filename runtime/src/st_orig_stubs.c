@@ -13,4 +13,6 @@ STUB(hle_st_no_touch_orig)
 STUB(hle_st_seq_start_orig)
 STUB(hle_st_player_volume_orig)
 STUB(hle_st_strm_volume_orig)
+STUB(hle_st_bmg_entry_orig)
+STUB(hle_st_msg_char_orig)
 #endif

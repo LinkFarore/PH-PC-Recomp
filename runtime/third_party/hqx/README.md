@@ -6,6 +6,7 @@ Used by `runtime/src/texfilter.c` to upscale the game's 3D textures (Settings > 
 
 Changes made for PH-PC-Recomp (2026-12-07):
 - `common.h`: `rgb_to_yuv()` computes the value instead of reading the 64 MB `RGBtoYUV` table (same
-  formula as the original `hqxInit()`); `Diff()` also treats a large alpha difference as a difference.
+  formula as the original `hqxInit()`); `Diff()` and the neighbour pattern in `hq2x.c` / `hq3x.c` / `hq4x.c`
+  also treat a large alpha difference as a difference (`alpha_diff()`).
 - `hqx.h`: no DLL import/export or `__stdcall`: the functions are built into the program.
 - `hqx.c` (the table, `hqxInit()`, the command-line tool) is not used and not included.

@@ -131,7 +131,8 @@ static int frame_read(u32 *buf, int ow, int oh) {
     if (g_gls) return glshow_read(buf, ow, oh);
     return SDL_RenderReadPixels(g_ren, NULL, SDL_PIXELFORMAT_ARGB8888, buf, ow * 4) == 0;
 }
-static void frame_show(void) { if (g_gls) glshow_present(); else SDL_RenderPresent(g_ren); }
+static u64 g_swap_at;   /* when the last picture was handed over (with V-sync: about when the monitor took it) */
+static void frame_show(void) { if (g_gls) glshow_present(); else SDL_RenderPresent(g_ren); g_swap_at = SDL_GetPerformanceCounter(); }
 /* V-sync (settings): the picture waits for the monitor. With OpenGL "adaptive" when the
  * card has it: a late picture is shown at once instead of waiting a whole refresh. */
 static int g_vsync = 1;
@@ -155,6 +156,27 @@ static void quit_game(void) {
     state_request(3, 0);
 }
 static u64 g_next_tick;
+static u64 g_frame_t0;   /* when this frame's time began (the pacing's schedule) */
+static int g_pad_fast;   /* (below) */
+static int g_mon_hz;     /* the monitor's refresh rate (asked now and then; 0 not known) */
+/* Frame interpolation (gpu2d.c, interp3d.c): when the picture being made now will be seen, in
+ * frames since this frame began. Each picture's 3D is then the moment it is seen (a fixed time
+ * behind), whether it is the frame's own picture (shown after the game's work, which takes a
+ * varying time) or one in between: even movement. With V-sync the picture is seen at the
+ * monitor's next refresh after the last one. */
+double frontend_present_frac(void) {
+    extern int g_control;
+    if (g_control || g_fast || g_pad_fast || !g_gls || !g_frame_t0) return 0;
+    u64 freq = SDL_GetPerformanceFrequency(), frame = (u64)(freq / 59.8261);
+    u64 now = SDL_GetPerformanceCounter(), seen = now;
+    if (g_vsync && g_mon_hz > 0 && g_swap_at) {
+        u64 P = freq / (u64)g_mon_hz;
+        seen = g_swap_at + P;
+        if (seen < now) seen += ((now - seen) / P + 1) * P;
+    }
+    double f = seen > g_frame_t0 ? (double)(seen - g_frame_t0) / (double)frame : 0;
+    return f > 2 ? 2 : f;
+}
 static double *g_after_wait;
 static SDL_Rect g_rect_top, g_rect_bot;
 /* pixel width of each logical screen's picture and how many of those columns are
@@ -714,7 +736,8 @@ static void mouse_to_touch(int mx, int my, int down) {
 }
 
 /* Rumble (Settings > Controls, off by default): the controller shakes when Link is
- * hurt (harder for more damage, long when he falls) and when the ship's cannon fires. */
+ * hurt (harder for more damage, long when he falls) and, in Phantom Hourglass, when the
+ * ship's cannon fires. */
 int g_rumble;
 static void rumble_frame(void) {
     extern int g_assist_rumble;
@@ -729,6 +752,15 @@ static void rumble_frame(void) {
             lo = d >= 8 ? 0xC000 : d >= 4 ? 0x9000 : 0x6000; hi = lo / 2; ms = hp == 0 ? 600 : 160 + 30 * (d > 8 ? 8 : d);
         }
         last_hp = hp;
+    } else if (!g_game_ph && gs_mode() == GS_ADVENTURE && (pm = rd32(0x027E0CE0)) >= 0x02000000u && pm < 0x02400000u) {
+        /* Spirit Tracks: the hearts are UnkStruct_027e0ce0 +0 (now) and +1 (most), in quarters; the train's
+         * hits come off the same hearts */
+        int hp = (int)rd8(pm), mhp = (int)rd8(pm + 1);
+        if (last_hp >= 0 && hp < last_hp && mhp > 0 && mhp <= 80) {
+            int d = last_hp - hp;
+            lo = d >= 8 ? 0xC000 : d >= 4 ? 0x9000 : 0x6000; hi = lo / 2; ms = hp == 0 ? 600 : 160 + 30 * (d > 8 ? 8 : d);
+        }
+        last_hp = mhp > 0 && mhp <= 80 ? hp : -1;
     } else last_hp = -1;
     if (pulse && !ms) { lo = pulse * 0xFFFF / 100; hi = lo; ms = 120; }
     if (!ms || !g_rumble || g_headless) return;
@@ -860,6 +892,20 @@ static void take_screenshot(void) {
     else snprintf(msg, sizeof msg, "Couldn't write the screenshot");
     single_toast(msg);
     free(tmp);
+}
+
+/* debug: PH_SUBSHOT=DIR,FRAME writes the pictures of frames FRAME..FRAME+5 (PH_SUBSHOTN: how
+ * many frames; 0: the frame's own, then the ones in between) */
+static void subshot(int k) {
+    static int on = -1; static char dir[256]; static long at, cnt = 6;
+    if (on < 0) { const char *e = getenv("PH_SUBSHOT"); on = 0; if (e) { const char *c = strrchr(e, ','); if (c) { snprintf(dir, sizeof dir, "%.*s", (int)(c - e), e); at = atol(c + 1); on = 1; const char *n = getenv("PH_SUBSHOTN"); if (n) cnt = atol(n); } } }
+    if (!on || (long)g_frames < at || (long)g_frames >= at + cnt) return;
+    int ow, oh; out_size(&ow, &oh);
+    int write_png(const char *path, const u32 *argb, int w, int h);
+    u32 *buf = malloc((size_t)ow * oh * 4); char fn[400];
+    snprintf(fn, sizeof fn, "%s/sub_%06llu_%d.png", dir, (unsigned long long)g_frames, k);
+    if (buf && frame_read(buf, ow, oh)) write_png(fn, buf, ow, oh);
+    free(buf);
 }
 
 void frontend_frame(void) {
@@ -1087,6 +1133,7 @@ drawn:
         static int ff_was; int ff = g_fast || g_pad_fast;
         if (ff != ff_was) { ff_was = ff; if (ff) { if (g_gls) SDL_GL_SetSwapInterval(0); else SDL_RenderSetVSync(g_ren, 0); } else vsync_apply(); }
     }
+    subshot(0);
     frame_show();
     {   /* where the frame's time went (perf.h): showing the picture, and the whole
          * frame before the wait; a line in perf-log.txt now and then */
@@ -1118,10 +1165,10 @@ drawn:
         extern int g_frame_rate; extern const int k_frame_rates[];
         int rate = g_frame_rate > 0 ? k_frame_rates[g_frame_rate] : 0;
         extern int g_control;
-        if (rate > 60 && g_vsync && !g_control) {   /* (with V-sync no more than the monitor shows: each picture waits for it) */
-            static int hz; static u64 asked;
-            if (!hz || g_frames - asked > 600) { SDL_DisplayMode dm; asked = g_frames; hz = SDL_GetWindowDisplayMode(g_win, &dm) == 0 && dm.refresh_rate > 0 ? dm.refresh_rate : 60; }
-            if (rate > hz) rate = hz;
+        if (g_frame_rate && !g_control) {   /* (with V-sync no more than the monitor shows: each picture waits for it) */
+            static u64 asked;
+            if (!g_mon_hz || g_frames - asked > 600) { SDL_DisplayMode dm; asked = g_frames; g_mon_hz = SDL_GetWindowDisplayMode(g_win, &dm) == 0 && dm.refresh_rate > 0 ? dm.refresh_rate : 60; }
+            if (g_vsync && rate > g_mon_hz) rate = g_mon_hz;
         }
         if (rate > 60 && g_sub.ok && g_gls && !g_fast && !g_pad_fast && g_layout == LAYOUT_SINGLE) {
             int gpu2d_hd_gl_sub(double frac);
@@ -1135,29 +1182,18 @@ drawn:
                 if (!g_vsync) {
                     if (at > g_next_tick) break;
                     if (at > now) { u64 ms = (at - now) * 1000 / freq; if (ms > 2) SDL_Delay((u32)(ms - 2)); while (SDL_GetPerformanceCounter() < at) { } }
+                } else if (at > now + step / 2) {   /* (V-sync: the monitor sets the time, but no more pictures than it shows, if the driver doesn't wait) */
+                    u64 ms = (at - step / 2 - now) * 1000 / freq; if (ms > 0) SDL_Delay((u32)ms);
                 }
-                u64 tn; tn = SDL_GetPerformanceCounter();
-                double frac; frac = tn > start ? (double)(tn - start) / (double)frame : 0;
+                double frac; frac = frontend_present_frac();
                 if (test) { made_up: frac = (double)k / (test + 1); }
                 if (frac <= 0) frac = 0.01;
-                if (frac >= 1) break;
                 if (!gpu2d_hd_gl_sub(frac)) break;
                 frame_clear(g_sub.ww, g_sub.wh);
                 glshow_hd_draw(g_sub.dx, g_sub.dy, g_sub.dw, g_sub.dh, g_sub.smooth);
                 tex_draw(T_CANVAS, 0, 0, (float)g_sub.cw, (float)g_sub.ch, (float)g_sub.rc.x, (float)g_sub.rc.y, (float)g_sub.rc.w, (float)g_sub.rc.h, g_sub.split ? 2 : 0, 255, 1);
                 draw_pointer();
-                {   /* debug: PH_SUBSHOT=DIR,FRAME writes the pictures in between of frames FRAME..FRAME+3 */
-                    static int on = -1; static char dir[256]; static long at;
-                    if (on < 0) { const char *e = getenv("PH_SUBSHOT"); on = 0; if (e) { const char *c = strrchr(e, ','); if (c) { snprintf(dir, sizeof dir, "%.*s", (int)(c - e), e); at = atol(c + 1); on = 1; } } }
-                    if (on && (long)g_frames >= at && (long)g_frames < at + 4) {
-                        int ow, oh; out_size(&ow, &oh);
-                        int write_png(const char *path, const u32 *argb, int w, int h);
-                        u32 *buf = malloc((size_t)ow * oh * 4); char fn[400];
-                        snprintf(fn, sizeof fn, "%s/sub_%06llu_%d.png", dir, (unsigned long long)g_frames, k);
-                        if (buf && frame_read(buf, ow, oh)) write_png(fn, buf, ow, oh);
-                        free(buf);
-                    }
-                }
+                subshot(k);
                 frame_show();
             }
         }
@@ -1169,6 +1205,7 @@ drawn:
         if (wait_ms > 2) SDL_Delay((u32)(wait_ms - 2));   /* (sleep most of it, spin the last 2 ms) */
         while (SDL_GetPerformanceCounter() < g_next_tick) { }
     } else if (now - g_next_tick > freq / 4) g_next_tick = now;   /* fell far behind: resync */
+    g_frame_t0 = g_next_tick;
     if (g_after_wait) *g_after_wait = host_seconds();
 }
 
@@ -1187,5 +1224,6 @@ void frontend_fatal_notice(const char *msg, const char *report) { (void)msg; (vo
 void frontend_sdl_init(int headless) { (void)headless; }
 void frontend_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) { (void)keys; (void)ext; (void)touch; (void)tx; (void)ty; }
 void frontend_frame(void) {}
+double frontend_present_frac(void) { return 0; }
 void frontend_state_loaded(int slot) { (void)slot; }
 #endif

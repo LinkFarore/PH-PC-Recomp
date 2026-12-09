@@ -1913,6 +1913,17 @@ static void draw_field_hud(void) {
             pill(g_cw * 0.5f + 18 * s, cy - ph * 0.5f, ph, -1, G_PARTNER, gon ? "Link" : "Gongoron", a, 1);
         }
     }
+    if (!g_game_ph) {   /* Tower of Spirits, Zelda in a Phantom: the Zelda key beside the game's own icons
+                         * (bottom left of the touch screen: "Call" when she is away, the view icon under it) */
+        int assist_st_zelda(int *, int *, int *, int *, int *, int *, int *, int *);
+        int vx0, vy0, vx1, vy1, call, cx1, steer, viewed;
+        if (assist_st_zelda(&vx0, &vy0, &vx1, &vy1, &call, &cx1, &steer, &viewed)) {
+            float s = g_ch / 192.0f, ph = h * 0.92f;
+            const char *w = steer ? "Back to Link" : "Control Zelda";   /* (steer: Zelda has the stick) */
+            pill(vx1 * s + gap, (vy0 + vy1) * 0.5f * s - ph * 0.5f, ph, -1, G_PARTNER, w, a, 1);
+            if (call >= 0 && !viewed && !steer) pill(cx1 * s + gap, call * s - ph * 0.5f, ph, -1, G_PARTNER, "Hold: call", a, 1);
+        }
+    }
     /* at sea, steering: the sailing controls down the left side */
     if (assist_sea_camera()) {
         static u64 since; static u64 last_seen;
@@ -2023,22 +2034,149 @@ static int remark_seg(float x, float y, float px, const char *line, int draw) {
  * hidden from the corner map while it stays up (assist.c): g_remark_latch holds the
  * lookup it was matched to; a new lookup lets one frame through to be checked again */
 int g_remark_latch; u64 g_remark_latch_at;
+/* the file the remark comes from: PH sea.bmg; ST any file (Zelda on the train, a call from off screen in a
+ * village: "Heeeeeey! Link! Over here!"), tried from the latest lookup back, matched by the words' width */
+const char *g_remark_fname = "sea";
+const char *g_remark_force_file;   /* (test: remarkforce FILE N) */
+static const char *remark_file(void) { return g_remark_fname; }
+/* A message's pages: a blank line starts a page, and a page holds at most three lines (the
+ * game's own paging, tools/dialogue/bmg.py pages()). The remark shows one page at a time, the
+ * one the DS's bubble holds now. */
+typedef struct { const char *ln[3]; int nl, w; } RPage;
+static int remark_pages(const char *t, RPage *pg, int max) {
+    int np = 0;
+    const char *q = t;
+    while (*q && np < max) {
+        RPage *p = &pg[np]; p->nl = 0; p->w = 0;
+        while (*q && p->nl < 3) {
+            if (*q == '\n') { q++; if (p->nl) break; continue; }   /* (a blank line: the page ends) */
+            p->ln[p->nl++] = q;
+            const char *e = strchr(q, '\n');
+            int w = remark_seg(0, 0, 1.0f, q, 0); if (w > p->w) p->w = w;
+            q = e ? e + 1 : q + strlen(q);
+            if (e && e[1] == '\n') break;
+        }
+        if (p->nl) np++;
+    }
+    return np;
+}
+/* the DS bubble's words as the game draws them now (its sprites, hidden or not: palette 15,
+ * priority 0, on the top screen's lower part): their width in DS pixels and number of lines */
+/* The DS bubble's words (palette 15, priority 0 sprites on the upper screen): their ink's width and
+ * line count, read from the sprites even while the port hides them. Phantom Hourglass's bubbles sit in
+ * the screen's lower third; Spirit Tracks puts a bubble wherever its speaker is on the map (the castle's
+ * guards, a call from across the village), so there it is looked for over the whole screen. */
+static int remark_box_words(int *w, int *lines) {
+    int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
+    static u8 rows[80]; static u32 img[64 * 64];
+    int e = gpu_a_on_top() ? 0 : 1, x0 = 999, x1 = -1, ytop = 999, miny = g_game_ph ? 120 : -64;
+    memset(rows, 0, sizeof rows);
+    for (int pass = 0; pass < 2; pass++)
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int a0 = o[0] | o[1] << 8, a1 = o[2] | o[3] << 8, a2 = o[4] | o[5] << 8;
+        if (!(a0 & 0x100) && (a0 & 0x200)) continue;
+        int y = a0 & 0xFF; if (y >= 192) y -= 256;
+        if ((a2 >> 12) != 15 || ((a2 >> 10) & 3) != 0 || y < miny) continue;
+        if (!pass) { if (y < ytop) ytop = y; continue; }   /* (first the words' top) */
+        int sw, sh;
+        if (!gpu2d_obj_image(e, i, img, 64, 64, &sw, &sh)) continue;
+        int x = a1 & 0x1FF; if (x >= 256) x -= 512;
+        int base = g_game_ph ? 120 : ytop;
+        for (int yy = 0; yy < sh; yy++) for (int xx = 0; xx < sw; xx++) {
+            if (!(img[yy * sw + xx] >> 24)) continue;
+            int X = x + xx, Y = y + yy - base;
+            if (X < (g_game_ph ? 14 : 0) || X > (g_game_ph ? 241 : 255) || Y < 0 || Y >= 80) continue;
+            rows[Y] = 1; if (X < x0) x0 = X; if (X > x1) x1 = X;
+        }
+    }
+    if (x1 < 0) return 0;
+    int n = 0;
+    for (int y = 0; y < 80; ) {
+        if (!rows[y]) { y++; continue; }
+        int a = y; while (y < 80 && (rows[y] || (y + 1 < 80 && rows[y + 1]) || (y + 2 < 80 && rows[y + 2]))) y++;   /* (gaps of 2 inside a line) */
+        if (y - a >= 4) n++;
+    }
+    *w = x1 - x0 + 1; *lines = n;
+    return 1;
+}
+/* Spirit Tracks: the bubble's box (palette 14 sprites at priority 0-1 around the words), for cutting the
+ * words from the picture when no message text matches them */
+static int remark_box_rect(int *bx0, int *by0, int *bx1, int *by1) {
+    int gpu2d_obj_tight(int e, int i, int *x0, int *y0, int *x1, int *y1);
+    int e = gpu_a_on_top() ? 0 : 1, n = 0; *bx0 = *by0 = 999; *bx1 = *by1 = -999;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int a0 = o[0] | o[1] << 8, a1 = o[2] | o[3] << 8, a2 = o[4] | o[5] << 8;
+        if (!(a0 & 0x100) && (a0 & 0x200)) continue;
+        if ((a2 >> 12) != 14 || ((a2 >> 10) & 3) > 1) continue;
+        int tx0, ty0, tx1, ty1;
+        if (!gpu2d_obj_tight(e, i, &tx0, &ty0, &tx1, &ty1)) continue;
+        int x = a1 & 0x1FF; if (x >= 256) x -= 512;
+        int y = a0 & 0xFF; if (y >= 192) y -= 256;
+        if (x + tx0 < *bx0) *bx0 = x + tx0; if (y + ty0 < *by0) *by0 = y + ty0;
+        if (x + tx1 > *bx1) *bx1 = x + tx1; if (y + ty1 > *by1) *by1 = y + ty1; n++;
+    }
+    if (*by0 < 0) *by0 = 0; if (*by1 > 192) *by1 = 192;
+    return n && *by1 - *by0 >= 14 && *bx1 - *bx0 >= 24;
+}
+static int remark_page_match(const RPage *pg, int np, int ink_w, int lines, int cur) {
+    int best = -1, bd = 1 << 30;
+    for (int i = 0; i < np; i++) {
+        int d = abs(ink_w - pg[i].w);
+        if (d > 6 + pg[i].w / 6) continue;
+        if (lines > 0 && lines != pg[i].nl) d += 40;
+        if (i == cur) d -= 1;   /* (a tie keeps the page shown) */
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
 static int remark_text(int ink_w) {
     static char t[512];
-    int m = dialogue_recent("sea", 600, t, sizeof t);
-    if (m < 136 || m > 164 || !t[0]) return 0;
-    const char *ln[4]; int nl = 0, fw = 0;
-    for (const char *q = t; q && *q && nl < 4; ) { ln[nl++] = q; q = strchr(q, '\n'); if (q) q++; }
-    for (int i = 0; i < nl; i++) { int w = remark_seg(0, 0, 1.0f, ln[i], 0); if (w > fw) fw = w; }
+    static int page;   /* the page shown (latched) */
     extern int g_recent_force;
-    int ok = ink_w < 0 || abs(ink_w - fw) <= 6 + fw / 6 || g_recent_force >= 0;   /* (ink_w < 0: latched, already checked) */
-    if (getenv("PH_REMARKLOG")) fprintf(stderr, "[remark] f%llu msg %d ink %d font %d %s\n", (unsigned long long)g_frames, m, ink_w, fw, ok ? "text" : "picture");
-    if (!ok) return 0;
+    RPage pg[12]; int np = 0, m = -1, sel = -1;
+    /* (both games: the message may come from any file, tried from the latest lookup back; PH's
+     * remarks were sea.bmg 136-164 only, so longer lines of Linebeck's and calls on islands, such
+     * as Romanos's, stayed in the corner map or were cut from the picture, three lines at most) */
+    for (int k = 0; k < (ink_w < 0 ? 1 : 6); k++) {
+        if (ink_w >= 0) {
+            const char *dialogue_st_recent_file(int k, int max_age), *dialogue_ph_recent_file(int k, int max_age);
+            extern const char *g_remark_force_file;
+            const char *f = g_recent_force >= 0 ? (g_remark_force_file ? g_remark_force_file : g_game_ph ? "sea" : "st:train")
+                          : g_game_ph ? dialogue_ph_recent_file(k, 600) : dialogue_st_recent_file(k, 600);
+            if (!f) return 0;
+            g_remark_fname = f;
+        }
+        m = dialogue_recent(remark_file(), 600, t, sizeof t);
+        if (m < 0) { if (ink_w < 0) return 0; continue; }
+        if (!t[0]) continue;
+        np = remark_pages(t, pg, 12);
+        if (!np) continue;
+        if (g_recent_force >= 0) { sel = page < np ? page : 0; break; }
+        if (ink_w < 0) {   /* latched: the page the bubble holds now (it is hidden, its sprites are still there) */
+            int bw, bl;
+            sel = page < np ? page : 0;
+            if (np > 1 && remark_box_words(&bw, &bl)) { int s2 = remark_page_match(pg, np, bw, bl, sel); if (s2 >= 0) sel = s2; }
+            break;
+        }
+        int bw = -1, bl = 0;
+        remark_box_words(&bw, &bl);
+        sel = remark_page_match(pg, np, ink_w, bl, -1);
+        if (sel >= 0) break;
+    }
+    if (sel < 0 || sel >= np) return 0;
+    page = sel;
+    const char **ln = pg[sel].ln; int nl = pg[sel].nl;
+    if (getenv("PH_REMARKLOG")) { int bw = -1, bl = -1; remark_box_words(&bw, &bl);
+        fprintf(stderr, "[remark] f%llu msg %d ink %d page %d/%d w %d lines %d | box words %d x %d lines\n", (unsigned long long)g_frames, m, ink_w, sel, np, pg[sel].w, nl, bw, bl); }
     float px = g_ch * 2.6f / 900.0f; if (px < 1) px = 1;
     float lh = 16.0f * snap_px(px), pad = 0.55f * lh, w = 0;
     for (int i = 0; i < nl; i++) { float lw = (float)remark_seg(0, 0, px, ln[i], 0); if (lw > w) w = lw; }
     w += 2 * pad; float hh = nl * lh + 1.1f * pad;
-    float x = (g_cw - w) * 0.5f, y = g_ch * 0.965f - hh;
+    /* PH at the bottom centre (more room there at sea); ST at the top centre, in the sky over the line
+     * (the bottom holds the train's nose, cannon and Route / Menu) */
+    float x = (g_cw - w) * 0.5f, y = g_game_ph ? g_ch * 0.965f - hh : g_ch * 0.035f;
     fill(x + px, y + px * 2, w, hh, 0xFF10140Cu, 90, hh * 0.3f > lh * 0.6f ? lh * 0.6f : hh * 0.3f);   /* (its shadow) */
     fill(x, y, w, hh, 0xFFF3F0E2u, 240, hh * 0.3f > lh * 0.6f ? lh * 0.6f : hh * 0.3f);
     for (int i = 0; i < nl; i++) {
@@ -2046,13 +2184,24 @@ static int remark_text(int ink_w) {
         remark_seg(x + (w - lw) * 0.5f, y + pad * 0.55f + i * lh, px, ln[i], 1);
     }
     g_remark_shown = (int)g_frames; g_remark_text = 1;
-    if (ink_w >= 0 && g_recent_force < 0) { g_remark_latch = 1; g_remark_latch_at = dialogue_recent_frame("sea"); }
+    if (ink_w >= 0 && g_recent_force < 0) { g_remark_latch = 1; g_remark_latch_at = dialogue_recent_frame(remark_file()); }
     return 1;
 }
 static void top_remark(const u32 *top) {
-    if (g_game_ph && g_remark_latch && remark_text(-1)) return;   /* (its box is hidden: drawn from the text it was matched to) */
+    { extern int g_recent_force;   /* (test: remarkforce FILE N draws that message as the caption) */
+      if (g_recent_force >= 0 && !g_game_ph && g_remark_force_file) { g_remark_fname = g_remark_force_file; remark_text(-1); return; } }
+    if (g_game_ph && !course_is("sea") && !course_is("boss_last2")) {   /* PH on islands: only with the DS bubble's words up (its sprites) */
+        int bw, bl;
+        if (!remark_box_words(&bw, &bl)) { g_remark_latch = 0; return; }
+    }
+    if (g_remark_latch && remark_text(-1)) return;   /* (its box is hidden: drawn from the text it was matched to) */
     int y0 = -1, y1 = -1;
-    for (int y = 140; y < 192; y++) {
+    if (!g_game_ph) {   /* ST: a bubble anywhere on the upper screen, measured from its sprites */
+        int bw, bl, bx0, by0, bx1, by1;
+        if (remark_box_words(&bw, &bl) && remark_text(bw)) return;
+        if (remark_box_rect(&bx0, &by0, &bx1, &by1) && (by0 < 140 || by1 > 192)) { y0 = by0 + 2; y1 = by1 - 3; }
+    }
+    if (y0 < 0) for (int y = 140; y < 192; y++) {
         int wht = 0;
         for (int x = 8; x < 248; x += 2) {
             u32 c = top[y * 256 + x]; int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
@@ -2095,7 +2244,8 @@ static void top_remark(const u32 *top) {
         for (int y = 0; y < h; y++) for (int x = tx0; x <= tx1; x++) if (g_remark[y * 256 + x]) { if (y < ty0) ty0 = y; if (y > ty1) ty1 = y; }
         if (ty1 < 0) return;
     }
-    if (g_game_ph && remark_text(tx1 - tx0 + 1)) return;
+    if (remark_text(tx1 - tx0 + 1)) return;
+    if (g_game_ph && !course_is("sea") && !course_is("boss_last2")) return;   /* (PH on islands: only a line matched to its text) */
     int st = (int)lroundf(g_ch / 320.0f); if (st < 1) st = 1;
     float pad = 7.0f * st, w = (tx1 - tx0 + 1) * st + 2 * pad, hh = (ty1 - ty0 + 1) * st + 2 * pad * 0.8f;
     float x = (g_cw - w) * 0.5f, y = g_game_ph ? g_ch * 0.965f - hh : g_ch * 0.035f;
@@ -2112,8 +2262,9 @@ static void top_remark(const u32 *top) {
  * sharp, never over the art. The DS centres the lines around y 100, so a fixed band of
  * the upper screen (rows 64..144) keeps them steady as they type out. */
 static u32 g_cap[256 * 80];
+static u64 g_sts_plate;   /* the last frame the storybook's framed plate showed */
 static int st_story(int a_top) {
-    if (g_game_ph || game_mode() != 2) return 0;
+    if (g_game_ph || game_mode() != 2) { g_sts_plate = 0; return 0; }
     /* no HUD on the touch screen (in play there is always the Menu button) */
     int e = a_top ? 1 : 0, vis = 0;
     u32 dc; memcpy(&dc, &g_io9[e ? 0x400 : 0], 4);
@@ -2123,7 +2274,7 @@ static int st_story(int a_top) {
         int y = o[0]; if (y >= 192 && y < 224) continue;
         vis++;
     }
-    if (vis) return 0;
+    if (vis) { g_sts_plate = 0; return 0; }
     /* ... and the picture is a framed plate on black: a cutscene between lines of talk has no
      * sprites either, but its 3D runs to the screen's edges (taking it for the storybook made
      * the view shrink and grow with every line) */
@@ -2138,7 +2289,17 @@ static int st_story(int a_top) {
                 if ((int)((c >> 16) & 255) + (int)((c >> 8) & 255) + (int)(c & 255) > 36) lit++;
             }
         }
-    return lit * 50 < n;   /* (under 2% lit: the black round the plate) */
+    if (lit * 50 < n) { g_sts_plate = g_frames; return 1; }   /* (under 2% lit: the black round the plate) */
+    /* Between pages the camera pans along the stained glass to the next picture, and for
+     * about 70 frames the glass fills the touch screen. That is still the storybook: the pan
+     * plays in the picture's window (taken for a cutscene, the picture filled the whole screen
+     * for a moment and went back). It ends when the camera pulls back from the window into
+     * the room, a letterboxed cutscene. */
+    u32 dc_a; memcpy(&dc_a, &g_io9[0], 4);
+    u16 wv; memcpy(&wv, &g_io9[0x44], 2);
+    int cine = (dc_a & 0x2000) && ((wv >> 8) > 8 || ((wv & 0xFF) < 184 && (wv & 0xFF) > (wv >> 8)));
+    if (cine) g_sts_plate = 0;
+    return g_sts_plate && g_frames - g_sts_plate < 150;
 }
 /* Phantom Hourglass's opening (Niko's picture story): the pictures on the touch screen, the
  * narration typing out in white on the black upper screen (rows 77..126). Over the picture
@@ -2175,7 +2336,8 @@ static void place_story(const u32 *top2d) {
     float band = 80.0f * st, m = g_ch * 0.025f;
     float ph = g_ch - band - 2.5f * m;
     place_main_rect(0, g_cw * 0.5f, m, ph);
-    if (g_game_ph) {   /* the picture's own 256 columns: the widescreen sides are the room around it */
+    {   /* the picture's own 256 columns: the widescreen sides are the room around it (PH), or
+         * the glass beside the page while the camera pans to the next one (ST) */
         int w; touch_picture(0, &w);
         float s = ph / 192.0f, ext = (w - 256) * 0.5f * s, dx = g_cw * 0.5f - w * 0.5f * s;
         if (ext > 0.5f) { fill(dx - 1, m - 1, ext + 1, ph + 2, 0xFF000000u, 256, 0); fill(dx + w * s - ext, m - 1, ext + 1, ph + 2, 0xFF000000u, 256, 0); }
@@ -2238,14 +2400,26 @@ static void place_one_camera(int touch) {
     if (!g_game_ph && game_mode() == 1) {
         /* only once the title is up: its banner and copyright are sprites on the lower screen
          * (about 46; none during the opening flight, which a press skips to the title) */
-        int te = gpu_a_on_top() ? 1 : 0, vis = 0;
-        for (int i = 0; i < 128; i++) {
-            const u8 *o = &g_oam[(te ? 0x400 : 0) + i * 8];
-            if ((o[1] & 3) == 2 || (o[0] >= 192 && o[0] < 224)) continue;
-            vis++;
+        /* (while the logo is up the game swaps which engine shows which screen every frame, for its
+         * 3D on both: taking the engine by the screen it was on picked the wrong one every other frame
+         * and the prompt flickered; the banner's engine is the one holding its sprites) */
+        int te = 0, vis = 0;
+        for (int e = 0; e < 2; e++) {
+            int n = 0;
+            for (int i = 0; i < 128; i++) {
+                const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+                if ((o[1] & 3) == 2 || (o[0] >= 192 && o[0] < 224)) continue;
+                n++;
+            }
+            if (n > vis) { vis = n; te = e; }
         }
-        u16 mb; memcpy(&mb, &g_io9[0x6C], 2);
-        if (vis >= 20 && (!((mb >> 14) & 3) || (mb & 31) < 4)) draw_title_words();   /* (not while the screen fades) */
+        u16 mb; memcpy(&mb, &g_io9[te ? 0x46C : 0x6C], 2);
+        /* (and the game draws the banner's sprites only every other frame then: the words stay up for a
+         * few frames after the banner was last seen, not while the screen fades) */
+        static u64 seen;
+        if (vis >= 20 && (!((mb >> 14) & 3) || (mb & 31) < 4)) seen = g_frames;
+        else if (vis >= 20) seen = 0;
+        if (seen && g_frames - seen <= 3) draw_title_words();
     }
 }
 
@@ -2856,8 +3030,19 @@ void single_compose(void) {
             if (off && !g_seam_cam) one_cam = 0;
         }
         if (ledger) one_cam = g_seam_cam = 0;
-        if (g_seam_cam) { g_3d_union = 0; g_3d_view_sx = ss; g_3d_view_sy = ss; g_3d_view_cy = g_seam_k ? sc : -sc;
-                          g_union_params[0] = ss; g_union_params[1] = ss; g_union_params[2] = sc; }   /* (params: the lower screen's place, for touches) */
+        /* the title (Spirit Tracks: the logo is part of the 3D, the same on both screens): the seam framing
+         * that suits the opening's flight puts the logo against the top edge, so once the logo is up
+         * (gpu3d.c g_3d_cam_alt) the view eases to the screens' own centre, a little wider: sky above the
+         * logo, the tower and the track below it, the prompt over the grass */
+        float vs = ss, vc = sc;
+        if (st_title && g_seam_cam) {
+            extern int g_3d_cam_alt; static float k; static u64 kf;
+            if (g_frames != kf) { kf = g_frames; k += ((g_3d_cam_alt >= 4 ? 1.0f : 0.0f) - k) * 0.06f; if (k < 0.002f) k = 0; if (k > 0.998f) k = 1; }
+            float ts = 2.2f; { const char *e = getenv("PH_TITLEVIEW"); if (e) ts = (float)atof(e); }
+            vs = ss + (ts - ss) * k; vc = sc * (1.0f - k);
+        }
+        if (g_seam_cam) { g_3d_union = 0; g_3d_view_sx = vs; g_3d_view_sy = vs; g_3d_view_cy = g_seam_k ? vc : -vc;
+                          g_union_params[0] = vs; g_union_params[1] = vs; g_union_params[2] = vc; }   /* (params: the lower screen's place, for touches) */
         else if (one_cam) { g_3d_union = 1; g_3d_view_sx = ux; g_3d_view_sy = uy; g_3d_view_cy = uc; g_union_params[0] = ux; g_union_params[1] = uy; g_union_params[2] = uc; }
         else { g_3d_union = 0; g_3d_view_sx = 1; g_3d_view_sy = 1; g_3d_view_cy = 0; }
     }
@@ -2959,7 +3144,7 @@ void single_compose(void) {
         static int story_was;
         int story = g_game_ph ? ph_story(top) : (kind == TOP_TEXT || kind == TOP_EMPTY) && st_story(a_top);
         if (story && g_game_ph) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the words' layers are drawn from the frame after) */
-        else if (story) place_story(kind == TOP_TEXT ? (a_top ? g_job_a2d : g_job_b2d) : NULL);
+        else if (story) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the same: from the first letter) */
         else if (mark) place_mark(top, made, marking);
         else { place_main(0); edge_cover(); }
         story_was = story;
@@ -3024,7 +3209,7 @@ void single_compose(void) {
             g_hud_alpha = !halted && !cine && !g_peek && !g_iris && play ? alpha : 0;
             if (g_peek) minimap(top, 1, alpha);
             else if ((course_is("sea") || (!halted && !cine && !g_iris)) && alpha > 0 && !g_mini_hidden && play) minimap(top, 0, (int)(alpha * g_mini_fade));
-            if (!g_peek && (!g_game_ph || course_is("sea") || course_is("boss_last2"))) top_remark(top);
+            if (!g_peek) top_remark(top);
             /* (at sea the DS keeps the chart up through talk and the spyglass view:
              * Ciela adding a newly found island to it, Linebeck's remarks; it stays
              * in the corner) */
@@ -3231,11 +3416,11 @@ void single_compose(void) {
             focus_ring(x, y, w, h, t);
         }
     }
-    if (game_mode() == 2) draw_prompt();
     if (game_mode() == 2) { draw_pen(); draw_surface_pen(); draw_aim(); }
     if (game_mode() == 2) { void single_draw_flute(void); single_draw_flute(); }
     if (game_mode() == 2) draw_map_icon(); else g_map_icon = 0;
     { double t = cp_on() ? host_seconds() : 0; if (game_mode() == 2) draw_field_hud(); if (cp_on()) g_cp[4] += host_seconds() - t; }
+    if (game_mode() == 2) draw_prompt();   /* (over the HUD's own buttons: the corner map's Map / Hide covered "Speak" beside it) */
     draw_fold();
     draw_toast();
     g_want_fs = !capture && game_mode() == 3;
@@ -3253,7 +3438,7 @@ void single_compose(void) {
             if (touch == 1) g_need |= NEED_TOUCH | NEED_A2D;             /* menus, map */
             if (!a_has_3d) g_need |= NEED_TOUCH;                         /* 2D-only screens */
             if (kind == TOP_TEXT) g_need |= a_top ? NEED_A2D : NEED_B2D; /* the message box */
-            if (g_game_ph && !strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
+            if (!strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
             g_wide_touch_off = 0;
         }
     }

@@ -172,7 +172,6 @@ static int tabs_build(void) {
     g_ntab_ids = 0;
     for (int t = 0; t < NTABS_ALL; t++) {
         if (t == TAB_DEV && !g_dev_tools) continue;
-        if (t == TAB_GAMEPLAY && !g_game_ph) continue;   /* (Spirit Tracks: its gameplay options aren't in yet) */
         g_tab_ids[g_ntab_ids++] = t;
     }
     return g_ntab_ids;
@@ -212,7 +211,7 @@ static void menu_rows(MenuView *v) {
         { extern int g_tex_filter;
           ROW(R_TEXFILTER, "Texture filter", "Smooths the 3D world's textures. xBR and HQ redraw each one 2 to 4 times larger with rounded edges. Needs the graphics card.", 1, "%s",
               k_tex_filter_names[g_tex_filter % TF_COUNT]); }
-        ROW(R_FRAMERATE, "Frame rate", "The game draws its 3D 30 times a second; more adds pictures in between (no delay). With V-sync on, choose your monitor's rate.", 1, "%s",
+        ROW(R_FRAMERATE, "Frame rate", "The game draws its 3D 30 times a second; more adds pictures in between (shown 1/30 s later). With V-sync on, choose your monitor's rate.", 1, "%s",
             k_frame_rate_names[g_frame_rate % FR_COUNT]);
         ROW(R_SMOOTH, "Scaling", "Sharp keeps the DS pixels crisp in the two-screen layouts; smooth blends them.", 1, "%s", g_smooth ? "Smooth" : "Sharp");
         ROW(R_MINIMAP, "Corner map", "The small map in the corner while you play (M / R3 also switches).", 1, "%s", single_minimap_hidden() ? "Hidden" : "Shown");
@@ -285,11 +284,11 @@ static void menu_rows(MenuView *v) {
         }
         ROW(R_KEYS, "Keyboard keys", "Choose which key does what. The game's text and prompts name your keys.", 0, "%s", keybind_changed() ? "your own" : "as the game came");
         ROW(R_PADS, "Controller buttons", "Choose which button does what. The game's text and prompts name your buttons.", 0, "%s", padbind_changed() ? "your own" : "as the game came");
-        if (ph) { extern int g_rumble; ROW(R_RUMBLE, "Rumble", "The controller shakes when Link is hurt and when the ship's cannon fires.", 1, "%s", g_rumble ? "On" : "Off"); }
+        { extern int g_rumble; ROW(R_RUMBLE, "Rumble", ph ? "The controller shakes when Link is hurt and when the ship's cannon fires." : "The controller shakes when Link or the train is hurt.", 1, "%s", g_rumble ? "On" : "Off"); }
         break;
     case TAB_GAMEPLAY:
+        ROW(R_TEXTSPD, "Text speed", "How fast messages are written out. The action button still finishes a line at once.", 1, "%s", k_text_speeds[g_text_speed % 3]);
         if (ph) {
-            ROW(R_TEXTSPD, "Text speed", "How fast messages are written out. The action button still finishes a line at once.", 1, "%s", k_text_speeds[g_text_speed % 3]);
             ROW(R_PORT, "Leaving port", "Sail straight off (steer with the stick), or draw a route on the chart first as on the DS.", 1, "%s", g_keep_chart ? "Show the route chart" : "Sail straight off");
             ROW(R_SAILSPD, "Sailing speed", "How fast the ship crosses the sea when you sail it. Normal is the DS speed.", 1, "%s",
                 g_sail_speed >= 200 ? "Faster (2x)" : g_sail_speed >= 150 ? "Fast (1.5x)" : "Normal");

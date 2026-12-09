@@ -635,6 +635,7 @@ int g_screen_wide_w = 256, g_screen_wide_ext = 0;
 
 static int uf_find(int *par, int v) { while (par[v] != v) v = par[v] = par[par[v]]; return v; }
 
+static short g_anch[2][32][5]; static int g_nanch[2];   /* the edge-anchored HUD groups of the last layout, per engine */
 static void obj_layout(int e, int ext) {
     const u8 *oam = &g_oam[e ? 0x400 : 0];
     memset(g_objdx, 0, sizeof g_objdx);
@@ -703,6 +704,7 @@ static void obj_layout(int e, int ext) {
         }
     }
     int cx0[128], cy0[128], cx1[128], cy1[128], cn[128];
+    short anch[32][5]; int nanch = 0;   /* (this frame's edge-anchored groups, for the next frame) */
     memset(cn, 0, sizeof cn);
     for (int i = 0; i < 128; i++) {
         if (!vis[i]) continue;
@@ -727,6 +729,18 @@ static void obj_layout(int e, int ext) {
         else if (small && cx0[r] <= 8 && cx1[r] <= 128) kind = 1;
         else if (small && cx1[r] >= 248 && cx0[r] >= 128) kind = 2;
         else if (cx0[r] <= 4 && cx1[r] >= 252 && cy1[r] - cy0[r] <= 48 && (cy1[r] >= 176 || cy0[r] <= 16)) kind = 3;
+        /* a piece that swings or slides near an edge (Spirit Tracks' whistle cord) stays anchored to the
+         * edge it was anchored to last frame while it is still on that side, or it jumps by the whole
+         * extension each time it crosses the line */
+        if (!kind && cy1[r] - cy0[r] <= 128)   /* (the cord pulled long is taller than a HUD item) */
+            for (int k = 0; k < g_nanch[e]; k++) {
+                const short *q = g_anch[e][k];
+                if (cx0[r] > q[2] + 8 || q[0] > cx1[r] + 8 || cy0[r] > q[3] + 8 || q[1] > cy1[r] + 8) continue;
+                if (q[4] == 2 && cx0[r] >= 128 && cx1[r] >= 196) kind = 2;
+                else if (q[4] == 1 && cx1[r] <= 128 && cx0[r] <= 60) kind = 1;
+                if (kind) break;
+            }
+        if (kind == 1 || kind == 2) if (nanch < 32) { short *q = anch[nanch++]; q[0] = (short)cx0[r]; q[1] = (short)cy0[r]; q[2] = (short)cx1[r]; q[3] = (short)cy1[r]; q[4] = (short)kind; }
         if (!kind) continue;
         /* bars: the background pieces (the most repeated piece and the end caps) move
          * by half; the rest (buttons with their labels) are regrouped and each group
@@ -904,6 +918,7 @@ static void obj_layout(int e, int ext) {
             }
         }
     }
+    memcpy(g_anch[e], anch, sizeof anch); g_nanch[e] = nanch;
 }
 
 /* 9-slice seams per engine: columns [0, sL) stay at the far left, [sL, sL+pL) is
@@ -1236,6 +1251,20 @@ int gpu2d_scratch_regions(void **ptr, size_t *size, int max) {
 #include "gpu3d_poly.h"
 #include "interp3d.h"
 static const u32 *g_sub_src; static int g_sub_W, g_sub_ext, g_sub_ok;   /* the last composition's 2D (for the pictures in between) */
+static u64 g_sub_frame;   /* ... and its frame (the frontend makes them after the count moved on) */
+double frontend_present_frac(void);   /* frontend_sdl.c: when the picture made now will be seen, in frames since this one began */
+/* frame interpolation (interp3d.c): the 3D picture for a moment `frac` of a frame into this one,
+ * as an output picture of gl3d (the shown one, the newest, or 2: drawn in between) */
+static int interp_slot(double frac) {
+    extern int g_3d_hd_card[2], g_3d_hd_s[2], g_3d_hd_w[2], g_3d_hd_ext[2], g_hd_back;
+    int k = interp3d_show(frac);
+    static int dbg = -1; if (dbg < 0) dbg = getenv("PH_INTERPDBG") != NULL;
+    if (dbg) fprintf(stderr, "[interp] frame %llu iv %d age %d frac %.2f -> %d\n", (unsigned long long)g_frames, interp3d_interval(), interp3d_age(), frac, k);
+    int f = g_hd_front, b = g_hd_back;
+    if (k == 1 && g_3d_hd_card[b] && g_3d_hd_s[b] == g_3d_hd_s[f] && g_3d_hd_w[b] == g_3d_hd_w[f] && g_3d_hd_ext[b] == g_3d_hd_ext[f]) return b;
+    if (k == 2) return 2;
+    return f;
+}
 int gpu2d_hd_gl(int *w, int *h, int *scale) {
     extern u64 g_hd_used; g_hd_used = g_frames;   /* wanted: keep rendering it */
     g_sub_ok = 0;
@@ -1255,13 +1284,8 @@ int gpu2d_hd_gl(int *w, int *h, int *scale) {
             b[x * 4] = (u8)g_mk_below[i]; b[x * 4 + 1] = (u8)(g_mk_below[i] >> 8); b[x * 4 + 2] = (u8)mf; b[x * 4 + 3] = (u8)mmode;
         }
     }
-    g_sub_src = src; g_sub_W = W; g_sub_ext = ext; g_sub_ok = 1;
-    int slot = g_hd_front;
-    {   /* frame interpolation (interp3d.c): on the frames the DS shows the same 3D picture again,
-         * the picture in between it and the next */
-        int iv = interp3d_interval(), age = interp3d_age();
-        if (g_frame_rate && iv > 1 && age > 0 && age < iv && interp3d_render((double)age / iv)) slot = 2;
-    }
+    g_sub_src = src; g_sub_W = W; g_sub_ext = ext; g_sub_ok = 1; g_sub_frame = g_frames;
+    int slot = g_frame_rate ? interp_slot(frontend_present_frac()) : g_hd_front;
     return glshow_hd_compose(slot, src, W, ext, mk, bl, w, h, scale);
 }
 /* A picture between two frames (the frontend at more than 60 pictures a second): `frac` of a
@@ -1269,12 +1293,9 @@ int gpu2d_hd_gl(int *w, int *h, int *scale) {
  * glshow_hd_draw as usual). */
 int gpu2d_hd_gl_sub(double frac) {
     if (!g_sub_ok || !g_frame_rate) return 0;
-    int iv = interp3d_interval(), age = interp3d_age();
-    if (iv < 1 || age < 0) return 0;
-    double t = (age + frac) / iv;
-    if (t >= 1.0 || !interp3d_render(t)) return 0;
     int w, h, sc;
-    return glshow_hd_compose(2, g_sub_src, g_sub_W, g_sub_ext, g_hd_mk, g_hd_bl, &w, &h, &sc);
+    frac -= (double)(g_frames - g_sub_frame);   /* (frac counts from the composed frame) */
+    return glshow_hd_compose(interp_slot(frac), g_sub_src, g_sub_W, g_sub_ext, g_hd_mk, g_hd_bl, &w, &h, &sc);
 }
 const u32 *gpu2d_hd_picture(int *w, int *h, int *scale) {
     u32 *pic = g_hd_pic;

@@ -114,7 +114,10 @@ static int paused(void) {
     return rd8(0x02058EFCu) == 0 && rd32(G_GAME) == 2 && !course_is("demo_title") &&
            (pause_stripes(0, NULL) || pause_stripes(1, NULL));
 }
-int assist_paused(void) { if (!g_game_ph) return 0;   /* Spirit Tracks: not yet */ return paused(); }
+/* the pause screen (Start: Continue / Save and Quit): PH's flags; Spirit Tracks': 0204A274 is 1 and 0204A250
+ * (the touch screen's UI: 9 in play, 6 the menu bar) 0 only while it is up (found by comparing play, a new
+ * game's first steps, the menu bar, the map view and the pause screen; 0204A264 alone is 1 in a new game) */
+int assist_paused(void) { if (!g_game_ph) return gs_mode() == GS_ADVENTURE && rd8(0x0204A274u) == 1 && rd8(0x0204A250u) == 0; return paused(); }
 static int ui_panel(void) {
     int m = game_ui_mode();
     return m > 1 && m != 4 && m != 13 && m != 34 && m != 44 && m < 128;
@@ -1588,7 +1591,8 @@ int assist_aim(float *x, float *y, int *path) { if (!g_game_ph) return assist_st
 
 /* the prompt above the target (for the compositor) */
 static float g_prompt_x, g_prompt_y; static const char *g_prompt_verb;
-int assist_prompt(float *x, float *y, const char **verb) { if (!g_game_ph) return 0;   /* Spirit Tracks: not yet */
+int assist_st_prompt(float *x, float *y, const char **verb);
+int assist_prompt(float *x, float *y, const char **verb) { if (!g_game_ph) return assist_st_prompt(x, y, verb);   /* (Spirit Tracks: assist_st.c) */
     if (!g_prompt_verb || !g_prompt_on) return 0;
     *x = g_prompt_x; *y = g_prompt_y; *verb = g_prompt_verb;
     return 1;
@@ -1886,6 +1890,20 @@ static void sea_frame(const AssistInput *in, const AssistInput *prev, u32 ship) 
             float h = (float)rd16(ship + 0x8C) * (6.2831853f / 65536.0f), a = atan2f(dx, dz) - h;
             while (a > 3.14159265f) a -= 6.2831853f;
             while (a < -3.14159265f) a += 6.2831853f;
+            /* Turned away further than that, the ship is turned on the spot toward the stick
+             * (as the DS turns it to follow a route drawn behind it): pushed against a reef or
+             * the sea's edge, the half turn alone kept it pressed there and it never set off
+             * again. Pulled straight back, the turn keeps one side (the angle's sign flipped
+             * from frame to frame and the ship stood still). */
+            static float side;
+            if (fabsf(a) > 0.5f) {
+                if (fabsf(a) > 2.8f && side != 0) a = side * fabsf(a);
+                side = a > 0 ? 1.0f : -1.0f;
+                float step = a > 0 ? 0.035f : -0.035f;
+                h += step;
+                wr16(ship + 0x8C, (u16)(s32)lroundf(h * (65536.0f / 6.2831853f)));
+                a -= step;
+            } else side = 0;
             if (a > 0.5f) a = 0.5f;
             if (a < -0.5f) a = -0.5f;
             dx = sinf(h + a); dz = cosf(h + a);
@@ -2275,6 +2293,30 @@ int assist_partner_icon(int *partner_now) {
     return 1;
 }
 
+/* A remark the port shows from its text (single.c remark_text: PH Linebeck's at sea, ST Zelda's on the
+ * train): the DS's box on the top screen is hidden, so the corner map stays clear. The box is sprites
+ * in the screen's lower third: palette 15 (the words, priority 0) and 14 (the box: PH priority 0, ST
+ * priority 1; the maps' own icons use other palettes at priority 2-3). Released when the port's caption
+ * isn't up, when the box is gone or when the game looks up another line (that frame shows the box,
+ * to be matched again). */
+void assist_remark_box_hide(void) {
+    extern int g_remark_latch, g_remark_shown; extern u64 g_remark_latch_at; extern u32 g_obj_hide[2][4]; extern const char *g_remark_fname;
+    if (g_remark_latch && (u64)g_frames - (u64)(unsigned)g_remark_shown > 2) g_remark_latch = 0;   /* (the port's caption isn't up: the
+                                                                     * full map view, another layout; the DS's box stays) */
+    if (!g_remark_latch) return;
+    int e = gpu_a_on_top() ? 0 : 1, idx[128], n = 0;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int a0 = o[0] | o[1] << 8, a2 = o[4] | o[5] << 8;
+        if (!(a0 & 0x100) && (a0 & 0x200)) continue;   /* (not shown) */
+        int y = o[0]; if (y >= 192) y -= 256;
+        int pal = a2 >> 12, pr = (a2 >> 10) & 3;
+        if ((pal == 15 ? pr == 0 : pal == 14 && pr <= (g_game_ph ? 0 : 1)) && (y >= 120 || !g_game_ph)) idx[n++] = i;   /* (ST: anywhere, beside its speaker) */
+    }
+    if (!n || dialogue_recent_frame(g_remark_fname) != g_remark_latch_at) g_remark_latch = 0;
+    else for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
+}
+
 void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     (void)ext;
     mapobj_frame();
@@ -2380,29 +2422,7 @@ void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             }
             if (any && *touch && *tx >= 104 && *tx < 152 && *ty >= 164) *touch = 0;
         }
-        /* Linebeck's remark at sea, once the port shows it from its text at the bottom of the
-         * view (single.c remark_text): the DS's box on the top screen (sprites at priority 0 in
-         * palettes 14 (the box) and 15 (the words), the screen's lower third) is hidden, so the
-         * corner map stays clear. Released when the box is gone or the game looks up another
-         * line (that frame shows the box, to be matched again). */
-        {
-            extern int g_remark_latch, g_remark_shown; extern u64 g_remark_latch_at;
-            if (g_remark_latch && (u64)g_frames - (u64)(unsigned)g_remark_shown > 2) g_remark_latch = 0;   /* (the port's caption isn't up: the
-                                                                     * full map view, another layout; the DS's box stays) */
-            if (g_game_ph && g_remark_latch) {
-                int e = gpu_a_on_top() ? 0 : 1, idx[128], n = 0;
-                for (int i = 0; i < 128; i++) {
-                    const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
-                    int a0 = o[0] | o[1] << 8, a2 = o[4] | o[5] << 8;
-                    if (!(a0 & 0x100) && (a0 & 0x200)) continue;   /* (not shown) */
-                    int y = o[0]; if (y >= 192) y -= 256;
-                    int pal = a2 >> 12, pr = (a2 >> 10) & 3;
-                    if (pr == 0 && (pal == 14 || pal == 15) && y >= 120) idx[n++] = i;
-                }
-                if (!n || dialogue_recent_frame("sea") != g_remark_latch_at) g_remark_latch = 0;
-                else for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
-            }
-        }
+        assist_remark_box_hide();
         /* a dungeon's small keys: the DS shows them at the bottom right of the map screen
          * (a small one per key, and for a while after one is picked up a large one, all one
          * sprite tile); single.c draws them
@@ -2698,6 +2718,11 @@ void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     }
     /* (not while the game has the controls: docking, events at sea) */
     u32 ship = field && !talking && !touch_2d && !nav_on && controls ? sea_ship() : 0;
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_SEALOG") != NULL;
+      if (dbg && course_sea() && g_frames % 15 == 0) { u32 s = sea_ship(), rt = sea_route(); extern int g_remark_shown;
+          fprintf(stderr, "[sea] f%llu pos %.1f %.1f speed %.3f talking %d t2d %d nav %d controls %d steer %d route %d/%d remark %d\n", (unsigned long long)g_frames,
+                  q12(rd32(G_PLAYER_POS)), q12(rd32(G_PLAYER_POS + 8)), s ? q12(rd32(s + 0x78)) : -1.0f, talking, touch_2d, nav_on, controls, ship != 0,
+                  rt ? (s16)rd16(rt + 0xE) : -9, rt ? rd16(rt + 0xC) : -9, (int)(g_frames - (u64)(unsigned)g_remark_shown) < 5); } }
     g_sea_view = ship != 0;
     sail_boost(ship != 0);
     if (!ship && g_sea_yaw != 0) { g_sea_yaw *= 0.9f; if (fabsf(g_sea_yaw) < 0.01f) g_sea_yaw = 0; }
@@ -2881,6 +2906,9 @@ void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         if (g_nchoice && !*touch && in.action && !prev.action) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
         else if (g_nchoice && !*touch && in.roll && !prev.roll) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]);   /* back: the last answer (No) */
     }
+    /* no buttons to move between here: no ring (at sea the branch below that clears it is
+     * skipped for the ship, so a ring from the pause screen stayed on the sailing screen) */
+    if (!nav_on) g_nav = 0;
     if (fs_msg) {}
     else if (g_name_on && !*touch && g_nscript == 0 && g_typen && g_name_steady >= 30) {   /* typed on the keyboard */
         char c = g_typeq[0];

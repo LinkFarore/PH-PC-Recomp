@@ -78,8 +78,18 @@ static inline float dif(float a, float b) { return a != b ? 1.0f : 0.0f; }
 static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
     /* (the edges are carried outwards, as hqx does: a texture often holds several parts, and its
      * opposite edge is then something else) */
+    static C4 *cc; static float *ll; static size_t cap;
+    size_t n = (size_t)w * h;
+    if (n > cap) {
+        free(cc); free(ll);
+        cc = malloc(n * sizeof *cc); ll = malloc(n * sizeof *ll);
+        cap = cc && ll ? n : 0;
+        if (!cap) { free(cc); free(ll); cc = NULL; ll = NULL; return; }
+    }
+    for (size_t i = 0; i < n; i++) { cc[i] = c4(src[i]); ll[i] = luma(cc[i]); }   /* (each texel's colour and brightness once) */
     #define CL(v, n) ((v) < 0 ? 0 : (v) >= (n) ? (n) - 1 : (v))
-    #define P(dx, dy) src[CL(y + (dy), h) * w + CL(x + (dx), w)]
+    #define IX(dx, dy) (CL(y + (dy), h) * w + CL(x + (dx), w))
+    #define L(dx, dy) ll[IX(dx, dy)]
     const float S = (float)k;
     const float delta = 1.0f / S;
     const float dl[4] = {0.5f / S, 1.0f / S, 0.5f / S, 1.0f / S};
@@ -87,54 +97,78 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
     const float Ao[4] = {1, -1, -1, 1}, Bo[4] = {1, 1, -1, -1}, Co[4] = {1.5f, 0.5f, -0.5f, 0.5f};
     const float Bx[4] = {0.5f, 2, -0.5f, -2}, Cx[4] = {1, 1, -0.5f, 0};
     const float By[4] = {2, 0.5f, -2, -0.5f}, Cy[4] = {2, 0, -1, 0.5f};
+    /* the four blend ramps of each output texel (they depend on its place in the texel only) */
+    float r45i[16][4], r45[16][4], r30[16][4], r60[16][4];
+    for (int oy = 0; oy < k; oy++)
+        for (int ox = 0; ox < k; ox++) {
+            float fpx = (ox + 0.5f) / S, fpy = (oy + 0.5f) / S;
+            int o = oy * k + ox;
+            for (int j = 0; j < 4; j++) {
+                float fx = Ao[j] * fpy + Bo[j] * fpx;
+                float fx_l = Ao[j] * fpy + Bx[j] * fpx;
+                float fx_u = Ao[j] * fpy + By[j] * fpx;
+                r45i[o][j] = clamp01((fx + delta - Co[j] - 0.25f) / (2.0f * delta));
+                r45[o][j] = clamp01((fx + delta - Co[j]) / (2.0f * delta));
+                r30[o][j] = clamp01((fx_l + dl[j] - Cx[j]) / (2.0f * dl[j]));
+                r60[o][j] = clamp01((fx_u + du[j] - Cy[j]) / (2.0f * du[j]));
+            }
+        }
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
-            C4 A1 = c4(P(-1, -2)), B1 = c4(P(0, -2)), C1 = c4(P(1, -2));
-            C4 A = c4(P(-1, -1)), B = c4(P(0, -1)), C = c4(P(1, -1));
-            C4 D = c4(P(-1, 0)), E = c4(P(0, 0)), F = c4(P(1, 0));
-            C4 G = c4(P(-1, 1)), H = c4(P(0, 1)), I = c4(P(1, 1));
-            C4 G5 = c4(P(-1, 2)), H5 = c4(P(0, 2)), I5 = c4(P(1, 2));
-            C4 A0 = c4(P(-2, -1)), D0 = c4(P(-2, 0)), G0 = c4(P(-2, 1));
-            C4 C4_ = c4(P(2, -1)), F4 = c4(P(2, 0)), I4 = c4(P(2, 1));
-            float b[4] = {luma(B), luma(D), luma(H), luma(F)};
-            float c[4] = {luma(C), luma(A), luma(G), luma(I)};
+            float b[4] = {L(0, -1), L(-1, 0), L(0, 1), L(1, 0)};
+            float c[4] = {L(1, -1), L(-1, -1), L(-1, 1), L(1, 1)};
             float d[4] = {b[1], b[2], b[3], b[0]};
-            float e = luma(E);
+            float e = ll[y * w + x];
             float f[4] = {b[3], b[0], b[1], b[2]};
             float g[4] = {c[2], c[3], c[0], c[1]};
             float hh[4] = {b[2], b[3], b[0], b[1]};
             float ii[4] = {c[3], c[0], c[1], c[2]};
-            float i4[4] = {luma(I4), luma(C1), luma(A0), luma(G5)};
-            float i5[4] = {luma(I5), luma(C4_), luma(A1), luma(G0)};
-            float h5[4] = {luma(H5), luma(F4), luma(B1), luma(D0)};
-            float f4[4] = {h5[1], h5[2], h5[3], h5[0]};
-            float irlv0[4], irlv1[4], irlv2l[4], irlv2u[4], edri[4], edr[4], edr_l[4], edr_u[4], px[4];
+            float irlv0[4], edri[4], edr[4], edr_l[4], edr_u[4], px[4];
+            int any = 0;
             for (int j = 0; j < 4; j++) {
                 irlv0[j] = dif(e, f[j]) * dif(e, hh[j]);
-                irlv1[j] = irlv0[j] * (neq(f[j], b[j]) * neq(f[j], c[j]) + neq(hh[j], d[j]) * neq(hh[j], g[j]) +
-                                       eq(e, ii[j]) * (neq(f[j], f4[j]) * neq(f[j], i4[j]) + neq(hh[j], h5[j]) * neq(hh[j], i5[j])) +
-                                       eq(e, g[j]) + eq(e, c[j]));
-                irlv2l[j] = dif(e, g[j]) * dif(d[j], g[j]);
-                irlv2u[j] = dif(e, c[j]) * dif(b[j], c[j]);
+                edri[j] = edr[j] = edr_l[j] = edr_u[j] = 0;
+                any |= irlv0[j] != 0;
+            }
+            const uint32_t E32 = src[y * w + x];
+            uint32_t *out0 = &dst[(size_t)(y * k) * (w * k) + x * k];
+            if (!any) {   /* (no edge through this texel: it is only enlarged) */
+                for (int oy = 0; oy < k; oy++) for (int ox = 0; ox < k; ox++) out0[(size_t)oy * (w * k) + ox] = E32;
+                continue;
+            }
+            float i4[4] = {L(2, 1), L(1, -2), L(-2, -1), L(-1, 2)};
+            float i5[4] = {L(1, 2), L(2, -1), L(-1, -2), L(-2, 1)};
+            float h5[4] = {L(0, 2), L(2, 0), L(0, -2), L(-2, 0)};
+            float f4[4] = {h5[1], h5[2], h5[3], h5[0]};
+            any = 0;
+            for (int j = 0; j < 4; j++) {
+                if (irlv0[j] == 0) continue;
+                float irlv1 = irlv0[j] * (neq(f[j], b[j]) * neq(f[j], c[j]) + neq(hh[j], d[j]) * neq(hh[j], g[j]) +
+                                          eq(e, ii[j]) * (neq(f[j], f4[j]) * neq(f[j], i4[j]) + neq(hh[j], h5[j]) * neq(hh[j], i5[j])) +
+                                          eq(e, g[j]) + eq(e, c[j]));
+                float irlv2l = dif(e, g[j]) * dif(d[j], g[j]);
+                float irlv2u = dif(e, c[j]) * dif(b[j], c[j]);
                 float wd1 = df(e, c[j]) + df(e, g[j]) + df(ii[j], h5[j]) + df(ii[j], f4[j]) + 4.0f * df(hh[j], f[j]);
                 float wd2 = df(hh[j], d[j]) + df(hh[j], i5[j]) + df(f[j], i4[j]) + df(f[j], b[j]) + 4.0f * df(e, ii[j]);
                 edri[j] = stepf(wd1, wd2) * irlv0[j];
-                edr[j] = stepf(wd1 + 0.1f, wd2) * stepf(0.5f, irlv1[j]);
-                edr_l[j] = stepf(2.0f * df(f[j], g[j]), df(hh[j], c[j])) * irlv2l[j] * edr[j];
-                edr_u[j] = stepf(2.0f * df(hh[j], c[j]), df(f[j], g[j])) * irlv2u[j] * edr[j];
-                px[j] = stepf(df(e, f[j]), df(e, hh[j]));
+                edr[j] = stepf(wd1 + 0.1f, wd2) * stepf(0.5f, irlv1);
+                edr_l[j] = stepf(2.0f * df(f[j], g[j]), df(hh[j], c[j])) * irlv2l * edr[j];
+                edr_u[j] = stepf(2.0f * df(hh[j], c[j]), df(f[j], g[j])) * irlv2u * edr[j];
+                any |= edri[j] != 0 || edr[j] != 0;
             }
+            if (!any) {
+                for (int oy = 0; oy < k; oy++) for (int ox = 0; ox < k; ox++) out0[(size_t)oy * (w * k) + ox] = E32;
+                continue;
+            }
+            for (int j = 0; j < 4; j++) px[j] = stepf(df(e, f[j]), df(e, hh[j]));
+            const C4 E = cc[y * w + x], B = cc[IX(0, -1)], D = cc[IX(-1, 0)], F = cc[IX(1, 0)], H = cc[IX(0, 1)];
             for (int oy = 0; oy < k; oy++)
                 for (int ox = 0; ox < k; ox++) {
-                    float fpx = (ox + 0.5f) / S, fpy = (oy + 0.5f) / S, mx[4];
+                    int o = oy * k + ox;
+                    float mx[4];
                     for (int j = 0; j < 4; j++) {
-                        float fx = Ao[j] * fpy + Bo[j] * fpx;
-                        float fx_l = Ao[j] * fpy + Bx[j] * fpx;
-                        float fx_u = Ao[j] * fpy + By[j] * fpx;
-                        float fx45i = clamp01((fx + delta - Co[j] - 0.25f) / (2.0f * delta)) * edri[j];
-                        float fx45 = clamp01((fx + delta - Co[j]) / (2.0f * delta)) * edr[j];
-                        float fx30 = clamp01((fx_l + dl[j] - Cx[j]) / (2.0f * dl[j])) * edr_l[j];
-                        float fx60 = clamp01((fx_u + du[j] - Cy[j]) / (2.0f * du[j])) * edr_u[j];
+                        float fx45i = r45i[o][j] * edri[j], fx45 = r45[o][j] * edr[j];
+                        float fx30 = r30[o][j] * edr_l[j], fx60 = r60[o][j] * edr_u[j];
                         float m1 = fx30 > fx60 ? fx30 : fx60, m2 = fx45 > fx45i ? fx45 : fx45i;
                         mx[j] = m1 > m2 ? m1 : m2;
                     }
@@ -144,12 +178,13 @@ static void xbr_scale(const uint32_t *src, int w, int h, int k, uint32_t *dst) {
                     r2 = mix4(r2, px[1] > 0.5f ? B : F, mx[1]);
                     r2 = mix4(r2, px[3] > 0.5f ? H : D, mx[3]);
                     C4 r = cdf(E, r2) >= cdf(E, r1) ? r2 : r1;
-                    uint32_t o = ((uint32_t)(clamp01(r.a) * 255.0f + 0.5f) << 24) | ((uint32_t)(clamp01(r.r) * 255.0f + 0.5f) << 16) |
-                                 ((uint32_t)(clamp01(r.g) * 255.0f + 0.5f) << 8) | (uint32_t)(clamp01(r.b) * 255.0f + 0.5f);
-                    dst[(size_t)(y * k + oy) * (w * k) + x * k + ox] = o;
+                    uint32_t ov = ((uint32_t)(clamp01(r.a) * 255.0f + 0.5f) << 24) | ((uint32_t)(clamp01(r.r) * 255.0f + 0.5f) << 16) |
+                                  ((uint32_t)(clamp01(r.g) * 255.0f + 0.5f) << 8) | (uint32_t)(clamp01(r.b) * 255.0f + 0.5f);
+                    out0[(size_t)oy * (w * k) + ox] = ov;
                 }
         }
-    #undef P
+    #undef L
+    #undef IX
     #undef CL
 }
 
@@ -188,6 +223,13 @@ int texfilter_run(int mode, const uint8_t *in5, int w, int h, int hard_alpha, ui
     size_t n = (size_t)w * h, m = n * k * k;
     if (n > srccap) { free(src); src = malloc(n * 4); srccap = src ? n : 0; if (!src) return 0; }
     if (m > dstcap) { free(dst); dst = malloc(m * 4); dstcap = dst ? m : 0; if (!dst) return 0; }
+    if (!hard_alpha) {   /* soft see-through pictures (light beams, glows, shadows, smoke): the edge
+                          * finders take each step of transparency for an edge and draw streaks;
+                          * such a texture is left to the smooth sampling instead (gl3d.c) */
+        size_t part = 0;
+        for (size_t i = 0; i < n; i++) part += in5[i * 4 + 3] > 0 && in5[i * 4 + 3] < 31;
+        if (part * 4 > n) return 0;
+    }
     int any_clear = 0;
     for (size_t i = 0; i < n; i++) {
         const uint8_t *q = &in5[i * 4];

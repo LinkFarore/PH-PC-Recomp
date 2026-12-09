@@ -24,3 +24,27 @@ void hle_msg_step(Cpu *c) {
         (void)ret;
     }
 }
+
+/* Spirit Tracks: the message window writes one character per call of its character step
+ * (ov000 020686b8, Rev 0 = Rev 1: the window at r0, +0xC the next character; a 0 ends the
+ * text, 0x1A a code, 0x0A a line break; returns non-zero at the end). Faster text writes
+ * the next plain characters in the same call, as many more as the setting asks; codes,
+ * line breaks and the end keep the game's own pace. (What a step returns is the drawn glyph's, not "done".) */
+void hle_st_msg_char_orig(Cpu *c);
+void hle_st_msg_char(Cpu *c) {
+    u32 self = c->r[0];
+    u32 save[16]; memcpy(save, c->r, sizeof save);
+    hle_st_msg_char_orig(c);
+    u32 ret = c->r[0];
+    for (int k = 0; k < g_text_speed; k++) {
+        if (self < 0x02000000u || self >= 0x02400000u) break;
+        u32 p = rd32(self + 0xC);
+        if (p < 0x02000000u || p >= 0x02400000u) break;
+        u16 ch = rd16(p), nx = rd16(p + 2);
+        if (ch < 0x20 || ch == 0x1A || nx < 0x20 || nx == 0x1A) break;
+        memcpy(c->r, save, sizeof save);
+        hle_st_msg_char_orig(c);
+        ret = c->r[0];
+    }
+    c->r[0] = ret;
+}
