@@ -25,3 +25,6 @@ ov000:02067548 wrap hle_st_bmg_entry
 # the message window's character step (func_ov000_020686d8 in the decomp, at 020686b8; Rev 0 = Rev 1): the
 # Gameplay page's Text speed writes more than one plain character a step (hle_enh.c)
 ov000:020686b8 wrap hle_st_msg_char
+# Phantom Zelda's walk step (func_ov093_0216b060 in the decomp, at 0216b1c0): the point she heads for is put ahead of
+# her the way the stick points while the port has her moving (assist_st.c, no drawn path)
+ov093:0216b1c0 wrap hle_st_zelda_step

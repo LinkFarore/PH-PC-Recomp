@@ -1188,7 +1188,8 @@ static int assist_nav(u16 *keys, AssistInput *in, AssistInput *prev, int active)
  * the start, the second draws to the cursor), Roll cancels a line or goes back. */
 static int g_prompt_on = 1;   /* prompts / pen cursor shown (hidden while the mouse is in use) */
 static struct { int on; float x, y; int drawing, line; float lx, ly; int idle; } g_pen = {0, 128, 96, 0, 0, 0, 0, 0};
-int assist_pen(float *x, float *y, int *drawing, int *line, float *lx, float *ly) { if (!g_game_ph) return 0;   /* Spirit Tracks: not yet */
+int assist_st_pen(float *x, float *y, int *drawing, int *line, float *lx, float *ly);
+int assist_pen(float *x, float *y, int *drawing, int *line, float *lx, float *ly) { if (!g_game_ph) return assist_st_pen(x, y, drawing, line, lx, ly);   /* (Spirit Tracks: its map view, assist_st.c) */
     if (!g_pen.on || !g_prompt_on) return 0;
     *x = g_pen.x; *y = g_pen.y; *drawing = g_pen.drawing; *line = g_pen.line; *lx = g_pen.lx; *ly = g_pen.ly;
     return g_pen.on;   /* 1 the map's pen, 2 marking a picture, 3 drawing on a surface the game gives (draw_scene) */
@@ -1227,6 +1228,18 @@ static void toggle_tool(void) {
     const Target *t = &g_tg[which ? b : a];
     tap(tcx(t), tcy(t));
 }
+/* the map's back button (bottom-left corner) */
+static void map_back_tap(void) {
+    int b = -1, ba = 1 << 30;
+    for (int i = 0; i < g_ntg; i++) {
+        int a = (g_tg[i].x1 - g_tg[i].x0) * (g_tg[i].y1 - g_tg[i].y0);
+        if (g_tg[i].x0 <= 3 && g_tg[i].y1 >= 188 && a < ba) { ba = a; b = i; }
+    }
+    /* (the left column can come out as one target, tools and Back together:
+     * Back is at its foot) */
+    if (b >= 0) tap(tcx(&g_tg[b]), g_tg[b].y1 - g_tg[b].y0 > 40 ? g_tg[b].y1 - 12 : tcy(&g_tg[b]));
+    else tap(14, 180);
+}
 static int map_pen(u16 *keys, int *touch, int *tx, int *ty, AssistInput *in, AssistInput *prev) {
     (void)keys;
     int want = g_draw_kind ? 3 : 1;
@@ -1256,17 +1269,7 @@ static int map_pen(u16 *keys, int *touch, int *tx, int *ty, AssistInput *in, Ass
     }
     if (in->roll && !prev->roll) {
         if (g_pen.line) g_pen.line = 0;
-        else {   /* the back button (bottom-left corner) */
-            int b = -1, ba = 1 << 30;
-            for (int i = 0; i < g_ntg; i++) {
-                int a = (g_tg[i].x1 - g_tg[i].x0) * (g_tg[i].y1 - g_tg[i].y0);
-                if (g_tg[i].x0 <= 3 && g_tg[i].y1 >= 188 && a < ba) { ba = a; b = i; }
-            }
-            /* (the left column can come out as one target, tools and Back together:
-             * Back is at its foot) */
-            if (b >= 0) tap(tcx(&g_tg[b]), g_tg[b].y1 - g_tg[b].y0 > 40 ? g_tg[b].y1 - 12 : tcy(&g_tg[b]));
-            else tap(14, 180);
-        }
+        else map_back_tap();
         return 0;
     }
     g_pen.drawing = in->action;
@@ -2860,6 +2863,28 @@ void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             float sx, sy; to_screen(ux * dist_u, uz * dist_u, &sx, &sy);
             *touch = 1; *tx = (int)lroundf(fminf(fmaxf(sx, 12), 244)); *ty = (int)lroundf(fminf(fmaxf(sy, 12), 180));
             in.walk_x = in.walk_y = 0;
+        }
+    }
+    {   /* the map opened by the player in the middle of a conversation (D-pad down, or the DS B
+         * key; the game allows it, e.g. at a mailbox's "What do you have for delivery?"). The
+         * pen stays off while anyone talks (Action has to move the talk on), so Back did
+         * nothing there and Action's tap to move the talk on drew on the map: only the map
+         * button again closed it. Now Back or Action closes it and the talk goes on. Only a
+         * map the player opened: one the game shows itself in a scene is left alone. */
+        static int asked, opened, prev_dsmap;
+        int dsmap = !(*keys & 0x80) || !(*keys & 0x02);
+        if (dsmap && !prev_dsmap && talking) asked = 90;   /* (the map takes a moment to come up) */
+        else if (asked > 0) asked--;
+        prev_dsmap = dsmap;
+        if (!talking || !map_screen()) opened = 0;
+        else if (asked > 0) opened = 1;
+        if (opened && !g_nchoice && !*touch && g_nscript == 0 && ((in.roll && !prev.roll) || (in.action && !prev.action))) {
+            map_back_tap(); opened = asked = 0;
+            if (g_pos < g_nscript) { Step st = g_script[g_pos++]; if (st.touch) { *touch = 1; *tx = st.x; *ty = st.y; } }
+            g_assist_mic = mic_value(&in);
+            prev = in;
+            g_prev_touch = *touch; g_prev_tx = *tx; g_prev_ty = *ty;
+            return;
         }
     }
     g_draw_kind = draw_scene_now(field, talking);

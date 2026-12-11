@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.4
+
+**Fixed**
+- Loading a save state no longer shows a moment of the 3D world from before the load: the first
+  picture after a load is the loaded spot, not where you were standing.
+- The map opened during a conversation (D-pad down, or the DS B key) now closes with Back, as
+  its button legend says, or with Action, and the conversation carries on. Before, only the map
+  button closed it, and Action drew on the map instead of moving the conversation along.
+
 ## 0.9.3
 
 **Fixed** (the frame rate and texture filter settings that came in 0.9.2)

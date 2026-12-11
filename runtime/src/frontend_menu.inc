@@ -91,7 +91,7 @@ static void settings_apply(void) {
     g_tex_packs = setting_int("texture_pack", 1);
     g_tex_dump = setting_int("dump_textures", 0);
     single_set_minimap_hidden(setting_int("corner_map_hidden", 0));
-    g_mini_size = clampi(setting_int("corner_map_size", 2), 0, 4);
+    g_mini_size = clampi(setting_int("corner_map_size", g_game_ph ? 2 : 0), 0, 4);   /* (Spirit Tracks: Smallest by default) */
     g_show_fps = setting_int("show_fps", 0);
     g_vsync = setting_int("vsync", 1); vsync_apply();
     { extern int g_one_camera; g_one_camera = setting_int(ONECAM_KEY, g_game_ph ? 1 : 0); }   /* ST stages a separate view per screen: two halves by default (its opening and title use the seam camera, single.c) */

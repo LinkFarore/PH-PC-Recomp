@@ -155,6 +155,10 @@ static void watch_hit(u32 a, u32 v, int n) {
     if (g_cpu9) LOG(0, "      r0-r7 %08x %08x %08x %08x %08x %08x %08x %08x r8-r13 %08x %08x %08x %08x %08x %08x\n",
         g_cpu9->r[0], g_cpu9->r[1], g_cpu9->r[2], g_cpu9->r[3], g_cpu9->r[4], g_cpu9->r[5], g_cpu9->r[6], g_cpu9->r[7],
         g_cpu9->r[8], g_cpu9->r[9], g_cpu9->r[10], g_cpu9->r[11], g_cpu9->r[12], g_cpu9->r[13]);
+#ifdef ST_CALLTRACE
+    { extern u32 g_ctr_pc[256], g_ctr_lr[256]; extern unsigned g_ctr_i;   /* (call-trace builds: the last function entries, newest first) */
+      LOG(0, "      entries:"); for (unsigned i = 1; i <= 10; i++) LOG(0, " %08x<-%08x", g_ctr_pc[(g_ctr_i - i) & 255], g_ctr_lr[(g_ctr_i - i) & 255]); LOG(0, "\n"); }
+#endif
 }
 #define AREA_PTR(fn, area)                                   \
     u8 *fn(u32 off) {                                        \

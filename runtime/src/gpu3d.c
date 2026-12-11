@@ -1689,4 +1689,18 @@ void gpu3d_vblank(void) {
     }
 }
 
+/* state.c, right after a state is loaded: the 3D lists came back with it, but the pictures
+ * drawn from them did not (the high-resolution ones live on the graphics card, and states
+ * leave the drawing buffers out), so the first frame showed the 3D from before the load.
+ * The last finished list is drawn again into both pictures (the one shown now and the one
+ * the next swap shows). Scenes drawn as one from both screens' lists are left alone: their
+ * other half isn't in the state. */
+void gpu3d_state_loaded(void) {
+    if (g_3d_union) return;
+    for (int k = 0; k < 2; k++) {
+        render_frame();
+        if (k == 0) { g_hd_front = g_hd_back; g_hd_back ^= 1; }
+    }
+}
+
 u32 gpu3d_debug_viewport(void) { return g_viewport; }

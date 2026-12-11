@@ -365,6 +365,7 @@ int state_save(int k, const char **err) {
     if (r == 1) {   /* a load landed here */
         g_since = g_frames;
         { extern u32 g_state_loads; g_state_loads++; }   /* (interp3d.c: its copies of the 3D lists are from before) */
+        { void gpu3d_state_loaded(void); gpu3d_state_loaded(); }   /* (and the 3D pictures: drawn again from the lists) */
         if (g_after_load_reply) { void control_state_loaded(int slot); g_after_load_reply = 0; control_state_loaded(g_last_loaded); }
         void frontend_state_loaded(int slot); frontend_state_loaded(g_last_loaded);
         return 1;

@@ -1300,6 +1300,70 @@ static void edge_cover(void) {
     fill(0, 0, cw, (float)g_ch, 0xFF000000u, 256, 0);
     fill(g_cw - cw, 0, cw, (float)g_ch, 0xFF000000u, 256, 0);
 }
+/* Spirit Tracks' menu bar (UI 6) at the bottom of the touch screen: on the DS its wooden frame runs from edge to
+ * edge of the screen (its bottom corners rounded at the screen's edges), and the Menu tab sits at the right
+ * edge. In a wide picture the frame stopped at the DS screen's edges, its top outline cut off, the field showing
+ * beside it, and the tab (kept at the window's right edge) hung past the frame's end. As a single-screen game
+ * would draw it: the frame runs on to the window's edges. Each row's outer run (the frame's wood, its outline,
+ * the rounded corner) is found at the DS screen's edge; the corner pieces go to the window's edges, as the DS
+ * has them at its screen's edges, and between them each row carries on in its wood, so the bar is one dock
+ * across the bottom and the tab stands on its right end. */
+static int g_bar_linger;   /* (the next frames want engine A's 2D layers alone) */
+static int bar_wood(u32 c) {   /* the frame's wood, its highlight and its outline */
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;   /* (0xAARRGGBB) */
+    if (!(c >> 24)) return 0;
+    if (r < 40 && g < 40 && b < 40) return 2;   /* outline */
+    return r >= 90 && r <= 200 && g < r - 30 && g >= 30 && b < g + 10 && b < 70;
+}
+static void st_bar_sides(void) {
+    int linger = g_bar_linger;
+    if (g_game_ph || !g_touch_ok || !g_touch_place.wide || g_screen_wide_ext <= 0) { g_bar_linger = 0; return; }
+    int gs_ui_mode(void);
+    if (gs_ui_mode() == 6) linger = 24; else if (linger > 0) linger--;   /* (and while it slides away) */
+    g_bar_linger = linger;
+    if (!linger || job_width(g_job_a2d) != 256) return;
+    const u32 *a = g_job_a2d;
+    int y0 = 192;
+    while (y0 > 100 && bar_wood(a[(y0 - 1) * 256]) && bar_wood(a[(y0 - 1) * 256 + 255])) y0--;
+    /* (while the bar slides in or out the layers rendered for this frame can be a frame behind the picture:
+     * it is carried on once it stands still) */
+    static int last_y0 = -1; int moving = y0 != last_y0; last_y0 = y0;
+    if (192 - y0 < 8 || moving) return;
+    const Placed *p = &g_touch_place;
+    float s = p->s, L = p->x + g_screen_wide_ext * s, Rx = p->x + (g_screen_wide_ext + 256) * s;
+    if (L <= 0.5f && Rx >= g_cw - 0.5f) return;
+    for (int y = y0; y < 192; y++) {
+        const u32 *row = a + y * 256;
+        float Y = p->y + y * s, H = s + 0.5f;
+        for (int side = 0; side < 2; side++) {
+            /* the outer run: wood or outline from the DS screen's edge inward */
+            int n = 0; while (n < 8 && bar_wood(row[side ? 255 - n : n])) n++;
+            /* this row's wood: the commonest wood colour of the run (the outline where there is none) */
+            u32 c[8]; int cnt[8], nc = 0, best = -1;
+            for (int k = 0; k < n; k++) {
+                u32 v = row[side ? 255 - k : k];
+                if (bar_wood(v) != 1) continue;
+                int f = 0; while (f < nc && c[f] != v) f++;
+                if (f == nc) { c[nc] = v; cnt[nc++] = 0; }
+                cnt[f]++;
+            }
+            for (int f = 0; f < nc; f++) if (best < 0 || cnt[f] > cnt[best]) best = f;
+            static u32 last_wood[2] = {0xFF733118u, 0xFF733118u};
+            u32 wood = best >= 0 ? c[best] : 0xFF000000u;
+            if (best < 0 && bar_wood(row[128]) != 2) wood = last_wood[side];   /* (black only where the outline runs across) */
+            if (best >= 0) last_wood[side] = wood;
+            /* the window's edge to the run's inner end: the corner piece at the edge, wood after */
+            float x0 = side ? Rx - n * s : 0, x1 = side ? (float)g_cw : L + n * s;
+            fill(x0, Y, x1 - x0, H, wood | 0xFF000000u, 256, 0);
+            for (int k = 0; k < n && y >= 184; k++) {   /* (the rounded bottom corners: their outline) */
+                u32 v = row[side ? 255 - k : k];
+                if (v == wood || bar_wood(v) != 2) continue;
+                float X = side ? g_cw - (k + 1) * s : k * s;
+                fill(X, Y, s + 0.5f, H, v | 0xFF000000u, 256, 0);
+            }
+        }
+    }
+}
 static void place_main_rect(int e, float cx, float top, float height);
 static void place_main(int e) { place_main_rect(e, g_cw * 0.5f, 0, (float)g_ch); }
 /* the touch screen's picture (3D at high resolution when there is one) at a given height,
@@ -1887,6 +1951,24 @@ static void draw_keys(int a) {
     for (int k = 0; k < g_keys_n; k++, x += (kw + 1) * sc)
         blit(img, w, h, x0, y0, kw, kh, x, y, kw * sc, kh * sc, a, 0, 0, 1);
     g_keys_drawn = (int)g_frames;
+}
+/* Spirit Tracks' place-name card ("Castle Town" on entering): a row of palette-15 sprites across the touch screen's
+ * upper part (DS y ~41..73, x 16..240). The corner map and its Map / Hide labels sit in the same band, so they step
+ * aside while it shows (and overlaps them), as a game's own hints give way to its title cards. */
+static int place_card(int *cx0, int *cy0, int *cx1, int *cy1) {
+    if (g_game_ph) return 0;
+    int e = gpu_a_on_top() ? 1 : 0, n = 0, x0 = 999, x1 = -999; *cy0 = 999; *cy1 = -999;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        if ((o[1] & 3) == 2 || (o[5] >> 4) != 15) continue;
+        int y = o[0]; if (y >= 192) y -= 256;
+        int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+        if (y < 16 || y > 96) continue;
+        n++; if (x < x0) x0 = x; if (x + 64 > x1) x1 = x + 64;
+        if (y < *cy0) *cy0 = y; if (y + 32 > *cy1) *cy1 = y + 32;
+    }
+    *cx0 = x0; *cx1 = x1;
+    return n >= 4 && x1 - x0 >= 120;
 }
 static void draw_field_hud(void) {
     draw_gimmicks();
@@ -3146,7 +3228,7 @@ void single_compose(void) {
         if (story && g_game_ph) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the words' layers are drawn from the frame after) */
         else if (story) place_story(story_was ? (a_top ? g_job_a2d : g_job_b2d) : NULL);   /* (the same: from the first letter) */
         else if (mark) place_mark(top, made, marking);
-        else { place_main(0); edge_cover(); }
+        else { place_main(0); edge_cover(); st_bar_sides(); }
         story_was = story;
         if (mark || story) {}
         else if (kind == TOP_TEXT) {
@@ -3196,6 +3278,14 @@ void single_compose(void) {
                  * map sits): it steps aside until one is picked */
                 int assist_answers_up(void);
                 if (assist_answers_up()) under = 2;
+                /* the place-name card on entering (ST): over the map or its labels, they step aside */
+                int c0, c1, c2, c3;
+                if (place_card(&c0, &c1, &c2, &c3)) {
+                    float h = mini_h(), w = h * 244 / 170, x = mini_x(w), y = mini_top(); const Placed *p = &g_touch_place;
+                    float X0 = p->x + (c0 + (p->wide ? g_screen_wide_ext : 0)) * p->s, X1 = p->x + (c2 + (p->wide ? g_screen_wide_ext : 0)) * p->s;
+                    float Y0 = p->y + c1 * p->s, Y1 = p->y + c3 * p->s, lab = g_ch * 0.062f * 3.5f;   /* (the labels' room left of the map) */
+                    if (X1 > x - lab && X0 < x + w && Y1 > y && Y0 < y + h) under = 2;
+                }
             }
             float want = under == 2 ? 0.0f : under ? 0.18f : 1.0f;
             g_mini_aside = under == 2;
@@ -3439,6 +3529,7 @@ void single_compose(void) {
             if (!a_has_3d) g_need |= NEED_TOUCH;                         /* 2D-only screens */
             if (kind == TOP_TEXT) g_need |= a_top ? NEED_A2D : NEED_B2D; /* the message box */
             if (!strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
+            if (g_bar_linger && !a_top) g_need |= NEED_A2D;              /* Spirit Tracks' menu bar, carried to the edges */
             g_wide_touch_off = 0;
         }
     }

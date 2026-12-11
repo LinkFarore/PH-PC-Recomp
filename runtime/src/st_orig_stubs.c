@@ -15,4 +15,5 @@ STUB(hle_st_player_volume_orig)
 STUB(hle_st_strm_volume_orig)
 STUB(hle_st_bmg_entry_orig)
 STUB(hle_st_msg_char_orig)
+STUB(hle_st_zelda_step_orig)
 #endif
