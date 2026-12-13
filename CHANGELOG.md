@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.5 (in progress)
+## 0.9.5
 
 **New**
 - Button prompts for Nintendo Switch controllers. With a Switch Pro Controller or Joy-Cons the

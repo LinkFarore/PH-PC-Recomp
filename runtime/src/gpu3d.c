@@ -1570,15 +1570,20 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
          * back for the shop board, the driver's queue) and the one-off enlarging of new
          * textures with a texture filter, so it alone lowered the scale on fast cards too
          * (GitHub issue 6: "3D resolution keeps dropping", RTX 5080): there it takes the
-         * frame itself running late as well (its work, the showing and the wait for the
-         * monitor left out, over 15 ms of the 16.7), and filter time is left out */
+         * frame itself running late as well (over 17 ms from the start of its work to the
+         * picture shown: a card that is the bottleneck shows up in the showing, so that
+         * stays in; on time, V-sync's wait keeps it at 16.7 or under), and filter time is
+         * left out */
         extern double g_tf_frame_ms;
         static double avg; static int slow;
         double ms = (host_seconds() - t0) * 1e3 - g_tf_frame_ms;
         g_tf_frame_ms = 0;
         avg = avg * 0.95 + ms * 0.05;
-        int late = !drawn || perf_busy_ms() - perf_ms(PF_PRESENT) > 15.0;
-        if (avg > 8.0 && late && !getenv("PH_HDSCALE")) { if (++slow > 180 && g_hd_scale > 1) { g_hd_scale--; g_hd_lowered = g_hd_scale; slow = 0; avg = 0; } }
+        int late = !drawn || perf_busy_ms() > 17.0;
+        /* (frames really late on the card: act after 1 s, not 3; a slow PC's self-test measured
+         * its speed while the 3 s ran and read 41-51 fps where it had read 50-58) */
+        int need = drawn ? 60 : 180;
+        if (avg > 8.0 && late && !getenv("PH_HDSCALE")) { if (++slow > need && g_hd_scale > 1) { g_hd_scale--; g_hd_lowered = g_hd_scale; slow = 0; avg = 0; } }
         else slow = 0;
     }
 }
