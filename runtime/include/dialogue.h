@@ -2,7 +2,9 @@
 #pragma once
 #include "arm.h"
 
-enum { DLG_KBM, DLG_XBOX, DLG_PS };   /* control schemes the text is written for */
+enum { DLG_KBM, DLG_XBOX, DLG_PS, DLG_NS };   /* control schemes the text is written for (NS: Nintendo Switch labels) */
+/* a pad scheme's button-name style for padbind.c: 0 Xbox, 1 PlayStation, 2 Nintendo */
+static inline int dlg_pad_style(int scheme) { return scheme == DLG_PS ? 1 : scheme == DLG_NS ? 2 : 0; }
 void dialogue_set_scheme(int scheme);  /* the frontend: the device the player last used */
 int dialogue_scheme(void);
 /* the message a text address lies in (MsgProc +0x12C); -1 if none. *file: its file's name */

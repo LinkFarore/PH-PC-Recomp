@@ -14,7 +14,14 @@
  * host address in a state means the same thing in the next run of the same build.
  * The few host pointers in the copied memory that don't (Unicorn's handle, the ROM,
  * the dialogue rules ...) are registered with state_keep() and keep this run's value.
- * A file from another build is refused (its build line names addresses and sizes).
+ *
+ * Across builds: the build line names the addresses and sizes that must match (where the copied memory is, how
+ * big, where the code up to this file ends). runtime/link_order.mk puts everything a later build is likely to
+ * change after this file and outside the copied memory (the button layer, the window, the menu), so most new
+ * builds keep that line, and a state from an earlier build loads. A state whose threads' stacks hold a return
+ * address into that movable code (saved in the middle of something the button layer started, or from the
+ * harness) is marked for its own build only. The button layer's own memory isn't in a state: it is told
+ * (assist_state_loaded) and starts over.
  *
  * What a state never changes: the cartridge save (your save file), the window, the
  * settings, the harness link and the worker threads (all outside the markers).
@@ -46,7 +53,7 @@ void single_thumbnail(u32 *out, int tw, int th);
 #define RESUME NSLOTS                /* the slot after the ten: where the game was closed */
 #define MAXF ARENA_SLOTS
 #define STACK_MARGIN 512             /* below the saved stack pointer: the red zone and then some */
-#define FILE_VERSION 2
+#define FILE_VERSION 3   /* 3: the movable code's end (strict) and "good for later builds" in the header */
 #define THUMB_W 192
 #define THUMB_H 108
 
@@ -59,6 +66,8 @@ typedef struct {
     FSnap fs[MAXF]; int nfs;
     void *a7;
     int checked_disk;              /* the file was looked for */
+    int portable;                  /* good for later builds too (no stack points into the movable code) */
+    char strict[32];               /* the build it was made by, beyond the build line: the movable code's end */
     u32 thumb[THUMB_W * THUMB_H];  /* the picture when it was saved */
 } Slot;
 static Slot *g_slot[NSLOTS + 1];
@@ -77,6 +86,9 @@ static Piece g_piece[128]; static int g_npiece; static size_t g_total;
 static int g_ok = -1;           /* -1 unchecked, 0 unusable, 1 ok */
 static const char *g_why = "";
 static char g_build[96];
+static char g_strict[32];   /* this build's movable code's end (ui_end.c) */
+void state_movable_text_begin(void), state_movable_text_end(void);
+static int movable(u64 w) { return w >= (u64)(uintptr_t)&state_movable_text_begin && w <= (u64)(uintptr_t)&state_movable_text_end + 64; }
 
 static int cmp_region(const void *a, const void *b) {
     const Piece *x = a, *y = b; return x->p < y->p ? -1 : x->p > y->p;
@@ -114,10 +126,11 @@ static int check(void) {
     g_total = 0;
     for (int i = 0; i < g_npiece; i++) g_total += g_piece[i].n;
     /* a file is only good for the build that wrote it: where things are, and how big */
-    snprintf(g_build, sizeof g_build, "%lx %lx %lx %lx %zx %zx %lx", (unsigned long)(uintptr_t)snap_data_begin,
-             (unsigned long)(uintptr_t)snap_bss_end, (unsigned long)(uintptr_t)&rt_call, (unsigned long)(uintptr_t)&capture,
-             g_total, sizeof(Fiber), (unsigned long)arena_lo());
-    LOG(1, "states: %d pieces, %.1f MiB of runtime memory per state; build %s\n", g_npiece, g_total / 1048576.0, g_build);
+    snprintf(g_build, sizeof g_build, "%llx %llx %llx %llx %zx %zx %llx", (unsigned long long)(uintptr_t)snap_data_begin,
+             (unsigned long long)(uintptr_t)snap_bss_end, (unsigned long long)(uintptr_t)&rt_call, (unsigned long long)(uintptr_t)&capture,
+             g_total, sizeof(Fiber), (unsigned long long)arena_lo());
+    snprintf(g_strict, sizeof g_strict, "%llx", (unsigned long long)(uintptr_t)&state_movable_text_end);
+    LOG(1, "states: %d pieces, %.1f MiB of runtime memory per state; build %s (%s)\n", g_npiece, g_total / 1048576.0, g_build, g_strict);
     g_ok = 1;
     return 1;
 }
@@ -127,6 +140,7 @@ static int grow(u8 **p, size_t *cap, size_t n) {
     u8 *q = realloc(*p, n); if (!q) return 0;
     *p = q; *cap = n; return 1;
 }
+static int g_from_frame;   /* state_save was called by state_service (the frame loop), not the harness */
 static Slot *slot_mem(int k) {
     if (!g_slot[k]) g_slot[k] = calloc(1, sizeof(Slot));
     return g_slot[k];
@@ -139,8 +153,10 @@ static int __attribute__((noinline)) capture(Slot *s) {
     Fiber *cur = threads_current();
     Fiber *all[MAXF]; int n = threads_all(all, MAXF);
     s->nfs = 0;
+    static size_t live[MAXF];   /* where each copy's live part starts (below it: the margin, old garbage) */
     for (int i = 0; i < n; i++) {
         Fiber *f = all[i];
+        live[s->nfs] = 0;
         FSnap *x = &s->fs[s->nfs++];
         x->f = f;
         memcpy(&x->copy, f, sizeof *f);
@@ -150,8 +166,35 @@ static int __attribute__((noinline)) capture(Slot *s) {
         if (f->stack && lo < f->stack) lo = f->stack;
         if (lo >= f->top) continue;
         x->lo = lo; x->n = (size_t)(f->top - lo);
+        { u8 *spf = f == cur ? sp : f->sp; live[s->nfs - 1] = spf > lo ? (size_t)(spf - lo) : 0; }
         if (!grow(&x->bytes, &x->cap, x->n)) { s->used = 0; return -1; }
         memcpy(x->bytes, lo, x->n);
+    }
+    /* good for later builds only if no stack holds a return address into the code a later build may move. The
+     * thread saving now got here from the frame loop (main.c, the core) when the player asked; from the harness
+     * (control.c, movable) it is this build's only. The others are parked where the game waits; a word of the
+     * movable code anywhere in their live stacks (a hook of the button layer still running, or stale) makes it
+     * this build's only too. */
+    s->portable = g_from_frame;
+    for (int i = 0; i < s->nfs && s->portable; i++) {
+        if (s->fs[i].f == cur) continue;
+        const u8 *b = s->fs[i].bytes; size_t n = s->fs[i].n;
+        for (size_t k = live[i] & ~(size_t)7; k + 8 <= n; k += 8) { u64 w; memcpy(&w, b + k, 8); if (movable(w)) { s->portable = 0; break; } }
+    }
+    snprintf(s->strict, sizeof s->strict, "%s", g_strict);
+    {   /* debug (PH_MOVSCAN=1): words in the copied memory pointing at the movable code or memory: what a later
+         * build would leave pointing at the wrong place */
+        static int on = -1; if (on < 0) on = getenv("PH_MOVSCAN") != NULL;
+        extern char ui_data_end[], ui_bss_end[];
+        if (on) for (int i = 0; i < g_npiece; i++) for (size_t k = 0; k + 8 <= g_piece[i].n; k += 8) {
+            u64 w; memcpy(&w, g_piece[i].p + k, 8);
+            int d = (w >= (u64)(uintptr_t)snap_data_end && w < (u64)(uintptr_t)ui_data_end) || (w >= (u64)(uintptr_t)snap_bss_end && w < (u64)(uintptr_t)ui_bss_end);
+            if (movable(w) || d) LOG(0, "movscan %p = %llx (%s)\n", (void *)(g_piece[i].p + k), (unsigned long long)w, d ? "data" : "code");
+        }
+        if (on) for (int i = 0; i < s->nfs; i++) for (size_t k = live[i] & ~(size_t)7; k + 8 <= s->fs[i].n; k += 8) {
+            u64 w; memcpy(&w, s->fs[i].bytes + k, 8);
+            if (movable(w)) LOG(0, "movscan stack %d +%zx = %llx\n", i, k, (unsigned long long)w);
+        }
     }
     if (!s->mem) s->mem = malloc(g_total);
     if (!s->ram) s->ram = malloc(MAIN_SIZE);
@@ -233,7 +276,7 @@ static int get_rle(FILE *f, u8 *p, size_t n) {
     }
     return 1;
 }
-typedef struct { char magic[4]; u32 version; char build[96]; u64 frame; s64 when; u64 total; u32 nfs, a7n; u64 jb[5]; } Head;
+typedef struct { char magic[4]; u32 version; char build[96]; u64 frame; s64 when; u64 total; u32 nfs, a7n; u64 jb[5]; char strict[32]; u32 portable, pad; } Head;
 
 static void make_dirs(void) {
     char d[1100]; snprintf(d, sizeof d, "%s%s", save_dir(), states_dir());
@@ -253,6 +296,7 @@ static int write_file(int k) {
     Head h; memset(&h, 0, sizeof h);
     memcpy(h.magic, "PHST", 4); h.version = FILE_VERSION; snprintf(h.build, sizeof h.build, "%s", g_build);
     h.frame = s->frame; h.when = s->when; h.total = g_total; h.nfs = (u32)s->nfs;
+    snprintf(h.strict, sizeof h.strict, "%s", s->strict); h.portable = (u32)s->portable;
     void *a7d = NULL; size_t a7n = arm7_state_bytes(s->a7, &a7d); h.a7n = (u32)a7n;
     for (int i = 0; i < 5; i++) h.jb[i] = (u64)(uintptr_t)s->jb[i];
     int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(s->thumb, sizeof s->thumb, 1, f) == 1 &&
@@ -278,6 +322,8 @@ static int read_file(int k) {
     int r = -2;
     if (fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "PHST", 4)) goto out;
     if (h.version != FILE_VERSION || strncmp(h.build, g_build, sizeof h.build) || h.total != g_total || h.nfs > MAXF) { r = -1; goto out; }
+    h.strict[sizeof h.strict - 1] = 0;
+    if (!h.portable && strcmp(h.strict, g_strict)) { r = -1; goto out; }   /* (made mid-way through the movable code: that build only) */
     Slot *s = slot_mem(k);
     if (!s) goto out;
     if (!s->mem) s->mem = malloc(g_total);
@@ -303,6 +349,7 @@ static int read_file(int k) {
     }
     for (int i = 0; i < 5; i++) s->jb[i] = (void *)(uintptr_t)h.jb[i];
     s->frame = h.frame; s->when = h.when; s->used = 1;
+    s->portable = (int)h.portable; snprintf(s->strict, sizeof s->strict, "%s", h.strict);
     r = 1;
 out:
     fclose(f);
@@ -366,6 +413,7 @@ int state_save(int k, const char **err) {
         g_since = g_frames;
         { extern u32 g_state_loads; g_state_loads++; }   /* (interp3d.c: its copies of the 3D lists are from before) */
         { void gpu3d_state_loaded(void); gpu3d_state_loaded(); }   /* (and the 3D pictures: drawn again from the lists) */
+        { void assist_state_loaded(void); assist_state_loaded(); }   /* (the button layer's memory isn't in a state) */
         if (g_after_load_reply) { void control_state_loaded(int slot); g_after_load_reply = 0; control_state_loaded(g_last_loaded); }
         void frontend_state_loaded(int slot); frontend_state_loaded(g_last_loaded);
         return 1;
@@ -422,7 +470,7 @@ void state_service(void) {
     int op = g_req_op, k = g_req_slot; g_req_op = 0;
     const char *err; char msg[96];
     if (op == 1) {
-        int r = state_save(k, &err);
+        g_from_frame = 1; int r = state_save(k, &err); g_from_frame = 0;
         if (r == 0) { snprintf(msg, sizeof msg, "State %d saved", k + 1); single_toast(msg); }
         else if (r < 0) { snprintf(msg, sizeof msg, "State %d not saved: %s", k + 1, err); single_toast(msg); }
     } else if (op == 2 || op == 4) {
@@ -434,7 +482,7 @@ void state_service(void) {
     } else if (op == 3) {
         /* only from play (gGame +0 == 2): quitting at the title keeps the last moment */
         if (disk_ok() && g_frames - g_since > 120 && g_game_ph && rd32(0x027E0618) == 2) {
-            int r = state_save(RESUME, &err);
+            g_from_frame = 1; int r = state_save(RESUME, &err); g_from_frame = 0;
             if (r == 1) return;   /* (a load landed: not quitting after all) */
         }
         exit(0);   /* (the save file is written at exit) */

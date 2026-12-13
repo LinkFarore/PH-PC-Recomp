@@ -25,7 +25,8 @@
  *       desktop controller layout sends Esc for B / Start, which used to close the game)
  *
  * Controllers (SDL GameController: Xbox / XInput, Steam Controller, PlayStation 4/5,
- * Switch Pro; button names below are Xbox, PlayStation in brackets):
+ * Switch Pro and Joy-Cons, read by place: a Switch pad's B is where Xbox's A is; button
+ * names below are Xbox, PlayStation in brackets):
  *   left stick      walk / run (further = faster); menus: move the selection
  *   A [Cross]       action: talk / read / open / lift / attack, next text, choose
  *   B [Circle]      roll; menus: back       X [Square] slash    Y [Triangle] spin attack
@@ -254,15 +255,33 @@ static int g_pad_touch, g_ptx, g_pty;
 
 static void title_note(const char *msg, u32 ms);
 /* the in-game text follows the device last used (dialogue.c): keyboard and mouse,
- * or a controller (PlayStation pads get their button symbols) */
+ * or a controller (PlayStation pads get their button symbols, Nintendo Switch pads
+ * their own letters: the buttons are read by place, so Action is the bottom button,
+ * labelled B there) */
 #include "dialogue.h"
 static int g_kbm_used;
+static int pad_scheme(SDL_GameController *p) {
+    if (!p) return DLG_XBOX;
+    SDL_GameControllerType t = SDL_GameControllerGetType(p);
+    if (t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5) return DLG_PS;
+    if (t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO) return DLG_NS;
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    if (t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT || t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT ||
+        t == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) return DLG_NS;
+#endif
+    return DLG_XBOX;
+}
+/* the Nintendo layout: a Switch pad's face buttons by their letters (A, the right one, does
+ * what an Xbox pad's A does). SDL reads them by place (SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS
+ * "0" below), so they are swapped here, for Switch pads only, and can change at any time */
+static int g_ns_layout;
+static int pad_btn(SDL_GameController *p, int b) {
+    if (!g_ns_layout || pad_scheme(p) != DLG_NS) return b;
+    return b == PS_A ? PS_B : b == PS_B ? PS_A : b == PS_X ? PS_Y : b == PS_Y ? PS_X : b;
+}
 static void scheme_from_pad(SDL_GameController *p) {
     if (g_prompt_mode) { prompts_apply(); return; }
-    int ps = 0;
-    if (p) { SDL_GameControllerType t = SDL_GameControllerGetType(p);
-             ps = t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5; }
-    dialogue_set_scheme(ps ? DLG_PS : DLG_XBOX);
+    dialogue_set_scheme(pad_scheme(p));
 }
 static void scheme_from_kbm(void) { g_kbm_used = 1; if (g_prompt_mode) prompts_apply(); else dialogue_set_scheme(DLG_KBM); }
 static void pad_open(int idx) {
@@ -313,8 +332,17 @@ static void stick(SDL_GameController *p, SDL_GameControllerAxis ax, SDL_GameCont
  * so the controller path can be exercised without hardware. */
 static SDL_Joystick *g_vjoy;
 static void vpad_init(void) {
+    { const char *l = getenv("PH_NSLAYOUT"); if (l) { g_ns_layout = atoi(l); padbind_set_ns_layout(g_ns_layout); } }   /* (tests: the Switch pad layout) */
     if (!getenv("PH_VPAD")) return;
-    int idx = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+    int idx;
+    unsigned vid = 0, pid = 0;   /* PH_VPAD_ID=057e:2009: a pad with those USB ids (a Switch Pro Controller), for its type */
+    const char *id = getenv("PH_VPAD_ID");
+    if (id && sscanf(id, "%x:%x", &vid, &pid) == 2) {
+        SDL_VirtualJoystickDesc d; SDL_zero(d); d.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+        d.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER; d.naxes = SDL_CONTROLLER_AXIS_MAX; d.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
+        d.vendor_id = (Uint16)vid; d.product_id = (Uint16)pid; d.name = "virtual pad";
+        idx = SDL_JoystickAttachVirtualEx(&d);
+    } else idx = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
     if (idx < 0) { LOG(0, "vpad: %s\n", SDL_GetError()); return; }
     g_vjoy = SDL_JoystickOpen(idx);
 }
@@ -354,6 +382,7 @@ static void pads_poll(void) {
         for (int b = 0; b < PS_GUIDE; b++) held[b] = SDL_GameControllerGetButton(p, (SDL_GameControllerButton)b);
         for (int b = PS_GUIDE + 1; b < PS_LT; b++) held[b] = SDL_GameControllerGetButton(p, (SDL_GameControllerButton)b);
         held[PS_GUIDE] = 0;
+        if (pad_btn(p, PS_A) != PS_A) { int t = held[PS_A]; held[PS_A] = held[PS_B]; held[PS_B] = t; t = held[PS_X]; held[PS_X] = held[PS_Y]; held[PS_Y] = t; }
         held[PS_LT] = axis(p, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 0.5f;
         held[PS_RT] = axis(p, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.5f;
         if (held[PS_BACK] && held[PS_START]) { menu_chord = 1; reserved[PS_BACK] = reserved[PS_START] = 1; }   /* Back + Start: the settings menu */

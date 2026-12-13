@@ -31,3 +31,7 @@ ov000:020686b8 wrap hle_st_msg_char
 # Phantom Zelda's walk step (func_ov093_0216b060 in the decomp, at 0216b040): the point she heads for is put ahead of
 # her the way the stick points while the port has her moving (assist_st.c, no drawn path)
 ov093:0216b040 wrap hle_st_zelda_step
+# her path as the DS draws it (the line on the floor, func_ov093_0216b60c at 0216b5ec; the marker at its end,
+# func_ov093_021691e0 at 021691c0): not drawn while the port fills her path from the stick (assist_st.c)
+ov093:0216b5ec wrap hle_st_zelda_pathdraw
+ov093:021691c0 wrap hle_st_zelda_pathmark

@@ -143,6 +143,23 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "menutest")) {   /* menutest PATH TAB: (with a window) the real settings menu's picture */
             void frontend_menu_test(const char *path, int tab);
             frontend_menu_test(a1, atoi(a2)); reply("ok");
+        } else if (!strcmp(cmd, "call")) {   /* call FN [R0 R1 R2] (hex): a game function, from Link's control next frame (tests) */
+            void st_test_call(u32, u32, u32, u32); extern u32 g_tcall_ret; extern int g_tcall_done;
+            u32 f = 0, r0 = 0, r1 = 0, r2 = 0; sscanf(line, "%*s %x %x %x %x", &f, &r0, &r1, &r2);
+            if (!strcmp(a1, "ret")) reply(g_tcall_done ? "ok %08x" : "err not run yet", g_tcall_ret);   /* call ret: the last call's r0 */
+            else { st_test_call(f, r0, r1, r2); reply("ok"); }
+        } else if (!strcmp(cmd, "netlead")) {   /* netlead F: frames the rabbit net is thrown ahead of a rabbit (tests) */
+            void assist_st_net_lead(float); assist_st_net_lead((float)atof(a1)); reply("ok");
+        } else if (!strcmp(cmd, "toast")) {   /* toast: the last note shown (its count, its text) */
+            int gen; const char *single_toast_text(int *gen); const char *t = single_toast_text(&gen); reply("ok %d %s", gen, t);
+        } else if (!strcmp(cmd, "onecam")) {   /* onecam M: Two-screen scenes (0 two halves, 1 one camera, 2 seam camera) */
+            extern int g_one_camera; g_one_camera = atoi(a1); reply("ok");
+        } else if (!strcmp(cmd, "seam")) {   /* seam S CY K: the seam camera's scale, centre and list (K -1: the scene's choice) */
+            extern float g_seam_scale, g_seam_cy; extern int g_seam_force_k;
+            float a = 2, b = 1; int k = -1; sscanf(line, "%*s %f %f %d", &a, &b, &k);
+            g_seam_scale = a; g_seam_cy = b; g_seam_force_k = k; reply("ok");
+        } else if (!strcmp(cmd, "zeldamove")) {   /* zeldamove 0|1: Gameplay > Phantom Zelda (free / default move) */
+            extern int g_zelda_drawn; g_zelda_drawn = atoi(a1) ? 1 : 0; reply("ok");
         } else if (!strcmp(cmd, "textspeed")) {   /* textspeed 0|1|2: the settings menu's text speed */
             extern int g_text_speed; g_text_speed = atoi(a1); reply("ok");
         } else if (!strcmp(cmd, "hdscale")) {   /* hdscale 1|2|3: the 3D picture's resolution for the presentation */
@@ -311,7 +328,7 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             if (m < 0) reply("ok none"); else reply("ok %d %s", m, t);
         } else if (!strcmp(cmd, "device")) {
             extern void dialogue_set_scheme(int);
-            dialogue_set_scheme(!strcmp(a1, "ps") ? 2 : !strcmp(a1, "xbox") ? 1 : 0);
+            dialogue_set_scheme(!strcmp(a1, "ps") ? DLG_PS : !strcmp(a1, "ns") ? DLG_NS : !strcmp(a1, "xbox") ? DLG_XBOX : DLG_KBM);
             reply("ok");
         } else if (!strcmp(cmd, "shots")) {   /* the single-screen picture (needs --single) */
             int w, h; const u32 *cv = single_canvas(&w, &h);
@@ -365,7 +382,9 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "state")) {   /* state save|load SLOT (1-10): this run's save states */
             int state_save(int k, const char **err); int state_load(int k, const char **err);
             const char *err; int k = atoi(a2) - 1;
-            if (!strcmp(a1, "save")) {
+            if (!strcmp(a1, "request")) {   /* state request SLOT: saved by the frame loop, as the player's key does */
+                void state_request(int op, int k); state_request(1, k); reply("ok");
+            } else if (!strcmp(a1, "save")) {
                 int r = state_save(k, &err);
                 if (r == 0) reply("ok saved %llu", (unsigned long long)g_frames);
                 else if (r < 0) reply("err %s", err);

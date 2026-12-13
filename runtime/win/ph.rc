@@ -7,6 +7,9 @@
 #ifdef PH_ICON
 1 ICON "ph.ico"
 #endif
+/* UTF-8 for file names in any language (Windows 10 1903+; see utf8.manifest). 1 = the program's own
+ * manifest, 24 = RT_MANIFEST. */
+1 24 "utf8.manifest"
 1 VERSIONINFO
 FILEVERSION PH_VA, PH_VB, PH_VC, 0
 PRODUCTVERSION PH_VA, PH_VB, PH_VC, 0

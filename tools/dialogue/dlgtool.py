@@ -117,8 +117,9 @@ def expand(lines: list[str], scheme: str) -> list[str]:
     return out
 
 
-def apply(rules, file: str, msgs: list[str], scheme: str) -> list[str]:
-    """The messages of one file as the port shows them (same as dialogue.c)."""
+def apply(rules, file: str, msgs: list[str], scheme: str, drawn: bool = False) -> list[str]:
+    """The messages of one file as the port shows them (same as dialogue.c); drawn: Phantom Zelda's Default move"""
+    rules = [r for r in rules if not ("drawn" in r["flags"] and not drawn) and not ("free" in r["flags"] and drawn)]
     out = []
     for m, text in enumerate(msgs):
         pages = bmg.pages(text)
@@ -174,7 +175,7 @@ def main():
             skipped += 1; continue
         fs, adv = games[game]
         fname = r["file"][3:] if game == "st" else r["file"]
-        key = (r["file"], r["msg"], r["p0"])
+        key = (r["file"], r["msg"], r["p0"], "drawn" in r["flags"], "free" in r["flags"])   # (free / drawn: Phantom Zelda's two ways)
         if key in seen:
             print(f"{where}: duplicate rule"); errors += 1
         seen.add(key)

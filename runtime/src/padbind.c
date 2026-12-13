@@ -7,6 +7,8 @@
 
 int g_padbind[PB_COUNT][2];
 static int g_gen = 1;
+int g_pad_ns_layout;   /* Switch pads: face buttons by label (A right) instead of by place */
+void padbind_set_ns_layout(int on) { if (on != g_pad_ns_layout) { g_pad_ns_layout = on; g_gen++; } }   /* (the text names them again) */
 
 static const struct { const char *label, *ini; int b0, b1; } k_def[PB_COUNT] = {
     [PB_ACTION] = {"Action (talk, open, lift)", "action", PS_A, -1},
@@ -45,8 +47,16 @@ const char *padbind_button_name(int b, int ps) {
     static const char *xb[PS_COUNT] = {"A", "B", "X", "Y", "Back", "Guide", "Start", "L3", "R3", "LB", "RB", "Up", "Down", "Left", "Right", "LT", "RT"};
     static const char *pl[PS_COUNT] = {"\xc3\x97", "\xe2\x97\x8b", "\xe2\x96\xa1", "\xe2\x96\xb3", "Create", "PS", "Options", "L3", "R3", "L1", "R1",
                                        "Up", "Down", "Left", "Right", "L2", "R2"};
+    /* Nintendo: the port reads buttons by place (SDL's positional mapping), so the bottom
+     * face button, Xbox's A, is the one labelled B on a Switch pad, and so on round */
+    static const char *ns[PS_COUNT] = {"B", "A", "Y", "X", "-", "Home", "+", "LS", "RS", "L", "R",
+                                       "Up", "Down", "Left", "Right", "ZL", "ZR"};
+    /* with the Nintendo layout on (frontend_sdl.c swaps a Switch pad's face buttons), the
+     * button doing Xbox A's job is the one printed A, and so on */
+    static const char *nsl[4] = {"A", "B", "X", "Y"};
     if (b < 0 || b >= PS_COUNT) return "-";
-    return ps ? pl[b] : xb[b];
+    if (ps == 2 && g_pad_ns_layout && b <= PS_Y) return nsl[b];
+    return ps == 2 ? ns[b] : ps ? pl[b] : xb[b];
 }
 const char *padbind_name(int a, int ps) {
     static char buf[4][32]; static int r; char *o = buf[r++ & 3];

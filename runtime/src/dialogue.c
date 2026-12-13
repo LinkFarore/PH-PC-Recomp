@@ -11,7 +11,7 @@
  * rewritten messages appended to its text section, and the game's record is
  * pointed at the copy; the heap copy stays where it was, so the game frees it as
  * usual. There is one copy per control scheme (keyboard and mouse, Xbox names,
- * PlayStation symbols); when the player switches between keyboard and controller,
+ * PlayStation symbols, Nintendo names); when the player switches between keyboard and controller,
  * the loaded files are pointed at the other copy. Copies are never freed, so text
  * already on screen stays valid.
  *
@@ -137,12 +137,21 @@ static u32 crc_units(const u16 *u, int a, int b) {
 }
 
 /* the bindings the text names (keyboard keys or controller buttons): a copy is rebuilt when they change */
-static int binds_gen(int scheme) { return scheme == DLG_KBM ? keybind_generation() : padbind_generation(); }
+/* (and Phantom Zelda's way of moving, Gameplay > Phantom Zelda: rules flagged "free" or "drawn" are for one of them) */
+extern int g_zelda_drawn;
+static int binds_gen(int scheme) { return (scheme == DLG_KBM ? keybind_generation() : padbind_generation()) * 2 + (g_zelda_drawn ? 1 : 0); }
+static int rule_now(const Rule *r) {
+    if (strstr(r->flags, "drawn")) return g_zelda_drawn;
+    if (strstr(r->flags, "free")) return !g_zelda_drawn;
+    return 1;
+}
 
 /* control scheme: button names */
-static const char *const PAD_NAMES[2][12] = {
+static const char *const PAD_NAMES[4][12] = {
     {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "L3", "R3"},
     {"\xc3\x97", "\xe2\x97\x8b", "\xe2\x96\xa1", "\xe2\x96\xb3", "L1", "R1", "L2", "R2", "Create", "Options", "L3", "R3"},
+    {"B", "A", "Y", "X", "L", "R", "ZL", "ZR", "-", "+", "LS", "RS"},   /* Nintendo labels on the same places */
+    {"A", "B", "X", "Y", "L", "R", "ZL", "ZR", "-", "+", "LS", "RS"},   /* Nintendo, with the Nintendo layout on */
 };
 static const char *const PAD_TOKENS[12] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "BACK", "START", "L3", "R3"};
 
@@ -185,12 +194,12 @@ static void put_line(Units *s, const char *t, const char *end, int scheme) {
                         int done = 0;
                         for (int b = 0; b < 12 && !done; b++)
                             if ((int)strlen(PAD_TOKENS[b]) == n && !strncmp(k, PAD_TOKENS[b], (size_t)n)) {
-                                const char *nm = padbind_token(k, n, scheme == DLG_PS);   /* the button now doing that job */
-                                if (!nm) nm = PAD_NAMES[scheme == DLG_PS ? 1 : 0][b];
+                                const char *nm = padbind_token(k, n, dlg_pad_style(scheme));   /* the button now doing that job */
+                                if (!nm) nm = PAD_NAMES[dlg_pad_style(scheme) == 2 && g_pad_ns_layout ? 3 : dlg_pad_style(scheme)][b];
                                 put_utf8(s, nm, nm + strlen(nm)); done = 1;
                             }
                         if (!done) {   /* a job with no DS button of its own ({PARTNER}): only the binding names it */
-                            const char *nm = padbind_token(k, n, scheme == DLG_PS);
+                            const char *nm = padbind_token(k, n, dlg_pad_style(scheme));
                             if (nm) { put_utf8(s, nm, nm + strlen(nm)); done = 1; }
                         }
                         if (!done) put_utf8(s, t, c + 1);
@@ -239,7 +248,7 @@ static int rewrite(const char *file, int msg, const u16 *u, int n, int scheme, U
     for (int pg = 0; pg < npages;) {
         const Rule *r = NULL;
         for (int i = 0; i < g_nrules; i++)
-            if (g_rules[i].msg == msg && g_rules[i].p0 == pg && !strcmp(g_rules[i].file, file)) { r = &g_rules[i]; break; }
+            if (g_rules[i].msg == msg && g_rules[i].p0 == pg && !strcmp(g_rules[i].file, file) && rule_now(&g_rules[i])) { r = &g_rules[i]; break; }
         if (r && r->p1 < npages) {
             int a = st[pg * 3], lb = (r->p1 + 1) * 3; if (lb > nl) lb = nl;
             int b = st[lb] - 1;
@@ -287,7 +296,7 @@ static u32 port_alloc(u32 n) {
 
 /* a patched copy of one message file for one scheme */
 typedef struct { u32 src_crc; int scheme, gen; u32 base; u32 dat_end, delta; } Copy;   /* gen: the keyboard keys it names */   /* delta: signed, as u32 */
-static Copy g_copies[NBMG * 3 * 2];
+static Copy g_copies[NBMG * 4 * 2];   /* (four schemes: keys, Xbox, PlayStation, Nintendo) */
 static int g_ncopies;
 
 static u32 rd32h(const u8 *p) { return (u32)p[0] | p[1] << 8 | p[2] << 16 | (u32)p[3] << 24; }
@@ -412,8 +421,8 @@ static void init_once(void) {
         if (f) { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET); loaded = calloc(1, (size_t)n + 1); if (fread(loaded, 1, (size_t)n, f) != (size_t)n) {} fclose(f); text = loaded; }
     }
     rules_parse(text);
-    const char *s = getenv("PH_DEVICE");   /* headless: kbm / xbox / ps */
-    if (s) g_scheme = !strcmp(s, "ps") ? DLG_PS : !strcmp(s, "xbox") ? DLG_XBOX : DLG_KBM;
+    const char *s = getenv("PH_DEVICE");   /* headless: kbm / xbox / ps / ns */
+    if (s) g_scheme = !strcmp(s, "ps") ? DLG_PS : !strcmp(s, "ns") ? DLG_NS : !strcmp(s, "xbox") ? DLG_XBOX : DLG_KBM;
 }
 
 static void install(Loaded *l) {

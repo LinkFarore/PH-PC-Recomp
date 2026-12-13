@@ -17,7 +17,7 @@
 # name, {xx...} any other message code as hex (copied from the original page; the
 # checker insists those are kept). Controller buttons, named for the pad in use:
 # {A} {B} {X} {Y} {LB} {RB} {LT} {RT} {BACK} {START} {L3} {R3} {PARTNER} (switch character)
-# (Xbox names, or the PlayStation symbols × ○ □ △ and L1 R1 L2 R2 ...).
+# (Xbox names, the PlayStation symbols × ○ □ △ and L1 R1 L2 R2 ..., or a Switch pad's letters by place: B A Y X, L R ZL ZR).
 #
 # Check after editing: python3 tools/dialogue/dlgtool.py check
 

@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.9.5 (in progress)
+
+**New**
+- Button prompts for Nintendo Switch controllers. With a Switch Pro Controller or Joy-Cons the
+  game's text, the prompts and the menus now show the letters printed on the pad (B, A, Y, X,
+  L, R, ZL, ZR, + and -) instead of Xbox names. By default the buttons keep their places, so
+  Action is the bottom face button, which is B on a Switch pad (see the layout below). Settings > Controls > Button prompts has a
+  "Nintendo" choice to pick them by hand (for other pads in Switch mode, for example).
+- A Nintendo layout for Switch pads: Settings > Controls > Switch pad layout > "Nintendo style"
+  makes A (the right button) do Action and select in menus, and B (the bottom one) roll and go
+  back, as in Switch games; X and Y swap the same way. Off by default ("Xbox style" keeps the
+  buttons where an Xbox pad has them). Only Switch pads change; other controllers keep their
+  layout.
+
+**Fixed**
+- The 3D resolution no longer drops by itself on fast graphics cards. The game lowers it when
+  pictures take too long, but on the graphics card it counted time spent waiting for the card
+  (reading a picture back for the shop board, getting new textures ready for a texture filter),
+  so it could step down again and again on a card that keeps up easily. It now steps down only
+  when the game itself is falling behind full speed. (Issue #6)
+- The game now starts from a folder whose name has letters outside the PC's language setting
+  (for example Chinese or Russian letters on an English Windows). Before, it couldn't find the
+  ROM and BIOS next to it there. Needs Windows 10 (May 2019 update) or later.
+- Shops: when the shopkeeper turns a purchase down ("you can't hold any more", or not enough
+  Rupees), Action now goes back to the wares, as the shop board's "Continue" says. Before, Action
+  asked for the same ware again and the same answer came back; only Back moved on. Clicking
+  "Continue" on the shop board with the mouse, which did nothing, now turns the page too.
+- The map opened during a conversation now also closes when Back or Action is pressed while it
+  is still sliding in. Before, a press at that moment was lost and the map then stayed open
+  until the map button was pressed again.
+- Walking with the stick or keys no longer makes Link swing his sword (or roll) at random. Turning
+  sharply while walking (dodging a Phantom, stepping round a bomb) could look to the game like a
+  quick sword stroke; the stylus point the port moves for you now never jumps far enough for
+  that. The slash, spin attack and roll buttons come out just as quickly as before, and a slash
+  or roll pressed while running in circles now comes out at once. (Issues #5 and #6)
+- The D-pad prompt on map icons in messages ("I can see it, over there!") now stays on screen.
+  Before, it flashed and turned back into the DS picture, because the game blinks part of that
+  icon. (Issue #5)
+- Signs and stone tablets read every time. Pressing Action soon after letting go of the stick
+  failed about half the time: Link took a small step toward the sign and nothing opened. The
+  same press could also be lost on people and other things you talk to. Reading a sign from
+  behind now walks Link round its side to the front instead of into its back, and a sign below
+  a ledge Link is standing on no longer shows the Read prompt (he can't get to it from there).
+  (Issue #5)
+
 ## 0.9.4
 
 **Fixed**

@@ -427,6 +427,7 @@ static void cache_evict(void) {   /* the ones not used for a minute */
 }
 static int g_uploads, g_draws;
 static double g_tf_ms; static int g_tf_n;   /* time spent enlarging textures (PH_HDPROF) */
+double g_tf_frame_ms;   /* ... and since gpu3d.c last looked (the speed check leaves it out) */
 /* Textures that keep changing (animated ones: water, fire, flashing; the game rewrites the same
  * place in VRAM): a filter enlarges each new picture on the processor, many times a second,
  * which stutters. A place whose picture changed twice within two seconds is left unfiltered. */
@@ -491,7 +492,7 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
             double t0 = host_seconds();
             tf_dump(d, w, hh, key, p->pltt, "in");
             if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; tf_dump(d, w, hh, key, p->pltt, "out"); }
-            g_tf_ms += (host_seconds() - t0) * 1e3; g_tf_n++;
+            { double d = (host_seconds() - t0) * 1e3; g_tf_ms += d; g_tf_frame_ms += d; } g_tf_n++;
         }
         qGenTextures(1, &c->id);
         qBindTexture(GL_TEXTURE_2D, c->id);

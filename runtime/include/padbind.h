@@ -15,10 +15,15 @@ enum {
 };
 
 extern int g_padbind[PB_COUNT][2];   /* one button, or two held together ([1] = -1: one) */
+/* Nintendo layout (Settings > Controls > Switch pad layout): on a Switch pad the face buttons
+ * are taken by their printed letters, so PS_A is the right button (A); the frontend swaps
+ * A<->B and X<->Y for such pads, and the names here follow */
+extern int g_pad_ns_layout;
+void padbind_set_ns_layout(int on);
 
 void padbind_defaults(void);
 const char *padbind_label(int action);
-const char *padbind_button_name(int button, int ps);   /* "A" / "×", "LB" / "L1" ... */
+const char *padbind_button_name(int button, int ps);   /* ps: 0 Xbox "A" "LB", 1 PlayStation "×" "L1", 2 Nintendo "B" "L" */
 const char *padbind_name(int action, int ps);           /* "A", "LB+RB" */
 int padbind_face(int action);                            /* the face button (PS_A..PS_Y) it is on, else -1 */
 int padbind_changed(void);

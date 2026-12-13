@@ -22,12 +22,12 @@ and should never be shared.
 | Display capture (3D on both screens) | working |
 | Window, keyboard/mouse, layouts (Single screen, Focus + picture-in-picture, Stacked, Side by side) | working (SDL2) |
 | Single-screen presentation (both DS screens composed into one 16:9 picture) | working: field, sea, dungeons, menus, maps, file select, title, stitched boss fights, Crayk's view |
-| Game controllers (Xbox/XInput, Steam Controller, PlayStation 4/5, Switch Pro) | working (SDL GameController): stick walks, right stick + A taps |
+| Game controllers (Xbox/XInput, Steam Controller, PlayStation 4/5, Switch Pro, Joy-Cons) | working (SDL GameController, buttons by place): stick walks, right stick + A taps |
 | Widescreen 3D (16:10, 16:9, 21:9) | working in gameplay: the 3D view is rendered wider, the DS 2D layers stay centred |
 | Sound unit (16 channels, PCM/ADPCM/PSG/noise, capture with the channel and capture FIFOs, mixer) + audio output | working; cave echo matches melonDS |
 | Microphone | the game's sampling works; "blow" input (key B / L3); the player's own microphone as an option (Settings > Sound > Blowing and shouting, default Buttons), device chosen by name (Microphone device: System default or any capture device SDL lists; kept in settings.ini as `microphone_device`, the default used when it's missing) |
 | Playing without a pointer (contextual action with on-screen prompts, holding on, menu focus, gestures, map pen) | working (`runtime/src/assist.c`, `mapobj.c`, `font.c`) |
-| In-game text for the PC controls (stylus / touch / microphone / lid instructions rewritten for keyboard and mouse, Xbox or PlayStation pads) | working (`runtime/src/dialogue.c`, rules in `runtime/data/dialogue.txt`) |
+| In-game text for the PC controls (stylus / touch / microphone / lid instructions rewritten for keyboard and mouse, Xbox, PlayStation or Switch pads) | working (`runtime/src/dialogue.c`, rules in `runtime/data/dialogue.txt`) |
 | Playtest harness (scripted play on the port and on melonDS, compared) | working (`tools/harness/`) |
 
 Reached so far: Nintendo/ESRB screens → opening cutscene → title → file
@@ -561,7 +561,7 @@ stylus", "say something into the Mic", "close the DS", "look at the top screen".
 page of a message (three lines, as the message box shows them) by file, message
 number and the CRC-32 of the page in the ROM, and gives the new lines for keyboard
 and mouse and, where it differs, for controllers, with button tokens (`{A}`,
-`{RT}`, `{L3}`, ...) that become Xbox names or PlayStation symbols (× ○ □ △, L1, R2,
+`{RT}`, `{L3}`, ...) that become Xbox names, Switch letters (B A Y X by place, L, ZR, +) or PlayStation symbols (× ○ □ △, L1, R2,
 ...). About 90 pages are rewritten: the sword lesson, items, doors, map notes,
 sailing, fishing, the Salvage Arm, the microphone and lid puzzles, menus.
 

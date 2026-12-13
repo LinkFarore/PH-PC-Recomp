@@ -27,10 +27,10 @@ GOBJS := \$(patsubst \$(GEN)/%.c,gen_%.o,\$(GSRCS))
 ROBJS := \$(patsubst \$(RT)/%.c,rt_%.o,\$(RSRCS))
 INC := -I$HERE/runtime/include -I$UCINC
 GFLAGS := -O1 -fno-stack-protector -w -fno-strict-aliasing \$(INC)
-RFLAGS := -fno-stack-protector -DPH_DLG_FILE='"$HERE/runtime/data/dialogue.txt"' -O2 -g -Wall -Wno-unused-function -fno-strict-aliasing -DPH_SDL -DPH_VERSION='"$VER"' \$(INC)
+RFLAGS := -fno-stack-protector -fno-reorder-functions -fno-reorder-blocks-and-partition -DPH_DLG_FILE='"$HERE/runtime/data/dialogue.txt"' -O2 -g -Wall -Wno-unused-function -fno-strict-aliasing -DPH_SDL -DPH_VERSION='"$VER"' \$(INC)
 include $HERE/runtime/link_order.mk
 ph-native: \$(LINKOBJS)
-	gcc -no-pie -o \$@ \$^ -L$UCLIB -l:libunicorn.so.2 -Wl,-rpath,$UCLIB -lm -lpthread -lSDL2
+	gcc -no-pie -Wl,-Ttext-segment=0x40000000 -o \$@ \$^ -L$UCLIB -l:libunicorn.so.2 -Wl,-rpath,$UCLIB -lm -lpthread -lSDL2
 gen_%.o: \$(GEN)/%.c
 	gcc \$(GFLAGS) -c \$< -o \$@
 rt_%.o: \$(RT)/%.c \$(wildcard $HERE/runtime/include/*.h) \$(wildcard \$(RT)/*.inc)

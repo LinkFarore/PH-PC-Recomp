@@ -462,8 +462,8 @@ static int g_layer_mask = -1;   /* debug: PH_LAYERS=hex mask (bits 0-3 BG, 4 OBJ
  * engine (bits 0-3 BG0-3, bit 4 OBJ), at the DS width or the widescreen width, with
  * the backdrop transparent (alpha 0). They are rendered with the frame. */
 #include "layers.h"
-LayerJob g_ljobs[MAX_LAYER_JOBS];
-int g_nljobs;
+/* (g_ljobs / g_nljobs live in single.c, outside the save states' memory: they point at single.c's pictures, which a
+ * later build may move; the compositor asks again every frame) */
 static int g_job_layers = 0x1F, g_job_transparent;
 
 /* ---- the high-resolution 3D view ----

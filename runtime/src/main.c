@@ -27,7 +27,9 @@ void frontend_init(const char *dump_dir);
 static void crash_report(void);
 int g_log = 0;
 int g_game_ph;   /* 1: Phantom Hourglass (the PH-specific layers run), 0: Spirit Tracks */
-const char *game_title(void) { return g_game_ph ? "Phantom Hourglass (native)" : "Spirit Tracks (native)"; }
+/* (before the ROM is read, g_game_ph is still 0: the program's own game, from the code it was
+ * made from; the first settings.ini a PH player got said "Spirit Tracks" at its top) */
+const char *game_title(void) { return g_game_ph || !memcmp(g_gen_game_code, "AZE", 3) ? "Phantom Hourglass (native)" : "Spirit Tracks (native)"; }
 
 int host_cpu_count(void) {
 #ifdef _WIN32

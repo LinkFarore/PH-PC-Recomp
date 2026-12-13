@@ -281,8 +281,11 @@ Right Shift    Select   (Backspace also works)
 (These are the buttons the game comes with. To change them: Esc > Controls >
 Controller buttons; the text and prompts then name your buttons. Back + Start and
 the Guide / PS button always open the settings menu.)
-Controller (Xbox, Steam Controller, PlayStation 4/5, Switch Pro; plug in any time;
-the window title says "controller connected: <name>" when the game sees it)
+Controller (Xbox, Steam Controller, PlayStation 4/5, Switch Pro and Joy-Cons; plug in any
+time; the window title says "controller connected: <name>" when the game sees it. Buttons
+go by their place on the pad, as below: on a Switch pad Action is the bottom button, B
+there, and the prompts show the Switch letters. Settings > Controls > Switch pad layout >
+Nintendo style puts Action on A, the right button, and Roll / Back on B, as on a Switch)
 ----------
 Left stick     walk / run (further = faster); in menus: move the selection
 A [Cross]      action (what the prompt says: speak / read / open / lift / grab /
@@ -320,8 +323,9 @@ In-game text
 ------------
 Where the game explains its DS controls ("tap the door", "slide the stylus",
 "say something into the Mic", "close the DS"), the text describes these controls
-instead: keyboard and mouse, or your controller's buttons (Xbox names, or the
-PlayStation symbols on a PlayStation pad). It follows whatever you last pressed,
+instead: keyboard and mouse, or your controller's buttons (Xbox names, the
+PlayStation symbols on a PlayStation pad, or the letters on a Switch pad; Settings >
+Controls > Button prompts can pick one by hand). It follows whatever you last pressed,
 so switching between keyboard and controller switches the text too. The changes
 are applied to your ROM's text as the game loads it.
 

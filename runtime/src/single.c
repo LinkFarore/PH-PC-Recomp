@@ -79,6 +79,10 @@ const u32 *single_debug_out(void) { return g_job_dbg; }
 /* which layer renders the next frame needs (each is a full extra 2D render) */
 enum { NEED_TOUCH = 1, NEED_A2D = 2, NEED_B2D = 4, NEED_HUD = 8, NEED_TOP = 16 };
 static int g_need = ~0;
+/* the layer jobs gpu2d.c renders (layers.h): defined here, outside the save states' memory (they point at this
+ * file's pictures, which a later build may move; asked for again every frame) */
+LayerJob g_ljobs[MAX_LAYER_JOBS];
+int g_nljobs;
 static void request_jobs(int top_engine) {
     g_nljobs = 0;
     if (g_dbg_e >= 0) g_ljobs[g_nljobs++] = (LayerJob){g_dbg_e, g_dbg_mask, 0, 0, 0, g_job_dbg, 0, 0, 0};
@@ -855,17 +859,19 @@ static float text_width(const char *s, float px) { return font_text_width(s) * s
 
 /* a controller button as bound (padbind.c): a face button is a coloured circle, any
  * other a dark rounded cap with its name; returns the width (drawn when draw) */
+static void ring(float cx, float cy, float r, float t, u32 c, int a);
 static float pad_cap(float x, float y, float h, int action, int alpha, int draw) {
-    int ps = dialogue_scheme() == DLG_PS, face = padbind_face(action);
-    const char *lab = padbind_name(action, ps);
+    int style = dlg_pad_style(dialogue_scheme()), face = padbind_face(action);   /* 0 Xbox, 1 PlayStation, 2 Nintendo */
+    const char *lab = padbind_name(action, style);
     if (face >= 0) {
         if (!draw) return h;
         static const u32 xcol[4] = {0xFF3F9B3Au, 0xFFC8392Eu, 0xFF2F6FD0u, 0xFFD9A422u};   /* A B X Y */
         static const u32 pcol[4] = {0xFF9CC2F5u, 0xFFF08A8Au, 0xFFE59AC8u, 0xFF6FD6B8u};   /* × ○ □ △ */
-        u32 one[1] = {ps ? 0xFF262A33u : xcol[face]};
+        u32 one[1] = {style == 1 ? 0xFF262A33u : style == 2 ? 0xFFE6E8ECu : xcol[face]};   /* Nintendo: light grey, dark letter */
         blit(one, 1, 1, 0, 0, 1, 1, x, y, h, h, alpha, 0, 1, 0);
+        if (style == 2) ring(x + h / 2, y + h / 2, h * 0.47f, h * 0.05f, 0xFF7A808Cu, alpha);
         float px = h * 0.62f / 16.0f;
-        draw_text(x + (h - text_width(lab, px)) * 0.5f, y + (h - 14 * px) * 0.5f - px, px, lab, ps ? pcol[face] : 0xFFFFFFFFu, alpha);
+        draw_text(x + (h - text_width(lab, px)) * 0.5f, y + (h - 14 * px) * 0.5f - px, px, lab, style == 1 ? pcol[face] : style == 2 ? 0xFF22252Bu : 0xFFFFFFFFu, alpha);
         return h;
     }
     float px = h * 0.5f / 16.0f * 1.6f, w = text_width(lab, px) + h * 0.7f;
@@ -901,19 +907,33 @@ int gpu2d_obj_wide_dx(int e, int i);
 static int g_map_icon;   /* shown this frame */
 int single_map_icon(void) { return g_map_icon; }
 static int find_map_icon(int e, int *x, int *y, int *dx) {
+    /* the 8x8 piece is the lit top screen, and it blinks: it changes tile, is gone for 10
+     * frames out of every ~44, and can stay off once the page is written out; so once the
+     * pair has been seen, the body alone (same place, same tile) counts for as long as it
+     * stays there. Without that the D-pad / key drawn over the icon flashed off (the DS
+     * icon showing through) and D-pad down went to the game instead of showing the map. */
+    static int last_x = -1, last_y, last_tile, last_e;
     const u8 *oam = g_oam + e * 0x400;
+    int body = -1;
     for (int i = 0; i < 128; i++) {
         u16 a0 = (u16)(oam[i * 8] | oam[i * 8 + 1] << 8), a1 = (u16)(oam[i * 8 + 2] | oam[i * 8 + 3] << 8), a2 = (u16)(oam[i * 8 + 4] | oam[i * 8 + 5] << 8);
         if ((a0 & 0x300) == 0x200 || (a0 >> 14) != 0 || (a1 >> 14) != 1 || (a2 >> 12) != 2) continue;   /* 16x16, palette 2 */
         int ox = a1 & 0x1FF, oy = a0 & 0xFF;
         if (ox >= 256 || oy >= 192) continue;
+        if (ox == last_x && oy == last_y && e == last_e && (a2 & 0x3FF) == last_tile) body = i;
         for (int j = 0; j < 128; j++) {
             u16 b0 = (u16)(oam[j * 8] | oam[j * 8 + 1] << 8), b1 = (u16)(oam[j * 8 + 2] | oam[j * 8 + 3] << 8), b2 = (u16)(oam[j * 8 + 4] | oam[j * 8 + 5] << 8);
             if (j == i || (b0 & 0x300) == 0x200 || (b0 >> 14) || (b1 >> 14) || (b2 >> 12) != 2) continue;   /* 8x8, palette 2 */
             int bx = b1 & 0x1FF, by = b0 & 0xFF;
-            if (bx - ox >= 1 && bx - ox <= 5 && by == oy) { *x = ox; *y = oy; *dx = gpu2d_obj_wide_dx(e, i); return 1; }
+            if (bx - ox >= 1 && bx - ox <= 5 && by == oy) {
+                *x = ox; *y = oy; *dx = gpu2d_obj_wide_dx(e, i);
+                last_x = ox; last_y = oy; last_e = e; last_tile = a2 & 0x3FF;
+                return 1;
+            }
         }
     }
+    if (body >= 0) { *x = last_x; *y = last_y; *dx = gpu2d_obj_wide_dx(e, body); return 1; }
+    last_x = -1;   /* the icon has gone: the next one is matched whole first */
     return 0;
 }
 static void draw_map_icon(void) {
@@ -1055,6 +1075,7 @@ static void draw_aim(void) {
 }
 
 /* "[A] Speak" above the target, pointing down at it */
+static void draw_rail_marks(void);
 static void draw_prompt(void) {
     static const char *last; static int age;
     float ax, ay; const char *verb;
@@ -1513,7 +1534,7 @@ static const char *key_label(int g) {
     return keybind_name(act[g]);
 }
 /* this device's button for an action; returns its width */
-static const char *fold_label(void) { return dialogue_scheme() == DLG_PS ? "L1+R1" : "LB+RB"; }
+static const char *fold_label(void) { return dialogue_scheme() == DLG_PS ? "L1+R1" : dialogue_scheme() == DLG_NS ? "L+R" : "LB+RB"; }
 static float glyph_w(float h, int g) {
     if (dialogue_scheme() == DLG_KBM) { float w = text_width(key_label(g), h * 0.5f / 16.0f * 1.6f) + h * 0.7f; return w < h ? h : w; }
     if (g <= G_ROLL) { static const int act[4] = {PB_ACTION, PB_SLASH, PB_SPIN, PB_ROLL}; return pad_cap(0, 0, h, act[g], 0, 0); }
@@ -1549,7 +1570,8 @@ static float glyph(float x, float y, float h, int g, int alpha) {
     }
     if (g == G_MINI && !(g_padbind[PB_MAP][0] == PS_RS && g_padbind[PB_MAP][1] < 0)) return pad_cap(x, y, h, PB_MAP, alpha, 1);
     /* sticks: a dark round cap with its name */
-    const char *t = g == G_MINI ? "R3" : g == G_CAM ? (sch == DLG_PS ? "R" : "RS") : (sch == DLG_PS ? "L" : "LS");
+    int lr = sch == DLG_PS || sch == DLG_NS;   /* PlayStation and Nintendo call the sticks L / R */
+    const char *t = g == G_MINI ? (sch == DLG_NS ? "RS" : "R3") : g == G_CAM ? (lr ? "R" : "RS") : (lr ? "L" : "LS");
     u32 one[1] = {0xFF2C2F38u};
     blit(one, 1, 1, 0, 0, 1, 1, x, y, h, h, alpha, 0, 1, 0);
     ring(x + h / 2, y + h / 2, h * 0.47f, h * 0.06f, 0xFF8E99A8u, alpha);
@@ -1700,6 +1722,29 @@ static void hit(float x, float y, float w, float h, int what) {
 /* drawing on a surface the game gives (assist.c draw_scene_now: the Cyclone Slate,
  * ...): the pen cursor where the stick put it, red while the pen is down, and what
  * the buttons do along the bottom */
+/* Spirit Tracks' rail map by buttons: the route's waypoints, numbered gold rings, and what the keys do there */
+static void draw_rail_marks(void) {
+    int assist_st_rail_vias(float (*xy)[2], int max);
+    float v[8][2]; int n;
+    if (g_game_ph || !g_touch_ok || g_peek || (n = assist_st_rail_vias(v, 8)) < 0) return;
+    const Placed *p = &g_touch_place;
+    for (int i = 0; i < n; i++) {
+        float X = p->x + (v[i][0] + (p->wide ? g_screen_wide_ext : 0)) * p->s, Y = p->y + v[i][1] * p->s, r = 7.5f * p->s;
+        fill(X - r - p->s, Y - r - p->s, 2 * r + 2 * p->s, 2 * r + 2 * p->s, 0xFF000000u, 110, r + p->s);
+        fill(X - r, Y - r, 2 * r, 2 * r, 0xFFE8B83Au, 255, r);
+        fill(X - r * 0.72f, Y - r * 0.72f, 1.44f * r, 1.44f * r, 0xFF3A2A12u, 255, r * 0.72f);
+        char num[4]; snprintf(num, sizeof num, "%d", i + 1);
+        float px = r * 1.2f / 14.0f, tw = text_width(num, px);
+        draw_text(X - tw * 0.5f, Y - 7 * px - px, px, num, 0xFFF6E6B0u, 255);
+    }
+    float h = g_ch * 0.05f, gap = h * 0.25f;
+    const char *w0 = "Route here / stop at a fork", *w1 = "Stop at this station", *w2 = "Clear the stops";
+    float a = pill(0, 0, h, -1, G_ACTION, w0, 255, 0), b = pill(0, 0, h, -1, G_SPIN, w1, 255, 0), c = n ? pill(0, 0, h, -1, G_ROLL, w2, 255, 0) : 0;
+    float x = g_cw - g_ch * 0.03f - fmaxf(a, fmaxf(b, c)), y = g_ch - g_ch * 0.04f - 3 * h - 2 * gap;   /* (bottom right: the train's own picture is top right) */
+    pill(x, y, h, -1, G_ACTION, w0, 225, 1); y += h + gap;
+    pill(x, y, h, -1, G_SPIN, w1, 225, 1); y += h + gap;
+    if (n) pill(x, y, h, -1, G_ROLL, w2, 225, 1);
+}
 static void draw_surface_pen(void) {
     float x, y, lx, ly; int drawing, line;
     if (!g_touch_ok || assist_pen(&x, &y, &drawing, &line, &lx, &ly) != 3) return;
@@ -1709,6 +1754,9 @@ static void draw_surface_pen(void) {
     pen_cursor(&g_touch_place, x, y, drawing, line, lx, ly);
     const int keys[3] = {0, 2, 3};
     const char *lab[3] = {kind == 1 ? "Draw a symbol" : "Draw", line ? "Draw the line" : "Straight line", line ? "Cancel line" : "Back"};
+    if (!g_game_ph) {   /* Spirit Tracks' Crested Doors: straight lines make one stroke (assist_st.c), lifting the pen ends it */
+        lab[0] = line ? "Draw on" : "Draw a symbol"; lab[1] = line ? "Next corner" : "Straight lines"; lab[2] = line ? "Lift the pen" : "Back";
+    }
     const Placed *p = &g_touch_place;
     float pw = pen_legend_w(keys, lab, 3) + g_ch * 0.02f;
     float right = p->x + (256 + (p->wide ? 2 * g_screen_wide_ext : 0)) * p->s;   /* the panel's right edge */
@@ -2001,9 +2049,18 @@ static void draw_field_hud(void) {
         int vx0, vy0, vx1, vy1, call, cx1, steer, viewed;
         if (assist_st_zelda(&vx0, &vy0, &vx1, &vy1, &call, &cx1, &steer, &viewed)) {
             float s = g_ch / 192.0f, ph = h * 0.92f;
-            const char *w = steer ? "Back to Link" : "Control Zelda";   /* (steer: Zelda has the stick) */
+            /* (steer: 0 Link has the stick, 1 Zelda has it (free move), 2 default move (her path is drawn), 3 drawing) */
+            const char *w = steer == 1 ? "Back to Link" : steer == 2 ? "Hold + steer: her path" : steer == 3 ? "Let go: she walks it" : "Control Zelda";
             pill(vx1 * s + gap, (vy0 + vy1) * 0.5f * s - ph * 0.5f, ph, -1, G_PARTNER, w, a, 1);
-            if (call >= 0 && !viewed && !steer) pill(cx1 * s + gap, call * s - ph * 0.5f, ph, -1, G_PARTNER, "Hold: call", a, 1);
+            if (call >= 0 && !viewed && (steer == 0 || steer == 2)) pill(cx1 * s + gap, call * s - ph * 0.5f, ph, -1, G_PARTNER, "Hold: call", a, 1);
+        }
+        int assist_st_riding(void);
+        int r = assist_st_riding();
+        if (r) {   /* Link aboard her shield: the game hides her icons; what the keys do, where they were */
+            float ph = h * 0.92f, x = g_ch * 0.03f, y = g_ch - ph - g_ch * 0.04f;
+            const char *w = r == 2 ? "Back to Link" : r == 3 ? "Hold + steer: her path" : "Move Zelda";
+            float w1 = pill(x, y, ph, -1, G_PARTNER, w, a, 1);
+            pill(x + w1 + gap, y, ph, -1, G_ROLL, "Hop off", a, 1);
         }
     }
     /* at sea, steering: the sailing controls down the left side */
@@ -2047,6 +2104,9 @@ static int g_seam_k = 0;   /* the screen whose list it draws (0 upper: view move
                             * Spirit Tracks poses a big boss per screen (Stagnox), and the upper screen's pose is the one
                             * that reads right from further away */
 static float g_union_params[3] = {2, 2, 1};
+/* the seam camera's framing outside the opening: scale 2 centred on the seam takes in exactly what both screens
+ * showed (the opening's flight keeps 1.5); the harness's "seam S CY K" sets it (K -1: the scene's own choice) */
+float g_seam_scale = 2.0f, g_seam_cy = 1.0f; int g_seam_force_k = -1;
 static u32 *g_ocbuf; static size_t g_ocn;
 static const u32 *text_box_of(const u32 *img, int *w, int *h) {
     int x0 = 256, y0 = 192, x1 = -1, y1 = -1;
@@ -2433,6 +2493,16 @@ static void place_story(const u32 *top2d) {
     blit(g_cap, 256, 80, 0, 0, 256, 80, g_cw * 0.5f - 128.0f * st, m + ph + 0.5f * m, 256.0f * st, band, 256, 0, 0, 1);
 }
 
+/* Spirit Tracks scenes shown as the DS's two halves even with the seam camera chosen: the upper screen's list alone
+ * holds what matters and the two screens are one tall view, so the halves read as one picture (measured, twin-notes
+ * 71): Malladus's beast (b_last2) is staged on the upper screen only; the lower list has Link and the floor, and a
+ * few green flecks of the beast. Stagnox (b_forest, build 24): the two screens are one tall view and his upper half
+ * (head and antlers) is in the upper list only, so the seam camera lost his head through the entrance and the fight;
+ * the halves show him whole, with no crease where the screens meet. Malladus's last fight (b_last23, build 24): the
+ * same in his entrance (he is in the upper list only), and in the fight the seam view left its top black. */
+static int st_halves_scene(void) {
+    return course_is("b_last2") || course_is("b_forest") || course_is("b_last23");
+}
 static void place_one_camera(int touch) {
     g_ctx_name = g_seam_cam ? "seam camera" : "one camera";
     int k = g_s3d_frame[0] != ~0ull && (g_s3d_frame[1] == ~0ull || g_s3d_frame[0] > g_s3d_frame[1]) ? 0 : 1;
@@ -3099,10 +3169,20 @@ void single_compose(void) {
          * other screen's renders are skipped. Drawn from the upper list (g_seam_k 0)
          * the view moves down by cy instead: the same camera when the two screens
          * continue each other. PH_SEAM="s,cy" overrides the framing, PH_SEAMK the list. */
-        static float ss = 1.5f, sc = 1.0f; static int seam_env = -1;
-        if (seam_env < 0) { const char *e = getenv("PH_SEAM"); seam_env = e != NULL; if (e) sscanf(e, "%f,%f", &ss, &sc); }
+        static float ss0 = 1.5f, sc0 = 1.0f; static int seam_env = -1;
+        if (seam_env < 0) { const char *e = getenv("PH_SEAM"); seam_env = e != NULL; if (e) { sscanf(e, "%f,%f", &ss0, &sc0); g_seam_scale = ss0; g_seam_cy = sc0; } }
+        float ss = st_title ? ss0 : g_seam_scale, sc = st_title ? sc0 : g_seam_cy;
         g_seam_cam = one_cam && want_one == 2 && !env;
         { const char *e = getenv("PH_SEAMK"); if (e) g_seam_k = atoi(e); }
+        /* Spirit Tracks outside its opening (build 21: no stacked halves in fights or cutscenes): the seam
+         * camera on the lower screen's list at scale 2, which takes in exactly what both screens showed, as one
+         * picture. Measured per scene (twin-notes 71): the lower list has Link and the boss in every fight and
+         * cutscene tried, the upper one leaves Link out (Stagnox, Cragma, Skeldritch). Scenes where only the upper
+         * screen's list holds something that matters, with the two screens one tall view, keep the halves
+         * (st_halves_scene) */
+        if (!g_game_ph && !st_title) g_seam_k = 1;
+        if (g_seam_force_k >= 0) g_seam_k = g_seam_force_k;
+        if (!g_game_ph && !st_title && g_seam_cam && st_halves_scene()) one_cam = g_seam_cam = 0;
         {   /* halves that aren't one camera (the shop's portrait over its counter): the
              * DS's two halves, until the scene changes (a new course or map) */
             extern int g_union_good; static int bad, off; static u32 scene;
@@ -3203,7 +3283,7 @@ void single_compose(void) {
         {   /* the port's settings, from the file screen too: a button in the corner
              * with the key / buttons that open them anywhere */
             int sch = dialogue_scheme();
-            const char *k = sch == DLG_KBM ? "Esc" : sch == DLG_PS ? "PS" : "Guide";
+            const char *k = sch == DLG_KBM ? "Esc" : sch == DLG_PS ? "PS" : sch == DLG_NS ? "Home" : "Guide";
             float h = g_ch * 0.062f, px = h * 0.56f / 16.0f, kp = h * 0.5f / 16.0f * 1.6f;
             float kw = text_width(k, kp) + h * 0.6f, ww = text_width("Settings", px);
             float w = h * 0.2f + kw + h * 0.25f + ww + h * 0.35f, x = g_ch * 0.03f, y = g_ch * 0.03f;
@@ -3315,10 +3395,43 @@ void single_compose(void) {
         float s = g_cw / 544.0f; if (g_ch / 224.0f < s) s = g_ch / 224.0f;
         int W = (int)(g_cw / s + 0.999f), H = (int)(g_ch / s + 0.999f);
         if (W > 768) W = 768; if (H > 400) H = 400;
-        build_board(g_job_mb[0], g_job_mb[1], W, H);
+        /* (Spirit Tracks' letters: the upper screen's lowest background is no panel but the picture itself, the
+         * map a letter marks; taken for the board it was lost, and its top rows ran along the board's top edge.
+         * When it doesn't look like the touch screen's panel, the board is the touch screen's alone and the
+         * upper screen's background is shown whole with the rest of that screen) */
+        int top_pic = 0;
+        if (!g_game_ph) {
+            long m[2][3] = {{0}};
+            for (int k = 0; k < 2; k++) for (int y = 36; y < 156; y += 6) for (int x = 24; x < 232; x += 6) {
+                u32 v = g_job_mb[k][y * 256 + x];
+                m[k][0] += (v >> 16) & 255; m[k][1] += (v >> 8) & 255; m[k][2] += v & 255;
+            }
+            long d = labs(m[0][0] - m[1][0]) + labs(m[0][1] - m[1][1]) + labs(m[0][2] - m[1][2]);
+            top_pic = d / (20 * 35) > 90;   /* (mean colours, summed over the three channels) */
+        }
+        /* (and a model the upper screen shows in 3D, the Collection's treasures and train parts: the 3D isn't in
+         * the layers above, so the upper screen goes in whole, as drawn, 3D included, when its picture differs
+         * from those layers put together) */
+        int top3d = 0;
+        int gpu3d_last_polys(void);
+        if (!g_game_ph && a_top && a_has_3d && job_width(top) == 256 && gpu3d_last_polys() > 0) {
+            int diff = 0;
+            for (int y = 0; y < 192; y += 2) for (int x = 0; x < 256; x += 2) {
+                u32 c = g_job_mc[0][y * 256 + x], want = (c >> 24) ? c : g_job_mb[0][y * 256 + x], got = top[y * 256 + x];
+                int d = abs((int)((want >> 16) & 255) - (int)((got >> 16) & 255)) + abs((int)((want >> 8) & 255) - (int)((got >> 8) & 255)) + abs((int)(want & 255) - (int)(got & 255));
+                diff += d > 48;
+            }
+            top3d = diff > 40;
+        }
+        if (top3d) top_pic = 1;
+        build_board(top_pic ? g_job_mb[1] : g_job_mb[0], g_job_mb[1], W, H);
         blit(g_board, W, H, 0, 0, W, H, 0, 0, W * s, H * s, 256, 0, 0, 0);
         float y0 = (H - 192) * 0.5f, xl = W * 0.25f - 128, xr = W * 0.75f - 128;
-        blit(g_job_mc[0], 256, 192, 0, 0, 256, 192, xl * s, y0 * s, 256 * s, 192 * s, 256, 0, 0, 1);
+        if (top3d) framed(top, 256, 192, 0, 0, 256, 192, xl * s, y0 * s, 256 * s, 192 * s, 256);
+        else {
+            if (top_pic) framed(g_job_mb[0], 256, 192, 0, 0, 256, 192, xl * s, y0 * s, 256 * s, 192 * s, 256);
+            blit(g_job_mc[0], 256, 192, 0, 0, 256, 192, xl * s, y0 * s, 256 * s, 192 * s, 256, 0, 0, 1);
+        }
         /* the touch screen's corner buttons (Back, Exit) go to the board's corners */
         static u32 mc[256 * 192];
         memcpy(mc, g_job_mc[1], sizeof mc);
@@ -3511,6 +3624,7 @@ void single_compose(void) {
     if (game_mode() == 2) draw_map_icon(); else g_map_icon = 0;
     { double t = cp_on() ? host_seconds() : 0; if (game_mode() == 2) draw_field_hud(); if (cp_on()) g_cp[4] += host_seconds() - t; }
     if (game_mode() == 2) draw_prompt();   /* (over the HUD's own buttons: the corner map's Map / Hide covered "Speak" beside it) */
+    if (game_mode() == 2) draw_rail_marks();
     draw_fold();
     draw_toast();
     g_want_fs = !capture && game_mode() == 3;
@@ -3621,19 +3735,20 @@ static float menu_chip(float x, float y, float h, const char *t, int draw) {
     }
     return w;
 }
-/* one hint: a button (an Xbox / PlayStation face button, or a key chip) and a word */
+/* one hint: a button (an Xbox / PlayStation / Nintendo face button, or a key chip) and a word */
 static float menu_hint(float x, float y, float h, int face, const char *keys, const char *word, int draw) {
     float w;
     int sch = dialogue_scheme();
     if (face >= 0 && sch != DLG_KBM) {   /* the menu's own buttons: A selects, B goes back (not remapped) */
         w = h;
         if (draw) {
-            int b = face == 3 ? PS_B : PS_A, ps = sch == DLG_PS;
+            int b = face == 3 ? PS_B : PS_A, style = dlg_pad_style(sch);
             static const u32 xcol[2] = {0xFF3F9B3Au, 0xFFC8392Eu}, pcol[2] = {0xFF9CC2F5u, 0xFFF08A8Au};
-            u32 one[1] = {ps ? 0xFF262A33u : xcol[b]};
+            u32 one[1] = {style == 1 ? 0xFF262A33u : style == 2 ? 0xFFE6E8ECu : xcol[b]};
             blit(one, 1, 1, 0, 0, 1, 1, x, y, h, h, 256, 0, 1, 0);
-            const char *lab = padbind_button_name(b, ps); float px = h * 0.62f / 16.0f;
-            draw_text(x + (h - text_width(lab, px)) * 0.5f, y + (h - 14 * px) * 0.5f - px, px, lab, ps ? pcol[b] : 0xFFFFFFFFu, 256);
+            if (style == 2) ring(x + h / 2, y + h / 2, h * 0.47f, h * 0.05f, 0xFF7A808Cu, 256);
+            const char *lab = padbind_button_name(b, style); float px = h * 0.62f / 16.0f;
+            draw_text(x + (h - text_width(lab, px)) * 0.5f, y + (h - 14 * px) * 0.5f - px, px, lab, style == 1 ? pcol[b] : style == 2 ? 0xFF22252Bu : 0xFFFFFFFFu, 256);
         }
     }
     else w = menu_chip(x, y, h, keys, draw);
@@ -3785,7 +3900,7 @@ void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, 
     /* buttons for this device */
     float hh = h * 0.042f, hy = Y + H - h * 0.08f, hx = 0;
     int kbm = dialogue_scheme() == DLG_KBM, ps = dialogue_scheme() == DLG_PS;
-    const char *tabs = kbm ? "Q / E" : ps ? "L1 / R1" : "LB / RB";
+    const char *tabs = kbm ? "Q / E" : ps ? "L1 / R1" : dialogue_scheme() == DLG_NS ? "L / R" : "LB / RB";
     hx += menu_hint(0, 0, hh, -1, kbm ? "Arrows" : ps ? "D-pad" : "D-pad", "Choose", 0);
     hx += menu_hint(0, 0, hh, -1, tabs, "Page", 0);
     hx += menu_hint(0, 0, hh, 0, "Enter", "Select", 0);

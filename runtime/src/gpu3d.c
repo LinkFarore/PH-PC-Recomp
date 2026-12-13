@@ -647,6 +647,8 @@ void gx_reset(void) {
     g_clip_dirty = 1;
 }
 
+/* polygons in the last finished list (0: the 3D layer shows nothing) */
+int gpu3d_last_polys(void) { return g_npolys[g_cur ^ 1]; }
 u32 gx_read(u32 a, int n) {
     u32 o = a & 0xFFF;
     u32 v = 0;
@@ -1563,11 +1565,20 @@ static void render_list(const Poly *const *order, int nt, u32 disp3d, int S, int
         render_list(sorder, nt, disp3d, S, ext);
         perf_add(PF_HD, host_seconds() - ts);
         }
-        /* too slow on this computer (over ~10 ms a picture for 3 s): one step lower */
+        /* too slow on this computer (over ~10 ms a picture for 3 s): one step lower.
+         * On the graphics card the time here is mostly waiting for the card (a picture read
+         * back for the shop board, the driver's queue) and the one-off enlarging of new
+         * textures with a texture filter, so it alone lowered the scale on fast cards too
+         * (GitHub issue 6: "3D resolution keeps dropping", RTX 5080): there it takes the
+         * frame itself running late as well (its work, the showing and the wait for the
+         * monitor left out, over 15 ms of the 16.7), and filter time is left out */
+        extern double g_tf_frame_ms;
         static double avg; static int slow;
-        double ms = (host_seconds() - t0) * 1e3;
+        double ms = (host_seconds() - t0) * 1e3 - g_tf_frame_ms;
+        g_tf_frame_ms = 0;
         avg = avg * 0.95 + ms * 0.05;
-        if (avg > 8.0 && !getenv("PH_HDSCALE")) { if (++slow > 180 && g_hd_scale > 1) { g_hd_scale--; g_hd_lowered = g_hd_scale; slow = 0; avg = 0; } }
+        int late = !drawn || perf_busy_ms() - perf_ms(PF_PRESENT) > 15.0;
+        if (avg > 8.0 && late && !getenv("PH_HDSCALE")) { if (++slow > 180 && g_hd_scale > 1) { g_hd_scale--; g_hd_lowered = g_hd_scale; slow = 0; avg = 0; } }
         else slow = 0;
     }
 }

@@ -14,7 +14,7 @@ mkdir -p "$HERE/build/win"
 VER=$(tr -d ' \r\n' < "$HERE/VERSION"); IFS=. read -r VA VB VC <<< "$VER"
 ROM=${PH_ROM:-$HERE/build/rom.nds}
 ICON=; if [ -f "$ROM" ] && python3 "$HERE/tools/make_icon.py" "$ROM" "$HERE/build/win/ph.ico" >/dev/null; then ICON=-DPH_ICON; fi
-x86_64-w64-mingw32-windres $ICON -DPH_VA=$VA -DPH_VB=$VB -DPH_VC=${VC:-0} -DPH_VSTR='\"'$VER'\"' -I "$HERE/build/win" -I "$HERE/runtime/include" \
+x86_64-w64-mingw32-windres $ICON -DPH_VA=$VA -DPH_VB=$VB -DPH_VC=${VC:-0} -DPH_VSTR='\"'$VER'\"' -I "$HERE/build/win" -I "$HERE/runtime/include" -I "$HERE/runtime/win" \
     "$HERE/runtime/win/ph.rc" -O coff -o "$HERE/build/win/ph_res.o"
 cat > "$HERE/build/win/Makefile" <<MK
 CC := x86_64-w64-mingw32-gcc
@@ -29,7 +29,7 @@ ph-native.exe: \$(LINKOBJS) ph_res.o
 gen_%.o: \$(GEN)/%.c
 	\$(CC) -O1 -fno-stack-protector -w -fno-strict-aliasing \$(INC) -c \$< -o \$@
 rt_%.o: \$(RT)/%.c \$(wildcard $HERE/runtime/include/*.h) \$(wildcard \$(RT)/*.inc)
-	\$(CC) -fno-stack-protector -O2 -Wall -Wno-unused-function -fno-strict-aliasing -DPH_SDL -DPH_VERSION='"$VER"' -DPH_DLG_FILE='"$HERE/runtime/data/dialogue.txt"' \$(INC) -c \$< -o \$@
+	\$(CC) -fno-stack-protector -fno-reorder-functions -fno-reorder-blocks-and-partition -O2 -Wall -Wno-unused-function -fno-strict-aliasing -DPH_SDL -DPH_VERSION='"$VER"' -DPH_DLG_FILE='"$HERE/runtime/data/dialogue.txt"' \$(INC) -c \$< -o \$@
 rt_dialogue.o: $HERE/runtime/data/dialogue.txt
 MK
 make -C "$HERE/build/win" -j"$(nproc)" -s

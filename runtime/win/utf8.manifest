@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Asks Windows 10 (1903) and later to use UTF-8 for the program's "ANSI" calls (fopen, the file
+     picker, the program's own folder), so a folder name in any language works, whatever the PC's
+     language setting. Without it a name with letters outside that setting (Chinese or Russian on
+     an English Windows, or mixed scripts) can't be opened. Nothing else is set here. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
