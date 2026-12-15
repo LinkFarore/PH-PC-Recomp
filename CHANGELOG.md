@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.9.6
+
+**New**
+- Direct movement, now the default: the stick and the keys walk Link straight through the game's
+  own walking code instead of holding an invisible stylus where the stick points. Directions are
+  exact (diagonals were off by up to 17 degrees), Link turns smoothly when the stick circles
+  (before, he held one direction and then snapped round), he stops as soon as you let go, and
+  Sword and Roll answer sooner while walking (a slash in about 7 frames instead of 11, a roll in
+  7-8 instead of 12). The old way stays available: Settings > Controls > Movement > "Simulated
+  touch".
+
+**Fixed**
+- At sea, firing the cannon at an enemy that sat behind the Go / Stop panel pressed Stop, and
+  the ship stayed braked: neither Stop / Go nor the stick could set it off again. The cannon
+  now aims beside the panel, and sailing on after a Stop releases the brake by itself.
+- Thrown bombs and pots fly as far as the DS allows (as if the screen were tapped at its edge)
+  instead of a short lob: the first puzzle of the Temple of Wind, a bomb over the gap to the
+  rows of bomb flowers, now works with Action.
+- Bomb flowers (the Isle of Gust and elsewhere) can be picked with Action: "Lift" shows over a
+  flower while its bomb is grown, and Action picks it as a tap did on the DS. Before, the port
+  didn't know them, and Action next to one just swung the sword (which could set the bomb off).
+  (Issue #5)
+- Bombs: after a bomb went off in Link's hands while he was walking, the "Throw" prompt stayed
+  up for good and Action threw nothing (a sword swing came out instead), so nothing could be
+  picked up again. The port now checks that what Link carries still exists, as the game does.
+  (Issue #5)
+- The settings menu's longer help texts no longer run off the board (they get a smaller size
+  and a third line when they need it).
+- Link no longer swings his sword or rolls by himself while you walk with a controller stick.
+  0.9.5 fixed the swings that came from sharp turns, but a real stick never sits perfectly
+  still: its small wobble made the point the game walks Link towards tremble, and the game
+  read that as a sword stroke or, at the edge of the screen, as the roll's scribble. Walking
+  with the stick or the keys can no longer start a swing or a roll; the Sword, Spin and Roll
+  buttons work as before, and so does the mouse. (Issue #6)
+
 ## 0.9.5
 
 **New**

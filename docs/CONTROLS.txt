@@ -46,6 +46,11 @@ opening, lifting, pushing, attacking, rolling, spin attacks, items, dialogue
 answers, menus and drawing on the map. The mouse / right-stick pointer still
 works everywhere.
 
+Walking: the stick and the keys move Link through the game's own walking, in
+exactly the direction you push. Settings > Controls > Movement > "Simulated
+touch" brings back the old way (an invisible stylus held where the stick
+points, as up to 0.9.5).
+
 What the action button will do is shown above the thing it will act on:
 "Speak" over people, "Lift" over pots, rocks and barrels, "Read" over
 signs, "Open" over chests, "Grab" over blocks, "Throw" while carrying. It picks

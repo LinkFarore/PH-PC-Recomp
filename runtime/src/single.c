@@ -3879,23 +3879,37 @@ void single_menu_draw(u32 *buf, int w, int h_full, const u32 *backdrop, int bw, 
         }
         if (row_boxes) row_boxes[i] = (MenuBox){rx, y, rw, rh};
     }
-    /* the help line for the selected row */
+    /* the help line for the selected row: two lines; a longer text gets a smaller size and
+     * three lines rather than running off the board (it did: "Two-screen scenes") */
     if (v->cursor >= 0 && v->cursor < v->nrows && v->rows[v->cursor].help) {
-        float hp = h * 0.028f / 14.0f, maxw = W * 0.84f;
         const char *t = v->rows[v->cursor].help;
-        char l1[160], l2[160]; l2[0] = 0;
-        snprintf(l1, sizeof l1, "%s", t);
-        if (text_width(l1, hp) > maxw) {   /* two lines, split at the last space that fits */
-            for (int k = (int)strlen(l1) - 1; k > 0; k--) {
-                if (l1[k] != ' ') continue;
-                l1[k] = 0;
-                if (text_width(l1, hp) <= maxw) { snprintf(l2, sizeof l2, "%s", t + k + 1); break; }
-                l1[k] = ' ';
+        float maxw = W * 0.84f, hp = 0, step = 0, ly0 = 0;
+        char ln[3][200]; int nl = 0;
+        for (int pass = 0; pass < 3; pass++) {
+            hp = h * (pass == 0 ? 0.028f : pass == 1 ? 0.023f : 0.020f) / 14.0f;
+            int maxl = pass == 0 ? 2 : 3;
+            const char *q = t; nl = 0;
+            while (*q && nl < maxl) {   /* the longest run of words that fits */
+                int n = (int)strlen(q), best = n;
+                char tmp[200];
+                snprintf(tmp, sizeof tmp, "%.*s", n, q);
+                if (text_width(tmp, hp) > maxw) {
+                    best = 0;
+                    for (int k = 1; k < n && k < (int)sizeof tmp; k++) {
+                        if (q[k] != ' ') continue;
+                        snprintf(tmp, sizeof tmp, "%.*s", k, q);
+                        if (text_width(tmp, hp) <= maxw) best = k; else break;
+                    }
+                    if (!best) best = n;   /* (one word longer than the line) */
+                }
+                snprintf(ln[nl++], sizeof ln[0], "%.*s", best, q);
+                q += best; while (*q == ' ') q++;
             }
+            if (!*q) break;
         }
-        float ly0 = Y + H - h * (l2[0] ? 0.165f : 0.135f);
-        draw_text(X + (W - text_width(l1, hp)) * 0.5f, ly0, hp, l1, 0xFF6E5638u, A);
-        if (l2[0]) draw_text(X + (W - text_width(l2, hp)) * 0.5f, ly0 + h * 0.036f, hp, l2, 0xFF6E5638u, A);
+        step = hp * 14.0f * 1.28f;
+        ly0 = Y + H - h * 0.098f - step * nl;
+        for (int k = 0; k < nl; k++) draw_text(X + (W - text_width(ln[k], hp)) * 0.5f, ly0 + step * k, hp, ln[k], 0xFF6E5638u, A);
     }
     /* buttons for this device */
     float hh = h * 0.042f, hy = Y + H - h * 0.08f, hx = 0;

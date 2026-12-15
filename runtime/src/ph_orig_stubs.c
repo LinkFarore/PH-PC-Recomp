@@ -17,4 +17,8 @@ STUB(f_main_020372ac_orig)
 STUB(f_main_02037214_orig)
 STUB(f_ov000_0209d504_orig)
 STUB(f_ov000_02087040_orig)
+STUB(f_ov000_020b0aac_orig)
+STUB(f_ov000_020b1270_orig)
+STUB(f_ov000_020b02c8_orig)
+STUB(f_ov000_020b02ec_orig)
 #endif
