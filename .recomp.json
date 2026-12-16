@@ -1,0 +1,21 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "The Legend of Zelda: Phantom Hourglass",
+  "wikidata": "Q657710",
+  "system": "NDS",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "revision": "Rev 0",
+    "serial": "NTR-AZEE-USA",
+    "sha1": "4c8f52dd719918bbcd46e73a8bae8628139c1b85"
+  },
+  "project": "Phantom Hourglass PC Recomp",
+  "status": "released",
+  "targets": ["Windows", "Linux"],
+  "approach": "Static recompilation of the ARM9 code to C on a new PC runtime, redesigned for one widescreen picture",
+  "maintainers": [{ "name": "LinkFarore", "link": "https://github.com/LinkFarore" }],
+  "links": [{ "label": "zeldaret/ph decompilation", "url": "https://github.com/zeldaret/ph" }],
+  "help": ["Testing on real Windows hardware"],
+  "notes": "Playable start to finish. Keyboard, mouse or controller; no stylus or second screen."
+}

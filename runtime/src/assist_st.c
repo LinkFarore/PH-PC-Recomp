@@ -751,6 +751,17 @@ static int step_focus(int from, int dx, int dy) {
  * fields are the ones StraDaMa's D-Pad Patch for the DS game uses). */
 static float g_walk_m, g_walk_x, g_walk_y;   /* this frame's stick (screen directions), 0 = none */
 static int g_walk_frames; static u32 g_walk_self, g_walk_sp, g_walk_ang;   /* (the harness's "targets") */
+static u64 g_walk_last;   /* the frame the stick last walked Link (hle_st_no_touch) */
+static int g_walk_frames_recent(void) { return g_walk_last && g_frames - g_walk_last < 6; }
+/* Action on a prompt while the stick walks Link (2026-12-15, found by nightly 3: "Lift" on a rock did nothing while
+ * the stick was pushed, at any tilt; standing, it lifted). Two causes: a tap that lands while he is running is lost
+ * (the game reads it as steering), and once the tap is done the held stick took him back through his own control,
+ * which cancelled the game's walk to the thing. On the DS a tap commits him: he goes there and acts until the stylus
+ * touches again. So: he stops for a few frames before the tap, and the stick waits after it, until it is let go (then
+ * a new push is the player's again), the action has happened (the prompt is no longer that verb on that thing), he
+ * can't act (talk opened), or 90 frames pass. */
+#define ACT_GAP 8   /* (frames standing before the tap; 4 lost the tap at full speed) */
+static struct { int on, verb, wait, throw_; u32 ref; u64 until; float x, y, z; } g_act; static u32 g_act_carry;
 static u64 g_ctl_frame;   /* the last frame Link's touch control ran its no-stylus branch */
 void hle_st_no_touch_orig(Cpu *c);
 /* the harness's "call FN R0 R1 R2" (tests only): a game function called from Link's own control, in the game's
@@ -787,7 +798,7 @@ void hle_st_no_touch(Cpu *c) {
     wr32(self + 0x3C, sp);
     wr16(self + 0x44, ang); wr16(self + 0x46, ang);
     wr16(self + 0x40, 0); wr16(self + 0x5C, 0);
-    g_walk_frames++; g_walk_self = self; g_walk_sp = sp; g_walk_ang = ang;
+    g_walk_frames++; g_walk_self = self; g_walk_sp = sp; g_walk_ang = ang; g_walk_last = g_frames;
 }
 
 
@@ -1032,6 +1043,26 @@ static int train_handle(int *hx, int *hy) {
     return 1;
 }
 static struct { int on, whistle, look, has_tgt, rabbit; float lx, ly, tx, ty; u32 tgt; } g_tr;
+/* Is (x, y) on one of the touch screen's own sprites (the gear lever, whistle cord, Route, Menu, the track
+ * switch, ...), within m px? A tap there presses that button, not the creature drawn behind it: a cannon shot
+ * at a boar behind the Route button opened the rail map (2026-12-14, PH lesson 34). On the DS a player taps a
+ * part of the creature that shows; the port does the same (train_target). */
+static int touch_sprite_at(float x, float y, int m) {
+    static const u8 k_w[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}}, k_h[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    int e = touch_engine();
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int mode = o[1] & 3, sh = o[1] >> 6, sz = o[3] >> 6;
+        if (mode == 2 || sh > 2 || ((o[1] >> 2) & 3) == 2) continue;   /* (hidden; an OBJ window is no button) */
+        int w = k_w[sh][sz], h = k_h[sh][sz];
+        if (mode == 3) { w *= 2; h *= 2; }
+        int sx = (o[2] | o[3] << 8) & 0x1FF, sy = o[0];
+        if (sx >= 256) sx -= 512;
+        if (sy >= 192) sy -= 256;
+        if (x >= sx - m && x < sx + w + m && y >= sy - m && y < sy + h + m) return 1;
+    }
+    return 0;
+}
 static float K_NET_LEAD = 32;   /* (frames ahead of a hopping rabbit the net is thrown; measured on a Forest Realm rabbit: 30-40 caught it on the move, 0-22 only when it stopped, 55 never) */
 void assist_st_net_lead(float f) { K_NET_LEAD = f; }
 /* What the cannon (or the rabbit net) is for: on the DS a tap on an enemy fires the cannon at it, and a tap on
@@ -1061,14 +1092,25 @@ static int train_target(void) {
         if (!rabbit && (rd8(pr + 0x16) != 2 || fc == FCC('T','R','S','P') || fc == FCC('S','P','I','D'))) continue;   /* (SPID: unseen, never moves) */
         /* (the Goron Target Range's balloons, PCTG: type 2 (+0x6C) is a Goron's face, which costs points: never aimed at) */
         if (fc == FCC('P','C','T','G') && (rd32(a + 0x6C) & 0xFFFF) == 2) continue;
+        /* (its signs, STTG, the same: type 2 is a Goron's face, -30 points; nightly 2 found 10 of a run's 15 penalties
+         * there, each after shots at a type-2 sign; types 0 and 1 are the targets) */
+        if (fc == FCC('S','T','T','G') && (rd32(a + 0x6C) & 0xFFFF) == 2) continue;
         /* (its standing boards, SPTG, turn round: +0x68 is the turn, 0 showing the target, 0x8000 a Goron's face; aimed at
          * only while the target side is the one turned to the train) */
         if (fc == FCC('S','P','T','G')) { s16 tn = (s16)rd16(a + 0x68); if (tn > 0x3000 || tn < -0x3000) continue; }
         { static char skip[64]; const char *sk = getenv("PH_TRSKIP"); if (sk) { snprintf(skip, sizeof skip, "%s", sk); char f4[5] = {(char)(fc >> 24), (char)(fc >> 16), (char)(fc >> 8), (char)fc, 0}; if (strstr(skip, f4)) continue; } }
         float x = q12(rd32(a + 4)), y = q12(rd32(a + 8)), z = q12(rd32(a + 12)), sx, sy;
         if (y < -1000 || (x - hx) * (x - hx) + (z - hz) * (z - hz) > 36.0f * 36.0f) continue;   /* (in the cannon's reach) */
-        if (!st_project(x, y + 0.6f, z, &sx, &sy)) continue;
-        if (sx < 6 || sx > 250 || sy < 6 || sy > 186) continue;
+        /* (the marker's spot, 0.6 above its feet; if a DS button is drawn there, the first other part of its body
+         * that is clear of every button; none: it can't be shot from here) */
+        static const float k_up[5] = {0.6f, 0.3f, 1.0f, 0.05f, 1.4f};
+        int ok = 0;
+        for (int k = 0; k < 5 && !ok; k++) {
+            if (!st_project(x, y + k_up[k], z, &sx, &sy)) continue;
+            if (sx < 6 || sx > 250 || sy < 6 || sy > 186) continue;
+            ok = !touch_sprite_at(sx, sy, 3);
+        }
+        if (!ok) continue;
         float d = (sx - 128) * (sx - 128) + (sy - 80) * (sy - 80) - (rabbit ? 1e6f : 0);
         if (a == g_tr.tgt) d -= 900;   /* (keep the one marked, unless another is clearly nearer the middle) */
         if (d < best) { best = d; g_tr.tgt = a; g_tr.tx = sx; g_tr.ty = sy; g_tr.rabbit = rabbit; g_tr.has_tgt = 1; }
@@ -1114,7 +1156,7 @@ static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *key
         float rx, ry;   /* (a rabbit is small: tapped on its body, not where the marker points above it) */
         if (train_target()) {
             u32 a = g_tr.tgt;
-            if (g_tr.rabbit && st_project(q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.2f, q12(rd32(a + 12)), &rx, &ry)) tap(rx, ry);
+            if (g_tr.rabbit && st_project(q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.2f, q12(rd32(a + 12)), &rx, &ry) && !touch_sprite_at(rx, ry, 3)) tap(rx, ry);
             else tap(g_tr.tx, g_tr.ty);
         } else tap(128, 80);
         return;
@@ -1217,12 +1259,12 @@ int assist_st_aim(float *x, float *y, int *path) {
  *     "Throw" over Link, Action throws the way the stick points. */
 #define ST_ACTOR_MGR  0x027E0CE4u   /* gpActorManager: +0 table, +4 its end */
 #define ST_MAPOBJ_MGR 0x027E0CE8u   /* gpMapObjManager: +0 table, +4 its end */
-enum { SV_NONE, SV_SPEAK, SV_READ, SV_LIFT, SV_OPEN, SV_CHECK, SV_STAMP, SV_THROW, SV_RIDE, SV_GRAB };
-static const char *const k_sverb[] = {"", "Speak", "Read", "Lift", "Open", "Check", "Stamp", "Throw", "Ride", "Grab"};
+enum { SV_NONE, SV_SPEAK, SV_READ, SV_LIFT, SV_OPEN, SV_CHECK, SV_STAMP, SV_THROW, SV_RIDE, SV_GRAB, SV_RING };
+static const char *const k_sverb[] = {"", "Speak", "Read", "Lift", "Open", "Check", "Stamp", "Throw", "Ride", "Grab", "Grab"};
 typedef struct { int verb; u32 ref; float x, y, z, head, tap_h; } SCand;
 static SCand g_st_tgt; static int g_st_tgt_frames;
 static float g_st_prompt_x, g_st_prompt_y; static const char *g_st_prompt_verb;
-static float sverb_reach(int v) { return v == SV_SPEAK ? 3.2f : v == SV_READ || v == SV_STAMP || v == SV_GRAB ? 2.4f : v == SV_CHECK ? 2.6f : 2.0f; }
+static float sverb_reach(int v) { return v == SV_SPEAK ? 3.2f : v == SV_READ || v == SV_STAMP || v == SV_GRAB || v == SV_RING ? 2.4f : v == SV_CHECK ? 2.6f : 2.0f; }
 static u32 st_actor_char_vt(void) { return g_gen_rom_version ? 0x02113324u : 0x021131E4u; }
 static int st_actor_verb(u32 a, float *head, float *tap_h) {
     u32 fl = rd32(a + 0x58), prof = rd32(a + 0x90);
@@ -1254,6 +1296,10 @@ static int st_obj_verb(u32 o, float *head, float *tap_h) {
     /* Crested Doors (DOPA; Tower floor 10, the Ocean Temple): examined, they ask for a symbol to be drawn (touch UI 7);
      * its own state at +0x50 is 0 while closed (4 open; MapObjectUnkDOPA func_ov033_0211a1ac) */
     if (id == FCC('D', 'O', 'P', 'A') && rd32(o + 0x50) == 0) { *head = 2.4f; *tap_h = 1.2f; return SV_CHECK; }
+    /* the Tower's two-ringed doors (DRTW, a half each; floor 1 by the stairs): on the DS a tap on a ring and Link takes hold
+     * of it (+0x16: 0 free, 1 held); once Zelda holds the other half's (a line from her swirl to it) both push the door
+     * open (2, 3). Measured with a player's save state (2026-12-15): a tap on the half's own spot 0.7 up reaches its ring */
+    if (id == FCC('D', 'R', 'T', 'W') && st == 0) { *head = 1.25f; *tap_h = 0.7f; return SV_RING; }
     if ((id == FCC('T', 'R', 'E', 'S') || base == FCC('T', 'R', 'E', 'S') || id == FCC('T', 'R', 'L', 'S') || base == FCC('T', 'R', 'L', 'S')) &&
         (st == 2 || st == 3)) { *head = 1.15f; *tap_h = 0.5f; return SV_OPEN; }
     return SV_NONE;
@@ -1416,6 +1462,47 @@ static void st_choose_target(float px, float py, float pz, float sdx, float sdy)
 /* Link isn't the player's to move (talk, a sign, a cutscene): no prompt. His touch control runs
  * its no-stylus branch every frame he can be moved (hle_st_no_touch); in a message it doesn't. */
 static int st_talking(void) { return g_frames - g_ctl_frame > 4; }   /* (the game runs at 30 Hz: every other frame) */
+/* Action on the prompt's thing: tapped now if Link stands; if the stick was walking him, he stops first and the tap
+ * comes ACT_GAP frames later, aimed where the thing is on the screen then (the camera trails a running Link and
+ * catches up as he stops: a spot worked out at the press missed the rock after a long run, every time) */
+static void act_commit(float x, float y, float z) {
+    g_act.on = 1; g_act.throw_ = 0; g_act.verb = g_st_tgt.verb; g_act.ref = g_st_tgt.ref; g_act.until = g_frames + 90 + ACT_GAP;
+    g_act.x = x; g_act.y = y; g_act.z = z; g_act.wait = 0;
+    float sx, sy;
+    if (g_walk_frames_recent()) { script_clear(); g_act.wait = ACT_GAP; }
+    else if (st_project(x, y, z, &sx, &sy)) tap(sx, sy);
+}
+/* a throw: the farther the tap, the farther it goes, up to the DS's own limit (measured on Aboda's rock: 1.22 units
+ * for a 48 px tap sideways, 1.50 from 64 px on; 1.51 from 48 px upward, the camera's tilt), so 80 px the way (ux, uy),
+ * stepped back toward Link while the spot is off the screen or on one of its buttons */
+static void throw_tap(float ux, float uy) {
+    float d = 80;
+    while (d > 24 && (g_lsx + ux * d < 8 || g_lsx + ux * d > 247 || g_lsy + uy * d < 8 || g_lsy + uy * d > 183 ||
+                      touch_sprite_at(g_lsx + ux * d, g_lsy + uy * d, 2))) d -= 8;
+    tap(g_lsx + ux * d, g_lsy + uy * d);
+}
+static void act_throw(float ux, float uy) {   /* Action with "Throw": now, or after the stop if he was walking */
+    g_act.on = 1; g_act.throw_ = 1; g_act.verb = 0; g_act.ref = 0; g_act.until = g_frames + 30 + ACT_GAP;
+    g_act.x = ux; g_act.y = uy; g_act.wait = 0;
+    if (g_walk_frames_recent()) { script_clear(); g_act.wait = ACT_GAP; }
+    else throw_tap(ux, uy);
+}
+static void act_frame(void) {   /* each frame: the delayed tap */
+    float sx, sy;
+    if (!(g_act.wait > 0 && --g_act.wait == 0 && g_act.on)) return;
+    if (g_act.throw_) throw_tap(g_act.x, g_act.y);
+    else if (st_project(g_act.x, g_act.y, g_act.z, &sx, &sy)) tap(sx, sy);
+}
+static int act_holding(float stick, u32 carried) {   /* does the stick wait (Link is on his way to act)? */
+    if (!g_act.on) return 0;
+    /* (his own control pauses while the tap is down and he walks to the thing, so "he can't act" isn't an end;
+     * nor is no prompt for a moment: a carried thing, a message, another prompt chosen are) */
+    int other = g_st_tgt.verb != SV_NONE && (g_st_tgt.verb != g_act.verb || g_st_tgt.ref != g_act.ref);
+    if (g_act.wait > 0) return 1;   /* (stopping for the tap) */
+    if (g_act.throw_) other = 0, carried = !carried;   /* (a throw is done once nothing is carried) */
+    if (stick <= 0.2f || g_frames > g_act.until || carried || g_msg_box || other) g_act.on = 0;
+    return g_act.on;
+}
 /* what Link carries (an actor marked grabbed, ActorFlag 0x100, close to him), or 0 */
 static u32 st_carried(float lx, float ly, float lz) {
     u32 m = rd32(ST_ACTOR_MGR);
@@ -1461,7 +1548,7 @@ int assist_st_prompt(float *x, float *y, const char **verb) {
 static struct { int hold, on_her, cool, mode, halt, called, gone, steps, warp, lwait; u32 path, kind; Rect view, call; int has_view, has_call; } g_zl;
 static struct { int push; float dx, dz, t; } g_zd;   /* (the stick for her, for the step: world direction, tilt) */
 int g_zelda_drawn;   /* the setting (frontend_menu.inc, "zelda_movement") */
-static struct { int on, n, back, tgt; float cx, cy, cz, lx, lz, tx, ty; } g_zp;   /* the path being drawn: the pen, the last point */
+static struct { int on, n, back, tgt, arm, idle; float cx, cy, cz, lx, lz, tx, ty; } g_zp;   /* the path being drawn: the pen, the last point */
 static int zelda_icons(void) {   /* the round view icon and "Call", bottom left of the touch screen */
     int e = touch_engine();
     Rect v = {999, 999, -999, -999}, c = {999, 999, -999, -999};
@@ -1577,25 +1664,35 @@ static void zelda_tap_view(void) {
 /* Which Phantom she is in (PHTM, PMTB Torch, PMTC Warp, PMTD Wrecker; tower floors 9, 13-17, 18-20 measured with the
  * room scan): the Phantom actor that is alive but not shown (ActorFlag 2 off; measured on floor 9: the possessed Torch
  * Phantom's flags 0x14019, the free ones' x3) */
+/* Up or down a stair she comes along in it, but the new floor has no such actor (measured 2026-12-15 on floors 1 -> 2:
+ * only her own object, whose byte +0x80 is 1 while she is in a Phantom: 0 before, 1 in each of the four kinds, and 0
+ * for about 17 frames while the stair's room loads), so the kind she went in as is kept until that byte has been 0
+ * for a second */
+static u32 g_zkind; static long long g_zkind_off;
 static u32 zelda_kind(float wx, float wz) {
+    u32 z = rd32(0x027E0478u + 0x328), in = in_ram(z) && rd8(z + 0x80) == 1;
+    if (in) g_zkind_off = 0;
+    else if (!g_zkind_off) g_zkind_off = g_frames;
+    else if (g_frames - g_zkind_off > 60) g_zkind = 0;
+    in = g_zkind != 0;
     u32 mgr = rd32(0x027E0CE4u);
-    if (!in_ram(mgr)) return 0;
+    if (!in_ram(mgr)) return in ? g_zkind : 0;
     u32 t = rd32(mgr), e = rd32(mgr + 4);
     for (u32 q = t; in_ram(q) && q < e && q < t + 4096; q += 4) {
         u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x90) : 0;
         if (!in_ram(pr)) continue;
         u32 id = rd32(pr + 0x20);
         if (id != FCC('P', 'H', 'T', 'M') && id != FCC('P', 'M', 'T', 'B') && id != FCC('P', 'M', 'T', 'C') && id != FCC('P', 'M', 'T', 'D')) continue;
-        if ((rd32(a + 0x58) & 3) == 1) return id;   /* (alive, not shown: the one she is in; her own actor walks for it) */
+        if ((rd32(a + 0x58) & 3) == 1) { g_zkind = id; return id; }   /* (alive, not shown: the one she is in; her own actor walks for it) */
     }
     (void)wx; (void)wz;
-    return 0;
+    return in ? g_zkind : 0;
 }
 /* Things her line is drawn to on the DS (the line ending on them, lifted there; the game decides what happens):
  * a Warp Phantom's eyes (PHEY, "Warp": tower 100) and a Torch Phantom's unlit torches (SKDI not in its state 1, lit:
  * the whirlwind's puff leaves state 2; measured on floor 9, a line from her swirl lifted on the torch lights it, her
  * walking into it doesn't). Each is (world x, y, z); n at most 32. */
-typedef struct { float x, y, z; u32 a; } ZTarget;
+typedef struct { float x, y, z; u32 a; const char *verb; } ZTarget;
 static int zelda_line_targets(u32 kind, ZTarget *o, const char **verb) {
     int n = 0; *verb = NULL;
     if (kind == FCC('P', 'M', 'T', 'C')) {
@@ -1605,7 +1702,7 @@ static int zelda_line_targets(u32 kind, ZTarget *o, const char **verb) {
         for (u32 q = t; in_ram(q) && q < e && q < t + 4096 && n < 32; q += 4) {
             u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x90) : 0;
             if (!in_ram(pr) || rd32(pr + 0x20) != FCC('P', 'H', 'E', 'Y') || (rd32(a + 0x58) & 3) != 3) continue;
-            o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.5f, q12(rd32(a + 12)), a};
+            o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.5f, q12(rd32(a + 12)), a, "Warp"};
         }
         *verb = "Warp";
     } else if (kind == FCC('P', 'M', 'T', 'B')) {
@@ -1615,9 +1712,34 @@ static int zelda_line_targets(u32 kind, ZTarget *o, const char **verb) {
         for (u32 q = t; in_ram(q) && q < e && q < t + 4096 && n < 32; q += 4) {
             u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x3C) : 0;
             if (!in_ram(pr) || rd32(pr + 0x10) != FCC('S', 'K', 'D', 'I') || (s16)rd16(a + 0x16) == 1 || !(rd16(a + 0x1C) & 1)) continue;
-            o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.6f, q12(rd32(a + 12)), a};
+            o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.6f, q12(rd32(a + 12)), a, "Light"};
         }
         *verb = "Light";
+    }
+    if (n == 0) {   /* the Tower's two-ringed doors: a free ring (DRTW in state 0; Link holds the other, or will) */
+        u32 mgr = rd32(ST_MAPOBJ_MGR);
+        if (!in_ram(mgr)) return 0;
+        u32 t = rd32(mgr), e = rd32(mgr + 4);
+        for (u32 q = t; in_ram(q) && q < e && q < t + 4096 && n < 32; q += 4) {
+            u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x3C) : 0;
+            if (!in_ram(pr) || rd32(pr + 0x10) != FCC('D', 'R', 'T', 'W') || (s16)rd16(a + 0x16) != 0 || !(rd16(a + 0x1C) & 1)) continue;
+            o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.7f, q12(rd32(a + 12)), a, "Grab"};
+        }
+        if (n) *verb = "Grab";
+    }
+    if (kind == FCC('P', 'H', 'T', 'M')) {
+        /* crystal switches (SWHT: +0x16 0 not struck, 1 struck): on the DS a path drawn from her swirl and ended on one puts
+         * an X over it, and she walks there and strikes it. Measured on floor 2 (a playtest save, 2026-12-15): a line ended
+         * on the switch's base (0.3 up) and she struck it (0 -> 1). Only the plain Phantom's sword is measured so far */
+        u32 mgr = rd32(ST_MAPOBJ_MGR);
+        if (!in_ram(mgr)) return n;
+        u32 t = rd32(mgr), e = rd32(mgr + 4);
+        for (u32 q = t; in_ram(q) && q < e && q < t + 4096 && n < 32; q += 4) {
+            u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x3C) : 0;
+            if (!in_ram(pr) || rd32(pr + 0x10) != FCC('S', 'W', 'H', 'T') || (s16)rd16(a + 0x16) != 0 || !(rd16(a + 0x1C) & 1)) continue;
+            o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.3f, q12(rd32(a + 12)), a, "Hit"};
+        }
+        if (n && !*verb) *verb = "Hit";
     }
     return n;
 }
@@ -1639,64 +1761,114 @@ static int zelda_pen_seen(float x, float y, float z, float hx, float hz) {
     }
     return st_project(x, y, z, &sx, &sy) && sx >= 10 && sx <= 246 && sy >= 10 && sy <= 182;
 }
+/* a line to a thing (zelda_line_targets: a Warp Phantom's eyes, a Torch Phantom's unlit torches, a door's free ring): with
+ * one in view, Action draws that line, from the swirl at her feet to the one nearest the way the stick points, else nearest
+ * the middle of the view; the marker ("Warp", "Light", "Grab", "Hit") shows which. 1: drawn */
+static int zelda_line_action(const AssistInput *in, const AssistInput *prev, float m, float wx, float wy, float wz) {
+    ZTarget tg[32]; const char *verb; float zx, zy, bx = 0, by = 0, bs = 1e9f; int best = -1;
+    int nt = zelda_line_targets(zelda_kind(wx, wz), tg, &verb);
+    int her = nt && st_project(wx, wy, wz, &zx, &zy);
+    for (int i = 0; her && i < nt; i++) {
+        float sx, sy;
+        if (!st_project(tg[i].x, tg[i].y, tg[i].z, &sx, &sy) || sx < 4 || sx > 252 || sy < 4 || sy > 188) continue;
+        float vx = sx - zx, vy = sy - zy, vm = sqrtf(vx * vx + vy * vy), sc = (sx - 128) * (sx - 128) + (sy - 96) * (sy - 96);
+        if (m > 0.3f && vm > 1) sc = vm * (1.8f - (vx * in->walk_x + vy * in->walk_y) / (vm * m)) * 40;
+        if (sc < bs) { bs = sc; best = i; bx = sx; by = sy; }
+    }
+    if (best >= 0 && g_nscript == 0) {
+        g_st_prompt_x = bx; g_st_prompt_y = by - 12; g_st_prompt_verb = tg[best].verb ? tg[best].verb : verb;
+        if (in->action && !prev->action) { zelda_line_to(zx, zy, bx, by); return 1; }
+    }
+    return 0;
+}
+/* Default move by one input at a time (2026-12-15, a playtest: "anytime link tries to control her with the stick, it breaks
+ * away from zelda and control is returned to link"). On a pad the Zelda key is D-pad up, under the same thumb as the
+ * stick, so "hold the key and steer" can't be done there; a press only turned the view to her, and the stick then walked
+ * Link and took the view back. Now a press arms her path: the stick draws it from her feet (Link stands), and letting go of
+ * the stick ends it: she walks it and the stick is Link's again. Another press before steering puts it away. Holding the
+ * key and steering still draws (keyboards); holding it while "Call" is up still calls her. */
+static void zelda_pen_down(u32 p, float wx, float wy, float wz) {   /* the pen goes down on her swirl */
+    g_zp.on = 1; g_zp.n = 1; g_zp.cx = g_zp.lx = wx; g_zp.cy = wy; g_zp.cz = g_zp.lz = wz; g_zp.tgt = -1; g_zp.idle = 0;
+    zelda_point(p, 0, wx, wy, wz);
+    wr16(p + 0xAF8, 0); wr32(p + 0x884, rd32(p + 0x880) + 12); wr32(p + 0xAEC, rd32(p + 0xAE8) + 6);
+    /* (off the screen, the view goes to her while it is drawn, and back after) */
+    if (!g_zl.on_her && !g_zl.cool && !zelda_pen_seen(wx, wy, wz, wx, wz))
+        { zelda_tap_view(); g_zp.back = 1; }
+}
+static void zelda_pen_move(const AssistInput *in, float m, u32 p, float wx, float wz) {
+    if (m > 0.3f) {
+        float dx, dz, t = (m - 0.3f) / 0.7f;
+        zelda_stick(in->walk_x / m, in->walk_y / m, &dx, &dz);
+        float step = 0.03f + 0.09f * t * t;   /* (about 7 units a second at full tilt) */
+        /* the pen stays on the screen, as the stylus does: a way off it is kept only along the edge */
+        for (int k = 0; k < 3; k++) {
+            float nx = g_zp.cx + (k != 2 ? dx * step : 0), nz = g_zp.cz + (k != 1 ? dz * step : 0);
+            if (zelda_pen_seen(nx, g_zp.cy, nz, wx, wz)) { g_zp.cx = nx; g_zp.cz = nz; break; }
+        }
+        float ex = g_zp.cx - g_zp.lx, ez = g_zp.cz - g_zp.lz;
+        if (ex * ex + ez * ez >= 0.25f && g_zp.n < 99) {
+            zelda_point(p, g_zp.n, g_zp.cx, g_zp.cy, g_zp.cz); g_zp.n++;
+            g_zp.lx = g_zp.cx; g_zp.lz = g_zp.cz;
+            wr16(p + 0xAF8, 0); wr32(p + 0x884, rd32(p + 0x880) + 12 * g_zp.n); wr32(p + 0xAEC, rd32(p + 0xAE8) + 6 * g_zp.n);
+        }
+    }
+    {   /* the pen on a thing her line can be drawn to: its marker, and letting go draws the line to it */
+        ZTarget tg[32]; const char *verb; int nt = zelda_line_targets(zelda_kind(wx, wz), tg, &verb);
+        g_zp.tgt = -1;
+        for (int i = 0; i < nt; i++) {
+            float dx = tg[i].x - g_zp.cx, dz = tg[i].z - g_zp.cz, sx, sy;
+            if (dx * dx + dz * dz < 1.2f * 1.2f && st_project(tg[i].x, tg[i].y, tg[i].z, &sx, &sy)) {
+                g_zp.tgt = i; g_zp.tx = sx; g_zp.ty = sy; g_st_prompt_x = sx; g_st_prompt_y = sy - 12;
+                g_st_prompt_verb = tg[i].verb ? tg[i].verb : verb; break;
+            }
+        }
+    }
+}
+static void zelda_pen_up(float wx, float wy, float wz) {   /* let go: she walks what was drawn */
+    g_zp.on = 0;
+    float zx, zy;
+    if (g_zp.tgt >= 0 && st_project(wx, wy, wz, &zx, &zy)) {   /* (ending on a thing: the line, as the stylus draws it) */
+        u32 p0 = zelda_path(); if (p0) { wr32(p0 + 0x884, rd32(p0 + 0x880)); wr32(p0 + 0xAEC, rd32(p0 + 0xAE8)); }
+        zelda_line_to(zx, zy, g_zp.tx, g_zp.ty); g_zp.tgt = -1;
+    }
+}
 static int zelda_drawn(const AssistInput *in, const AssistInput *prev, int *touch, float m, float wx, float wy, float wz) {
     g_zl.mode = 0; g_zd.push = 0;
     u32 p = zelda_path();
     if (in->partner) {
         g_zl.hold++;
-        if (!g_zp.on && m > 0.3f && p && !g_zl.called && g_nscript == 0) {   /* the pen goes down on her swirl */
-            g_zp.on = 1; g_zp.n = 1; g_zp.cx = g_zp.lx = wx; g_zp.cy = wy; g_zp.cz = g_zp.lz = wz; g_zp.tgt = -1;
-            zelda_point(p, 0, wx, wy, wz);
-            wr16(p + 0xAF8, 0); wr32(p + 0x884, rd32(p + 0x880) + 12); wr32(p + 0xAEC, rd32(p + 0xAE8) + 6);
-            /* (off the screen, the view goes to her while it is drawn, and back after) */
-            if (!g_zl.on_her && !g_zl.cool && !zelda_pen_seen(wx, wy, wz, wx, wz))
-                { zelda_tap_view(); g_zp.back = 1; }
-        }
-        if (g_zp.on && p) {
-            if (m > 0.3f) {
-                float dx, dz, t = (m - 0.3f) / 0.7f;
-                zelda_stick(in->walk_x / m, in->walk_y / m, &dx, &dz);
-                float step = 0.03f + 0.09f * t * t;   /* (about 7 units a second at full tilt) */
-                /* the pen stays on the screen, as the stylus does: a way off it is kept only along the edge */
-                for (int k = 0; k < 3; k++) {
-                    float nx = g_zp.cx + (k != 2 ? dx * step : 0), nz = g_zp.cz + (k != 1 ? dz * step : 0);
-                    if (zelda_pen_seen(nx, g_zp.cy, nz, wx, wz)) { g_zp.cx = nx; g_zp.cz = nz; break; }
-                }
-                float ex = g_zp.cx - g_zp.lx, ez = g_zp.cz - g_zp.lz;
-                if (ex * ex + ez * ez >= 0.25f && g_zp.n < 99) {
-                    zelda_point(p, g_zp.n, g_zp.cx, g_zp.cy, g_zp.cz); g_zp.n++;
-                    g_zp.lx = g_zp.cx; g_zp.lz = g_zp.cz;
-                    wr16(p + 0xAF8, 0); wr32(p + 0x884, rd32(p + 0x880) + 12 * g_zp.n); wr32(p + 0xAEC, rd32(p + 0xAE8) + 6 * g_zp.n);
-                }
-            }
-            {   /* the pen on a thing her line can be drawn to: its marker, and letting go draws the line to it */
-                ZTarget tg[32]; const char *verb; int nt = zelda_line_targets(zelda_kind(wx, wz), tg, &verb);
-                g_zp.tgt = -1;
-                for (int i = 0; i < nt; i++) {
-                    float dx = tg[i].x - g_zp.cx, dz = tg[i].z - g_zp.cz, sx, sy;
-                    if (dx * dx + dz * dz < 1.2f * 1.2f && st_project(tg[i].x, tg[i].y, tg[i].z, &sx, &sy)) {
-                        g_zp.tgt = i; g_zp.tx = sx; g_zp.ty = sy; g_st_prompt_x = sx; g_st_prompt_y = sy - 12; g_st_prompt_verb = verb; break;
-                    }
-                }
-            }
-            return 1;   /* (the stick is the pen: Link stands) */
-        }
+        if (!g_zp.on && m > 0.3f && p && !g_zl.called && g_nscript == 0) { zelda_pen_down(p, wx, wy, wz); g_zp.arm = 0; }
+        if (g_zp.on && p) { zelda_pen_move(in, m, p, wx, wz); return 1; }   /* (the stick is the pen: Link stands) */
         if (g_zl.hold == 20 && g_zl.has_call && !g_zl.on_her && g_nscript == 0) {
-            tap((g_zl.call.x0 + g_zl.call.x1) * 0.5f, (g_zl.call.y0 + g_zl.call.y1) * 0.5f); g_zl.called = 1;
+            tap((g_zl.call.x0 + g_zl.call.x1) * 0.5f, (g_zl.call.y0 + g_zl.call.y1) * 0.5f); g_zl.called = 1; g_zp.arm = 0;
         }
         return 1;
     }
     if (prev->partner) {
         int drew = g_zp.on;
-        g_zp.on = 0;   /* let go: she walks what was drawn */
-        float zx, zy;
-        if (drew && g_zp.tgt >= 0 && st_project(wx, wy, wz, &zx, &zy)) {   /* (ending on a thing: the line, as the stylus draws it) */
-            u32 p0 = zelda_path(); if (p0) { wr32(p0 + 0x884, rd32(p0 + 0x880)); wr32(p0 + 0xAEC, rd32(p0 + 0xAE8)); }
-            zelda_line_to(zx, zy, g_zp.tx, g_zp.ty); g_zp.tgt = -1;
+        if (drew) zelda_pen_up(wx, wy, wz);
+        else if (!g_zl.called && g_zl.hold < 20 && g_nscript == 0) {   /* a press: her path is armed (again: put away) */
+            g_zp.arm ^= 1;
+            if (!g_zp.arm && g_zp.back && g_zl.on_her && !g_zl.cool) { g_zp.back = 0; zelda_tap_view(); }
+            else if (g_zp.arm && !g_zl.on_her && !g_zl.cool && !zelda_pen_seen(wx, wy, wz, wx, wz)) { zelda_tap_view(); g_zp.back = 1; }
         }
-        if (!drew && !g_zl.called && g_zl.hold < 20 && g_nscript == 0) zelda_tap_view();   /* a press: the view to her and back */
         g_zl.hold = 0; g_zl.called = 0;
         if (!drew) return 1;
+    }
+    if (g_zp.arm) {   /* armed: the stick draws her path, and letting go of it ends the path */
+        if (!g_zp.on && zelda_line_action(in, prev, m, wx, wy, wz)) { g_zp.arm = 0; return 1; }   /* (or Action draws her line to a thing) */
+        if ((in->action && !prev->action) || (in->slash && !prev->slash) || (in->roll && !prev->roll) || *touch || !p) {
+            g_zp.arm = 0; if (g_zp.on) zelda_pen_up(wx, wy, wz);   /* (another move: put away) */
+        } else {
+            if (!g_zp.on && m > 0.3f && g_nscript == 0) zelda_pen_down(p, wx, wy, wz);
+            if (g_zp.on) {
+                zelda_pen_move(in, m, p, wx, wz);
+                /* (6 frames at rest end it: the stick passes through the middle when it turns sharply) */
+                g_zp.idle = m > 0.3f ? 0 : g_zp.idle + 1;
+                if (g_zp.idle >= 6) { zelda_pen_up(wx, wy, wz); g_zp.arm = 0; g_zl.cool = 0; }
+            }
+            return 1;   /* (Link stands while it is armed) */
+        }
     }
     if (g_zp.back && g_zl.on_her && !g_zl.cool && g_nscript == 0 && !*touch) { g_zp.back = 0; zelda_tap_view(); return 1; }   /* (then back to Link) */
     if (g_zp.back && !g_zl.on_her) g_zp.back = 0;
@@ -1749,7 +1921,7 @@ static int zelda_frame(const AssistInput *in, const AssistInput *prev, u16 *keys
     g_zl_riding = 0;
     if (!up && zelda_world(&wx, &wy, &wz) && zelda_riding(wx, wy, wz)) up = g_zl_riding = 1;   /* (aboard: no icons, she still moves) */
     else if (up) g_zl_riding = zelda_riding(wx, wy, wz);
-    if (!up) { memset(&g_zl, 0, sizeof g_zl); g_zd.push = 0; g_zp.on = 0; return 0; }
+    if (!up) { memset(&g_zl, 0, sizeof g_zl); g_zd.push = 0; g_zp.on = 0; g_zp.arm = 0; return 0; }
     if (in->partner) *keys |= 1u << 6;   /* (on a controller the key shares D-pad up) */
     if (g_zl.cool > 0) g_zl.cool--;
     if (g_zl.halt > 0) g_zl.halt--;
@@ -1790,24 +1962,7 @@ static int zelda_frame(const AssistInput *in, const AssistInput *prev, u16 *keys
         g_zl.warp = 0;
     }
     g_zl.lwait = 0;
-    {   /* a line to a thing (zelda_line_targets: a Warp Phantom's eyes, a Torch Phantom's unlit torches): with one in view,
-         * Action draws that line, from the swirl at her feet to the one nearest the way the stick points, else nearest
-         * the middle of the view; the marker ("Warp", "Light") shows which */
-        ZTarget tg[32]; const char *verb; float zx, zy, bx = 0, by = 0, bs = 1e9f; int best = -1;
-        int nt = zelda_line_targets(zelda_kind(wx, wz), tg, &verb);
-        int her = nt && st_project(wx, wy, wz, &zx, &zy);
-        for (int i = 0; her && i < nt; i++) {
-            float sx, sy;
-            if (!st_project(tg[i].x, tg[i].y, tg[i].z, &sx, &sy) || sx < 4 || sx > 252 || sy < 4 || sy > 188) continue;
-            float vx = sx - zx, vy = sy - zy, vm = sqrtf(vx * vx + vy * vy), sc = (sx - 128) * (sx - 128) + (sy - 96) * (sy - 96);
-            if (m > 0.3f && vm > 1) sc = vm * (1.8f - (vx * in->walk_x + vy * in->walk_y) / (vm * m)) * 40;
-            if (sc < bs) { bs = sc; best = i; bx = sx; by = sy; }
-        }
-        if (best >= 0 && g_nscript == 0) {
-            g_st_prompt_x = bx; g_st_prompt_y = by - 12; g_st_prompt_verb = verb;
-            if (in->action && !prev->action) { zelda_line_to(zx, zy, bx, by); g_zl.warp = 90; g_zd.push = 0; return 1; }
-        }
-    }
+    if (zelda_line_action(in, prev, m, wx, wy, wz)) { g_zl.warp = 90; g_zd.push = 0; return 1; }
     g_zd.push = m > 0.3f;
     if (g_zd.push) {
         zelda_stick(in->walk_x / m, in->walk_y / m, &g_zd.dx, &g_zd.dz); g_zd.t = m;
@@ -1841,11 +1996,59 @@ int assist_st_zelda(int *vx0, int *vy0, int *vx1, int *vy1, int *call, int *call
     if (!g_zl.has_view || g_zl.view.x0 > 255) return 0;
     *vx0 = g_zl.view.x0; *vy0 = g_zl.view.y0; *vx1 = g_zl.view.x1; *vy1 = g_zl.view.y1;
     *call = g_zl.has_call ? (g_zl.call.y0 + g_zl.call.y1) / 2 : -1; *callx1 = g_zl.call.x1;
-    *steering = g_zelda_drawn ? (g_zp.on ? 3 : 2) : g_zl.mode; *viewed = g_zl.on_her;   /* (0 Link, 1 Zelda, 2 default move, 3 drawing) */
+    *steering = g_zelda_drawn ? (g_zp.on ? (g_zp.arm ? 5 : 3) : g_zp.arm ? 4 : 2) : g_zl.mode; *viewed = g_zl.on_her;   /* (0 Link, 1 Zelda, 2 default move, 3 drawing (key held), 4 armed, 5 drawing (armed)) */
     return 1;
 }
 
 static AssistInput g_prev;
+/* The Tears of Light and the small keys (2026-12-15, a playtest: "Put the tears of light under the hearts on the main screen,
+ * keys as well"). The DS draws them on the map screen (UICounterManager, ov024): the three Tears slots at its top right
+ * (16x16 each, about 15 px apart, filled up to the count), one key icon per small key at its bottom right (about 11 px
+ * apart). In the corner map they are smudges; single.c draws the same sprites in a row under the hearts and the map
+ * screen's copies are hidden while it does. Counts: the item manager, *(*027E0CE0 + 0x2C), +0x16 tears, +0x17 keys
+ * (Inventory). Only what the game itself shows is drawn, so outside the Tower and dungeons nothing appears. */
+int g_st_cnt_e = -1, g_st_tears[3], g_st_ntears, g_st_keys[8], g_st_nkeys, g_st_cnt_drawn = -100, g_st_hearts_bottom = 16;
+static void st_counters(void) {
+    g_st_ntears = g_st_nkeys = 0;
+    u32 b = rd32(0x027E0CE0u); if (!in_ram(b)) return;
+    u32 im = rd32(b + 0x2C); if (!in_ram(im)) return;
+    int keys = rd8(im + 0x17);
+    int e = touch_engine() ^ 1;   /* (the map screen) */
+    int ti[3], nt = 0, ki[8], nk = 0;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        if ((o[1] & 3) == 2 || (o[1] & 1) || (o[0] >> 6) != 0 || (o[3] >> 6) != 1) continue;   /* (shown, plain, 16x16) */
+        int y = o[0]; if (y >= 192) y -= 256;
+        int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+        if (y >= -4 && y < 12 && x >= 168 && nt < 3) ti[nt++] = i;
+        else if (y >= 160 && y < 184 && x >= 168 && nk < 8) ki[nk++] = i;
+    }
+    /* (left to right, as the DS has them) */
+    for (int a = 0; a < nt; a++) for (int c = a + 1; c < nt; c++) if ((g_oam[(e ? 0x400 : 0) + ti[c] * 8 + 2] | (g_oam[(e ? 0x400 : 0) + ti[c] * 8 + 3] & 1) << 8) < (g_oam[(e ? 0x400 : 0) + ti[a] * 8 + 2] | (g_oam[(e ? 0x400 : 0) + ti[a] * 8 + 3] & 1) << 8)) { int t = ti[a]; ti[a] = ti[c]; ti[c] = t; }
+    for (int a = 0; a < nk; a++) for (int c = a + 1; c < nk; c++) if ((g_oam[(e ? 0x400 : 0) + ki[c] * 8 + 2] | (g_oam[(e ? 0x400 : 0) + ki[c] * 8 + 3] & 1) << 8) < (g_oam[(e ? 0x400 : 0) + ki[a] * 8 + 2] | (g_oam[(e ? 0x400 : 0) + ki[a] * 8 + 3] & 1) << 8)) { int t = ki[a]; ki[a] = ki[c]; ki[c] = t; }
+    if (nt == 3) { memcpy(g_st_tears, ti, sizeof ti); g_st_ntears = 3; }   /* (the whole row of slots, or it isn't the counter) */
+    if (keys > 0 && nk > 0 && nk <= keys) { memcpy(g_st_keys, ki, sizeof(int) * (size_t)nk); g_st_nkeys = nk; }
+    g_st_cnt_e = e;
+    {   /* where the hearts end (the touch screen's top left), for the row under them */
+        int te = touch_engine(), bot = 0;
+        for (int i = 0; i < 128; i++) {
+            const u8 *o = &g_oam[(te ? 0x400 : 0) + i * 8];
+            if ((o[1] & 3) == 2) continue;
+            int y = o[0]; if (y >= 192) y -= 256;
+            int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+            int x0, y0, x1, y1;
+            if (y < -16 || y > 24 || x > 120 || !gpu2d_obj_tight(te, i, &x0, &y0, &x1, &y1)) continue;
+            if (y + y1 > bot) bot = y + y1;
+        }
+        g_st_hearts_bottom = bot > 0 && bot < 40 ? bot : 16;
+    }
+    if ((int)g_frames - g_st_cnt_drawn <= 2) {   /* (drawn under the hearts: not again on the map screen) */
+        extern u32 g_obj_hide[2][4];
+        for (int k = 0; k < g_st_ntears; k++) g_obj_hide[e][g_st_tears[k] >> 5] |= 1u << (g_st_tears[k] & 31);
+        for (int k = 0; k < g_st_nkeys; k++) g_obj_hide[e][g_st_keys[k] >> 5] |= 1u << (g_st_keys[k] & 31);
+    }
+}
+
 static const char *g_hint;
 static int g_frames_nav;
 static u16 g_pkeys = 0x3FF;
@@ -1865,8 +2068,9 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     int field = mode == GS_ADVENTURE && ui == 1 && !gs_ui_changing() && !paused;   /* (the pause screen: the DS's own buttons) */
     (void)ui;
     locate_link();
+    if (field) st_counters(); else g_st_ntears = g_st_nkeys = 0;
     g_walk_m = 0;
-    if (*touch) { script_clear(); g_focus = -1; g_focus_ok = 0; }   /* the mouse / pointer has the screen */
+    if (*touch) { script_clear(); g_focus = -1; g_focus_ok = 0; g_act.on = g_act.wait = 0; }   /* the mouse / pointer has the screen */
     if (!(mode == GS_FILESELECT)) g_name_on = 0;
 
     /* menus and the other touch-screen UIs: focus targets */
@@ -1874,6 +2078,16 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
      * stations beside it once passed for an answer's tail and bubble, hiding GO! / CANCEL after a route to
      * Rabbitland Rescue) */
     if ((mode == GS_ADVENTURE && !gs_ui_changing() && ui != 3) || mode == GS_FILESELECT) find_choices(); else g_nchoice = 0;
+    {   /* (with 3D on both screens the game's two 2D engines trade screens every frame, and the touch screen's sprites are
+         * read from the other engine on every second one: Tower of Spirits' lobby, "Do you want to go back to the
+         * entrance?" lost its answers every other frame, so the focus came and went and the ring was drawn in the wrong
+         * place. Answers just seen are kept through such a frame, as item 42's banner test does) */
+        static Rect keep[4]; static int nkeep; static u64 kept_at;
+        if (g_nchoice) { memcpy(keep, g_choice, sizeof keep); nkeep = g_nchoice; kept_at = g_frames; }
+        else if (nkeep && g_frames - kept_at <= 2 && mode == GS_ADVENTURE && !gs_ui_changing() && ui != 3 && !*touch)
+            { memcpy(g_choice, keep, sizeof keep); g_nchoice = nkeep; }
+        else nkeep = 0;
+    }
     /* catching a rabbit (UI 17: the train stops, a rabbit hops about a field on the touch screen for a few seconds;
      * on the DS a tap throws the net there): no buttons to choose (the frame's corners and the clock are drawn
      * ones); Action throws at the rabbit ("Catch" over it) */
@@ -2161,7 +2375,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     }
     if (riding && !g_nscript && train_target()) { g_st_prompt_x = g_tr.tx; g_st_prompt_y = g_tr.ty - 10; g_st_prompt_verb = g_tr.rabbit ? "Catch" : "Fire"; }
     int zelda = field && !nav && !riding && !aiming && !*touch && zelda_frame(&in, &prev, keys, touch, tx, ty);
-    if (!field || nav || riding) { g_zl.hold = 0; g_zl.has_view = 0; g_zd.push = 0; }   /* (her mode is kept through a message or a menu) */
+    if (!field || nav || riding) { g_zl.hold = 0; g_zl.has_view = 0; g_zd.push = 0; if (g_zp.on) g_zp.on = 0; g_zp.arm = 0; }   /* (her mode is kept through a message or a menu) */
     if (zelda) g_hint = "zelda";
     int blk = field && !nav && !riding && !aiming && !zelda && blk_frame(&in, &prev, keys, touch, tx, ty);
     if (!field || nav || riding) g_blk.on = 0;
@@ -2175,10 +2389,13 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             float sdx = wm > 0.3f ? in.walk_x / wm : g_fx, sdy = wm > 0.3f ? in.walk_y / wm : g_fy;
             int free_ = !cut && g_link_ok && link_world(&lx, &ly, &lz, &la) && !st_talking();
             u32 held = free_ ? st_carried(lx, ly, lz) : 0;
-            if (free_ && !held) st_choose_target(lx, ly, lz, sdx, sdy);
+            g_act_carry = held;
+            /* (not while Zelda has the stick or her path is being drawn: Link's target tapped then hands the game back to
+             * him. Playtest: "Pressing A still seems to switch back to Link when playing as phantom Zelda") */
+            if (free_ && !held && !zelda) st_choose_target(lx, ly, lz, sdx, sdy);
             else { g_st_tgt.verb = SV_NONE; g_st_tgt_frames = 0; }
             float px, py;
-            if (held && g_nscript == 0 && st_project(lx, ly + 2.3f, lz, &px, &py)) {   /* carrying: Action throws (a tap ahead) */
+            if (held && !zelda && g_nscript == 0 && st_project(lx, ly + 2.3f, lz, &px, &py)) {   /* carrying: Action throws (a tap ahead) */
                 g_st_prompt_x = px; g_st_prompt_y = py; g_st_prompt_verb = k_sverb[SV_THROW];
             } else if (g_st_tgt.verb && g_st_tgt_frames >= 2 && g_nscript == 0 && st_project(g_st_tgt.x, g_st_tgt.y + g_st_tgt.head, g_st_tgt.z, &px, &py)) {
                 g_st_prompt_x = px; g_st_prompt_y = py; g_st_prompt_verb = k_sverb[g_st_tgt.verb];
@@ -2190,20 +2407,24 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
          * the talk never went on.) */
         int away = st_talking() || g_lsx < 0 || g_lsx > 255 || g_lsy < 0 || g_lsy > 191;
         if (away && g_nscript == 0 && !g_st_tgt.verb && !g_st_prompt_verb) {
-            if (in.action) *keys &= (u16)~1u;
-            if (in.roll) *keys &= (u16)~2u;
+            if (!zelda || st_talking()) {   /* (Zelda has the stick: no DS buttons for Link) */
+                if (in.action) *keys &= (u16)~1u;
+                if (in.roll) *keys &= (u16)~2u;
+            }
         }
-        else if (g_nscript == 0) {
+        else if (g_nscript == 0 && !zelda) {   /* (Link's buttons: not while Zelda has the stick, where Action is hers) */
             float tx_, ty_;
+            if ((in.slash && !prev.slash) || (in.spin && !prev.spin) || (in.roll && !prev.roll)) g_act.on = g_act.wait = 0;   /* (another move instead) */
             if (in.action && !prev.action && g_st_tgt.verb && st_project(g_st_tgt.x, g_st_tgt.y + g_st_tgt.tap_h, g_st_tgt.z, &tx_, &ty_)) {
                 if (g_st_tgt.verb == SV_GRAB) { blk_snapshot(); g_blk.on = 1; g_blk.gone = 0; g_blk.seen = 0; }
                 if (g_st_tgt.verb == SV_RIDE) g_ride_retry = 45;   /* (from further back he only walks to the edge: a second tap jumps) */
-                tap(tx_, ty_);   /* the thing the prompt is over: the game walks Link to it and acts, as for a stylus tap */
+                /* the thing the prompt is over: the game walks Link to it and acts, as for a stylus tap */
+                act_commit(g_st_tgt.x, g_st_tgt.y + g_st_tgt.tap_h, g_st_tgt.z);
             }
             else if (in.action && !prev.action && g_st_prompt_verb == k_sverb[SV_THROW]) {   /* a throw: the way the stick points, else ahead */
                 float wm2 = sqrtf(in.walk_x * in.walk_x + in.walk_y * in.walk_y);
                 float ux = wm2 > 0.3f ? in.walk_x / wm2 : g_fx, uy = wm2 > 0.3f ? in.walk_y / wm2 : g_fy;
-                tap(g_lsx + ux * 48, g_lsy + uy * 48);
+                act_throw(ux, uy);
             }
             else if (in.action && !prev.action) tap(g_lsx + g_fx * 32, g_lsy + g_fy * 32);   /* just in front of Link (talk,
                                                 * check, open; moves dialogue on); 32 px as the D-Pad Patch */
@@ -2215,7 +2436,8 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             else if (in.roll && !prev.roll) roll(in.walk_x, in.walk_y);
         }
         float m = sqrtf(in.walk_x * in.walk_x + in.walk_y * in.walk_y);
-        if (g_nscript == 0 && m > 0.2f) {   /* the stick walks him (hle_st_no_touch) */
+        if (g_nscript == 0 && m > 0.2f && !zelda && !act_holding(m, g_act_carry)) {   /* the stick walks him (hle_st_no_touch;
+                                                    * not while it steers Zelda or draws her path) */
             g_walk_m = (m - 0.2f) / 0.8f; g_walk_x = in.walk_x / m; g_walk_y = in.walk_y / m;
         }
         g_hint = g_st_tgt.verb ? k_sverb[g_st_tgt.verb] : "ahead";
@@ -2229,6 +2451,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     /* the title ("Touch the screen!"): Action / Start taps */
     if (mode == GS_STARTUP && !*touch && g_nscript == 0 && ((in.action && !prev.action) || (dn & 8))) tap(128, 96);   /* (Action or Start) */
 
+    act_frame();
     if (g_pos < g_nscript && !*touch) {
         Step s = g_script[g_pos++];
         if (s.down) { *touch = 1; *tx = s.x; *ty = s.y; }
@@ -2269,7 +2492,7 @@ void assist_st_link_screen(float *x, float *y) { *x = g_lsx; *y = g_lsy; }
 const char *assist_st_action_hint(void) { return g_hint; }
 int assist_st_targets_text(char *out, int n) {
     int o = snprintf(out, (size_t)n, "ctl %lld tgt %s/%d prompt %s msg %d walk %d %08x sp %x ang %x nav %d focus %d link %.0f,%.0f ok %d face %.2f,%.2f ui %d mode %d eng %d dc %08x%s zl %d%d%d%d%d:",
-        (long long)(g_frames - g_ctl_frame), k_sverb[g_st_tgt.verb], g_st_tgt_frames, g_st_prompt_verb ? g_st_prompt_verb : "-", g_msg_box, g_walk_frames, g_walk_self, g_walk_sp, g_walk_ang, g_nav, g_focus, g_lsx, g_lsy, g_link_ok, g_fx, g_fy, gs_ui_mode(), gs_mode(), touch_engine(), dcnt(), g_bgdbg, g_zl.has_view, g_zl.has_call, g_zd.push && g_zl.path && zelda_npts(g_zl.path) > 0, g_zelda_drawn ? (g_zp.on ? 3 : 2) : g_zl.mode, g_zl.on_her);
+        (long long)(g_frames - g_ctl_frame), k_sverb[g_st_tgt.verb], g_st_tgt_frames, g_st_prompt_verb ? g_st_prompt_verb : "-", g_msg_box, g_walk_frames, g_walk_self, g_walk_sp, g_walk_ang, g_nav, g_focus, g_lsx, g_lsy, g_link_ok, g_fx, g_fy, gs_ui_mode(), gs_mode(), touch_engine(), dcnt(), g_bgdbg, g_zl.has_view, g_zl.has_call, g_zd.push && g_zl.path && zelda_npts(g_zl.path) > 0, g_zelda_drawn ? (g_zp.on ? (g_zp.arm ? 5 : 3) : g_zp.arm ? 4 : 2) : g_zl.mode, g_zl.on_her);
     for (int i = 0; i < g_ntg && o < n - 32; i++) o += snprintf(out + o, (size_t)(n - o), " [%d,%d %dx%d]", g_tg[i].x0, g_tg[i].y0, g_tg[i].x1 - g_tg[i].x0, g_tg[i].y1 - g_tg[i].y0);
     if (g_blk.on && o < n - 40) o += snprintf(out + o, (size_t)(n - o), " blk %d/%d/%d", g_blk.seen, g_blk.n, g_blk.gone);
     { float wx, wy, wz; if (o < n - 60 && zelda_world(&wx, &wy, &wz)) { ZTarget tg[32]; const char *vb; u32 k = zelda_kind(wx, wz); int nt = zelda_line_targets(k, tg, &vb);
@@ -2282,7 +2505,7 @@ int assist_st_targets_text(char *out, int n) {
         o += snprintf(out + o, (size_t)(n - o), " zp %d/%d/%d@%.0f,%.0f", zp ? zelda_npts(zp) : -1, zp ? rd16(zp + 0xAF8) : -1, g_zp.n, sx, sy); }
     if (g_tr.has_tgt && in_ram(g_tr.tgt) && o < n - 40) {   /* (the train's mark: what, where on the screen) */
         u32 pr = rd32(g_tr.tgt + 0x90), v = in_ram(pr) ? rd32(pr + 0x20) : 0;
-        o += snprintf(out + o, (size_t)(n - o), " trtgt %c%c%c%c %.0f,%.0f", (int)(v >> 24 & 255), (int)(v >> 16 & 255), (int)(v >> 8 & 255), (int)(v & 255), g_tr.tx, g_tr.ty);
+        o += snprintf(out + o, (size_t)(n - o), " trtgt %c%c%c%c %.0f,%.0f @%08x", (int)(v >> 24 & 255), (int)(v >> 16 & 255), (int)(v >> 8 & 255), (int)(v & 255), g_tr.tx, g_tr.ty, (unsigned)g_tr.tgt);
     }
     if (o < n - 40) o += snprintf(out + o, (size_t)(n - o), " via %d/%d junc %d", g_nvia, g_via_last, g_njunc);
     return o;
@@ -2340,12 +2563,12 @@ int assist_st_near(float r, char *out, int n) {
 void assist_st_state_loaded(void) {
     g_hop_wait = g_hop_still = 0; g_nvia = 0;
     script_clear();
-    memset(&g_zl, 0, sizeof g_zl); memset(&g_zd, 0, sizeof g_zd); memset(&g_zp, 0, sizeof g_zp);
+    memset(&g_zl, 0, sizeof g_zl); memset(&g_zd, 0, sizeof g_zd); memset(&g_zp, 0, sizeof g_zp); g_zkind = 0; g_zkind_off = 0;
     g_cam_have = 0;
     memset(&g_blk, 0, sizeof g_blk); memset(&g_mp, 0, sizeof g_mp);
     memset(&g_aim, 0, sizeof g_aim); memset(&g_tr, 0, sizeof g_tr);
     g_focus = -1; g_focus_ok = 0; g_ntg = 0; g_nav = 0;
     memset(&g_st_tgt, 0, sizeof g_st_tgt); g_st_tgt_frames = 0;
-    g_walk_frames = 0; g_msg_box = 0; g_nchoice = 0; g_sheet_pal = -1; g_typen = 0;
+    g_walk_frames = 0; g_walk_last = 0; g_act.on = 0; g_msg_box = 0; g_nchoice = 0; g_sheet_pal = -1; g_typen = 0;
 }
 

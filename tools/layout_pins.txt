@@ -1,0 +1,4 @@
+# where each program keeps the save states' memory and its constants (tools/pin_layout.py): program, then
+# Linux: .rodata start, snap_data_begin, snap_bss_begin; Windows: snap_data_begin, .rdata start, snap_bss_begin
+ph-native 41e5b000 42487610 424c7d80
+ph-native.exe 141e59000 141e9a000 1423e5030

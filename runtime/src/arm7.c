@@ -1,18 +1,19 @@
-/* ARM7 co-processor: the game's real ARM7 binary + BIOS run on Unicorn
- * (an ARM CPU emulator); its peripherals are emulated here.
+/* ARM7 co-processor: the game's real ARM7 binary + BIOS run on the port's own ARM
+ * interpreter (armcore.c, ARMv4T); its peripherals are emulated here.
  * References: GBATEK; melonDS SPI.cpp / RTC.cpp / SPU.cpp. */
 #include <time.h>
-#include <unicorn/unicorn.h>
 #include "rt.h"
+#include "armcore.h"
+#include "arm7blocks.h"
 
-static uc_engine *g_uc;
+/* the ARM7's registers and the interpreter running it (armcore.c; up to 0.9.1 the Unicorn library: checked
+ * against it through all 16 harness segments, every register and both RAM areas the same after every slice) */
+static Cpu g_c7;
+static ArmCore g_a7;
 
-/* kept as they are in this run when a save state is loaded (state.c): host pointers */
-void state_keep(void *p, size_t n);
-__attribute__((constructor)) static void keep_uc(void) { state_keep(&g_uc, sizeof g_uc); }
 static void arm7_halt_now(void);
 static u8 g_bios7[0x4000];
-static u8 g_wram7[0x10000];
+u8 g_wram7[0x10000];   /* (not static: the ARM7's compiled blocks read it directly) */
 static u8 g_io7[0x800];
 u32 spu_read(u32 o, int n);
 void spu_write(u32 o, u32 v, int n);
@@ -355,17 +356,8 @@ static void rtc_write(u16 val, int byte) {
 }
 static u16 rtc_read(void) { return g_rtc_io; }
 
-/* HALTCNT write: stop the CPU. Unicorn reports the PC of the store itself
- * when stopped from inside it, so remember where execution must resume. */
-static u32 g_halt_resume;
-static void arm7_halt_now(void) {
-    u32 pc, cpsr;
-    uc_reg_read(g_uc, UC_ARM_REG_PC, &pc);
-    uc_reg_read(g_uc, UC_ARM_REG_CPSR, &cpsr);
-    g_halt_resume = pc + ((cpsr & 0x20) ? 2 : 4);
-    g_halted = true;
-    uc_emu_stop(g_uc);
-}
+/* HALTCNT write: the store completes; the CPU waits from the next instruction */
+static void arm7_halt_now(void) { g_halted = true; g_a7.stop = 1; }
 
 /* --------------------------------------------------------------- IO7 */
 static u32 rd_le(const void *p, int n) { u32 v = 0; memcpy(&v, p, n); return v; }
@@ -453,66 +445,169 @@ static void io7_write(u32 a, u32 v, int n) {
     if (o < 0x800) wr_le(&g_io7[o], v, n);
 }
 
-static uint64_t mmio_rd(uc_engine *uc, uint64_t off, unsigned size, void *ud) {
-    (void)uc; (void)ud;
-    return io7_read(0x04000000u + (u32)off, (int)size);
-}
-static void mmio_wr(uc_engine *uc, uint64_t off, unsigned size, uint64_t v, void *ud) {
-    (void)uc; (void)ud;
-    io7_write(0x04000000u + (u32)off, (u32)v, (int)size);
-}
-static uint64_t gba_rd(uc_engine *uc, uint64_t off, unsigned size, void *ud) { (void)uc; (void)off; (void)size; (void)ud; return 0xFFFFFFFF; }
-static void gba_wr(uc_engine *uc, uint64_t off, unsigned size, uint64_t v, void *ud) { (void)uc; (void)off; (void)size; (void)v; (void)ud; }
-static uint64_t vram7_rd(uc_engine *uc, uint64_t off, unsigned size, void *ud) {
-    (void)uc; (void)ud; u32 v = 0;
-    int bank = (off >= 0x20000) ? 3 : 2;
-    if ((g_io9[0x240 + bank] & 0x87) == 0x82) memcpy(&v, &g_vram[bank][off & 0x1FFFF], size);
-    return v;
-}
-static void vram7_wr(uc_engine *uc, uint64_t off, unsigned size, uint64_t v, void *ud) {
-    (void)uc; (void)ud;
-    int bank = (off >= 0x20000) ? 3 : 2;
-    if ((g_io9[0x240 + bank] & 0x87) == 0x82) memcpy(&g_vram[bank][off & 0x1FFFF], &v, size);
-}
 
-static bool on_unmapped(uc_engine *uc, uc_mem_type type, uint64_t addr, int size, int64_t value, void *ud) {
-    (void)ud; (void)value;
-    u32 pc; uc_reg_read(uc, UC_ARM_REG_PC, &pc);
-    LOG(0, "ARM7 unmapped %s at %08llx (size %d) pc=%08x\n", type == UC_MEM_WRITE_UNMAPPED ? "write" : "access",
-        (unsigned long long)addr, size, pc);
-    return false;
+/* the ARM7's memory map (shared WRAM and the ARM7's own WRAM are mirrored through their
+ * whole areas, as on the DS) */
+static u8 *mem7_ptr(u32 a) {
+    switch (a >> 24) {
+    case 0x00: return a < sizeof g_bios7 ? &g_bios7[a] : NULL;
+    case 0x02: return &g_main[a & (MAIN_SIZE - 1)];
+    case 0x03: return a < 0x03800000 ? &g_swram[a & 0x7FFF] : &g_wram7[a & 0xFFFF];
+    default: return NULL;
+    }
 }
-
-/* Unicorn reports exceptions to us instead of vectoring: enter the BIOS
- * handler ourselves exactly like the CPU would. */
-static void on_intr(uc_engine *uc, uint32_t intno, void *ud) {
-    (void)ud;
-    u32 pc, cpsr;
-    uc_reg_read(uc, UC_ARM_REG_PC, &pc);
-    uc_reg_read(uc, UC_ARM_REG_CPSR, &cpsr);
-    if (intno == 2) {   /* SWI: LR_svc = next instruction, vector 0x08 */
-        u32 n = (cpsr & ~0x3Fu) | 0x93;
-        uc_reg_write(uc, UC_ARM_REG_CPSR, &n);
-        uc_reg_write(uc, UC_ARM_REG_SPSR, &cpsr);
-        uc_reg_write(uc, UC_ARM_REG_LR, &pc);
-        u32 vec = 0x08;
-        uc_reg_write(uc, UC_ARM_REG_PC, &vec);
+/* the compiled blocks' bytes, a bit per halfword (by where the bytes really are): a write over one makes every block be
+ * checked again against memory before it next runs (g_a7epoch). (4 KiB pages were too coarse: the ARM7's variables share
+ * pages with its code, and every write to them sent every block through a new check.) */
+static u32 g_a7cb_main[MAIN_SIZE >> 6], g_a7cb_sw[0x8000 >> 6], g_a7cb_w7[0x10000 >> 6];
+static u32 g_a7epoch = 1;
+static u32 *a7_cbits(u32 a, u32 *bit) {
+    switch (a >> 24) {
+    case 0x02: *bit = (a & (MAIN_SIZE - 1)) >> 1; return g_a7cb_main;
+    case 0x03: if (a < 0x03800000) { *bit = (a & 0x7FFF) >> 1; return g_a7cb_sw; } *bit = (a & 0xFFFF) >> 1; return g_a7cb_w7;
+    default: return NULL;
+    }
+}
+static inline void a7_code_written(u32 a, int n) {
+    u32 b, *m = a7_cbits(a, &b);
+    if (!m) return;
+    if ((m[b >> 5] >> (b & 31)) & 1) { g_a7epoch++; return; }
+    if (n == 4 && ((m[(b + 1) >> 5] >> ((b + 1) & 31)) & 1)) g_a7epoch++;
+}
+static u32 mem7_rd(u32 a, int n) {
+    u8 *p = mem7_ptr(a);
+    if (p) { u32 v = 0; memcpy(&v, p, (size_t)n); return v; }
+    switch (a >> 24) {
+    case 0x04: return io7_read(a, n);
+    case 0x06: {
+        u32 off = a & 0x3FFFF, v = 0; int bank = off >= 0x20000 ? 3 : 2;
+        if ((g_io9[0x240 + bank] & 0x87) == 0x82) memcpy(&v, &g_vram[bank][off & 0x1FFFF], (size_t)n);
+        return v;
+    }
+    case 0x08: case 0x09: return n == 1 ? 0xFF : n == 2 ? 0xFFFF : 0xFFFFFFFFu;
+    }
+    { static int said; if (said++ < 8) LOG(0, "ARM7 read from nothing at %08x (pc %08x)\n", a, g_a7.pc); }
+    return 0;
+}
+static void mem7_wr(u32 a, u32 v, int n) {
+    u8 *p = mem7_ptr(a);
+    if (p && (a >> 24) != 0x00) { memcpy(p, &v, (size_t)n); a7_code_written(a, n); return; }
+    switch (a >> 24) {
+    case 0x04: io7_write(a, v, n); return;
+    case 0x06: {
+        u32 off = a & 0x3FFFF; int bank = off >= 0x20000 ? 3 : 2;
+        if ((g_io9[0x240 + bank] & 0x87) == 0x82) memcpy(&g_vram[bank][off & 0x1FFFF], &v, (size_t)n);
         return;
     }
-    DIE("ARM7 exception %u at pc=%08x cpsr=%08x\n", intno, pc, cpsr);
+    case 0x08: case 0x09: return;
+    }
+    { static int said; if (said++ < 8) LOG(0, "ARM7 write to nothing at %08x (pc %08x)\n", a, g_a7.pc); }
+}
+static u32 m7_rd8(u32 a) { return mem7_rd(a, 1); }
+static u32 m7_rd16(u32 a) { return mem7_rd(a, 2); }
+static u32 m7_rd32(u32 a) { return mem7_rd(a, 4); }
+static void m7_wr8(u32 a, u32 v) { mem7_wr(a, v & 0xFF, 1); }
+static void m7_wr16(u32 a, u32 v) { mem7_wr(a, v & 0xFFFF, 2); }
+static void m7_wr32(u32 a, u32 v) { mem7_wr(a, v, 4); }
+static const ArmBus k_bus7 = { m7_rd8, m7_rd16, m7_rd32, m7_wr8, m7_wr16, m7_wr32, m7_rd16, m7_rd32 };
+static int a7_undef(ArmCore *a, u32 ins, int thumb) {
+    DIE("ARM7 undefined instruction %0*x at pc=%08x\n", thumb ? 4 : 8, ins, a->pc - (thumb ? 2 : 4));
+    return 1;
+}
+
+u32 arm7_bus_rd8(u32 a) { return mem7_rd(a, 1); }
+u32 arm7_bus_rd16(u32 a) { return mem7_rd(a & ~1u, 2); }
+u32 arm7_bus_rd32(u32 a) { return mem7_rd(a & ~3u, 4); }
+void arm7_bus_wr8(u32 a, u32 v) { mem7_wr(a, v & 0xFF, 1); }
+void arm7_bus_wr16(u32 a, u32 v) { mem7_wr(a & ~1u, v & 0xFFFF, 2); }
+void arm7_bus_wr32(u32 a, u32 v) { mem7_wr(a & ~3u, v, 4); }
+
+/* ------------------------------------------------------------- the compiled blocks
+ * A slice runs compiled blocks (gen/arm7_blocks.c) where one starts at the PC, fits in what is left of the slice and
+ * its bytes are those in memory (checked once, and again after any write to a page holding one); elsewhere (the BIOS,
+ * code no run has reached, the end of a slice) the interpreter, until a jump lands on a block. So the ARM7 runs the same
+ * instructions, the same number in each slice, as with the interpreter alone (PH_A7LOG gives the same file);
+ * PH_A7BLOCKS=0 runs the interpreter alone. */
+static int *g_a7hash; static u32 g_a7hmask; static u32 *g_a7ok;
+static int *g_a7nk; static u32 *g_a7npc;   /* (each block's last successor: the block that ran next, and its pc | Thumb) */
+static int g_a7on = -1, g_a7seek, g_a7hit;
+static u64 g_a7_blk_steps, g_a7_int_steps;
+static u32 g_a7miss_[3], *g_a7miss = g_a7miss_;   /* (interpreted steps: in the BIOS, a block that didn't fit, no block) */
+static u32 a7_hkey(u32 pc, int th) { u32 k = pc | (u32)th; k ^= k >> 13; k *= 0x9E3779B1u; return k ^ (k >> 16); }
+static void a7_blocks_init(void) {
+    const char *e = getenv("PH_A7BLOCKS");
+    g_a7on = !(e && !strcmp(e, "0")) && g_a7nblocks > 0;
+    if (!g_a7on) return;
+    u32 sz = 1; while (sz < (u32)g_a7nblocks * 2) sz <<= 1;
+    g_a7hmask = sz - 1; g_a7hash = malloc(sizeof(int) * sz); g_a7ok = calloc((size_t)g_a7nblocks, sizeof(u32));
+    g_a7nk = malloc(sizeof(int) * (size_t)g_a7nblocks); g_a7npc = malloc(sizeof(u32) * (size_t)g_a7nblocks);
+    for (int k = 0; k < g_a7nblocks; k++) { g_a7nk[k] = -1; g_a7npc[k] = 1; }
+    for (u32 i = 0; i < sz; i++) g_a7hash[i] = -1;
+    for (int k = 0; k < g_a7nblocks; k++) {
+        const A7Block *b = &g_a7blocks[k];
+        u32 h = a7_hkey(b->addr, b->thumb) & g_a7hmask;
+        while (g_a7hash[h] >= 0) h = (h + 1) & g_a7hmask;
+        g_a7hash[h] = k;
+        for (u32 x = b->addr; x < b->addr + b->size; x += 2) { u32 bit, *m = a7_cbits(x, &bit); if (m) m[bit >> 5] |= 1u << (bit & 31); }
+    }
+    LOG(1, "ARM7: %d compiled blocks\n", g_a7nblocks);
+}
+static int a7_find(u32 pc, int th) {
+    u32 h = a7_hkey(pc, th) & g_a7hmask;
+    for (int k; (k = g_a7hash[h]) >= 0; h = (h + 1) & g_a7hmask)
+        if (g_a7blocks[k].addr == pc && g_a7blocks[k].thumb == th) return k;
+    return -1;
+}
+static int a7_valid(int k) {
+    if (g_a7ok[k] == g_a7epoch) return 1;
+    if (g_a7ok[k] == ~g_a7epoch) return 0;
+    const A7Block *b = &g_a7blocks[k];
+    u8 *p = mem7_ptr(b->addr), *q = mem7_ptr(b->addr + b->size - 1);
+    int ok = p && q && q == p + b->size - 1 && !memcmp(p, &g_a7code[b->off], b->size);
+    g_a7ok[k] = ok ? g_a7epoch : ~g_a7epoch;
+    return ok;
+}
+static void a7_branched(ArmCore *a, u32 target) {   /* (the interpreter: a jump landed on a block's start) */
+    if (g_a7seek && a7_find(target & ~1u, (int)(target & 1)) >= 0) { g_a7hit = 1; a->stop = 1; }
+}
+static u64 a7_exec(u64 n) {
+    if (g_a7on < 0) a7_blocks_init();
+    if (!g_a7on) return arm_run(&g_a7, n);
+    u64 done = 0, blk = 0;
+    int prev = -1;
+    g_a7.stop = 0;
+    while (done < n && !g_a7.stop) {
+        int th = (g_c7.cpsr >> 5) & 1, k;
+        u32 key = g_a7.pc | (u32)th;
+        if (prev >= 0 && g_a7npc[prev] == key) k = g_a7nk[prev];
+        else { k = a7_find(g_a7.pc, th); if (prev >= 0) { g_a7npc[prev] = key; g_a7nk[prev] = k; } }
+        prev = -1;
+        if (k >= 0 && !a7_valid(k)) k = -1;   /* (its bytes changed: the interpreter, to the next jump) */
+        if (k >= 0 && g_a7blocks[k].steps <= n - done) {
+            int r = g_a7blocks[k].fn(&g_a7);
+            done += (u64)r; blk += (u64)r;
+            prev = k;
+            continue;
+        }
+        g_a7seek = 1; g_a7hit = 0;
+        u32 ipc = g_a7.pc;
+        u64 r = arm_run(&g_a7, k >= 0 ? 1 : n - done);
+        if (g_a7miss) { u32 *m = &g_a7miss[ipc < 0x4000 ? 0 : k >= 0 ? 1 : 2]; *m += (u32)r; }   /* (on a block that doesn't fit or no longer matches: one step) */
+        g_a7seek = 0;
+        done += r;
+        if (g_a7hit && !g_halted) g_a7.stop = 0;
+        g_a7hit = 0;
+        if (!r) break;
+    }
+    g_c7.r[15] = g_a7.pc;
+    g_a7.executed += blk;
+    g_a7_blk_steps += blk; g_a7_int_steps += done - blk;
+    return done;
 }
 
 /* DMA helpers for ARM7-side transfers */
-u32 arm7_rd(u32 a, int n) {
-    u32 v = 0;
-    if ((a >> 24) == 0x04) return io7_read(a, n);
-    if (uc_mem_read(g_uc, a, &v, n) != UC_ERR_OK) return 0;
-    return v;
-}
-void arm7_wr(u32 a, u32 v, int n) {
-    if ((a >> 24) == 0x04) { io7_write(a, v, n); return; }
-    uc_mem_write(g_uc, a, &v, n);
-}
+u32 arm7_rd(u32 a, int n) { return mem7_rd(a, n); }
+void arm7_wr(u32 a, u32 v, int n) { mem7_wr(a, v, n); }
 
 int arm7_init(const char *bios7_path) {
     FILE *f = fopen(bios7_path, "rb");
@@ -521,47 +616,105 @@ int arm7_init(const char *bios7_path) {
     fclose(f);
     fw_generate();
     spu_reset();
-    if (uc_open(UC_ARCH_ARM, UC_MODE_ARM, &g_uc) != UC_ERR_OK) return -1;
-    uc_ctl_set_cpu_model(g_uc, UC_CPU_ARM_946);
-    { uint32_t tsz = 0; uc_ctl_get_tcg_buffer_size(g_uc, &tsz); LOG(1, "ARM7: Unicorn translation buffer %u KiB\n", tsz >> 10); }   /* closest model Unicorn has (v5TE superset of v4T) */
-    uc_mem_map_ptr(g_uc, 0x00000000, sizeof g_bios7, UC_PROT_READ | UC_PROT_EXEC, g_bios7);
-    for (u32 m = 0; m < 4; m++)
-        uc_mem_map_ptr(g_uc, 0x02000000 + m * MAIN_SIZE, MAIN_SIZE, UC_PROT_ALL, g_main);
-    uc_mem_map_ptr(g_uc, 0x03000000, 0x8000, UC_PROT_ALL, g_swram);
-    uc_mem_map_ptr(g_uc, 0x037F8000, 0x8000, UC_PROT_ALL, g_swram);
-    uc_mem_map_ptr(g_uc, 0x03800000, 0x10000, UC_PROT_ALL, g_wram7);
-    uc_mem_map_ptr(g_uc, 0x03FF0000, 0x10000, UC_PROT_ALL, g_wram7);
-    uc_mmio_map(g_uc, 0x04000000, 0x01000000, mmio_rd, NULL, mmio_wr, NULL);
-    uc_mmio_map(g_uc, 0x06000000, 0x40000, vram7_rd, NULL, vram7_wr, NULL);
-    uc_mmio_map(g_uc, 0x08000000, 0x02000000, gba_rd, NULL, gba_wr, NULL);
-    uc_hook hk;
-    uc_hook_add(g_uc, &hk, UC_HOOK_MEM_UNMAPPED, (void *)on_unmapped, NULL, 1, 0);
-    uc_hook_add(g_uc, &hk, UC_HOOK_INTR, (void *)on_intr, NULL, 1, 0);
-
-    /* direct-boot register state (as the BIOS/firmware would leave it) */
-    u32 entry = *(u32 *)&g_rom[0x34];
-    u32 cpsr = 0xD3;
-    uc_reg_write(g_uc, UC_ARM_REG_CPSR, &cpsr);
-    u32 sp = 0x0380FFDC; uc_reg_write(g_uc, UC_ARM_REG_SP, &sp);
-    cpsr = 0xD2; uc_reg_write(g_uc, UC_ARM_REG_CPSR, &cpsr);
-    sp = 0x0380FFB0; uc_reg_write(g_uc, UC_ARM_REG_SP, &sp);
-    cpsr = 0xDF; uc_reg_write(g_uc, UC_ARM_REG_CPSR, &cpsr);
-    sp = 0x0380FF00; uc_reg_write(g_uc, UC_ARM_REG_SP, &sp);
-    uc_reg_write(g_uc, UC_ARM_REG_PC, &entry);
-    g_halted = false;
+    {   /* the direct-boot register state (as the BIOS / firmware leave it) */
+        memset(&g_c7, 0, sizeof g_c7); memset(&g_a7, 0, sizeof g_a7);
+        g_a7.c = &g_c7; g_a7.bus = &k_bus7; g_a7.v5 = 0; g_a7.vectors = 0; g_a7.stop_at = ~0u; g_a7.undef = a7_undef; g_a7.branched = a7_branched;
+        g_c7.cpsr = 0xD3;
+        g_c7.r[13] = 0x0380FFDC; cpu_set_mode(&g_c7, 0x12);
+        g_c7.r[13] = 0x0380FFB0; cpu_set_mode(&g_c7, 0x1F);
+        g_c7.r[13] = 0x0380FF00;
+        g_c7.cpsr = 0xDF;
+        arm_jump(&g_a7, *(u32 *)&g_rom[0x34]);
+        g_halted = false;
+    }
     return 0;
 }
 
 static u64 g_arm7_debt;
 static u64 g_arm7_instrs;
 
+/* PH_A7LOG=FILE: after every ARM7 slice, its instruction count, registers and (every 64th
+ * slice) a checksum of its two RAM areas, to compare two builds' runs (test runs are
+ * deterministic: the first differing line is the first difference; this is how the
+ * interpreter was checked against Unicorn) */
+static void a7_regs(u32 *r, u32 *cpsr) {
+    for (int i = 0; i < 15; i++) r[i] = g_c7.r[i];
+    r[15] = g_a7.pc; *cpsr = arm_cpsr(&g_c7);
+}
+static void a7_log(void) {
+    static FILE *f; static int on = -1; static u64 n;
+    if (on < 0) { const char *e = getenv("PH_A7LOG"); on = e != NULL; if (on) f = fopen(e, "w"); if (!f) on = 0; }
+    if (!on) return;
+    u32 r[16], cpsr; a7_regs(r, &cpsr);
+    fprintf(f, "%llu f%llu", (unsigned long long)g_arm7_instrs, (unsigned long long)g_frames);
+    for (int i = 0; i < 16; i++) fprintf(f, " %08x", r[i]);
+    fprintf(f, " %08x h%d", cpsr & ~0x20u, (int)g_halted);
+    if (n++ % 64 == 0) {
+        u32 h = 2166136261u;
+        for (size_t i = 0; i < sizeof g_wram7; i++) h = (h ^ g_wram7[i]) * 16777619u;
+        for (size_t i = 0; i < 0x8000; i++) h = (h ^ g_swram[i]) * 16777619u;
+        fprintf(f, " m%08x", h);
+    }
+    fputc('\n', f);
+}
+
+/* PH_A7TIME=1: the share of the program's time the ARM7 interpreter takes, printed at exit */
+static double a7_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
+static double g_a7t_in, g_a7t_start, g_a7t_t0; static int g_a7t_on = -1;
+static void a7_time_report(void) {
+    double all = a7_now() - g_a7t_start;
+    fprintf(stderr, "ARM7 time: %.2f s of %.2f s (%.1f%%), %llu instructions, %.0f M instructions a second\n",
+            g_a7t_in, all, all > 0 ? 100 * g_a7t_in / all : 0, (unsigned long long)g_arm7_instrs, g_a7t_in > 0 ? g_arm7_instrs / g_a7t_in / 1e6 : 0);
+    if (g_a7_blk_steps) fprintf(stderr, "ARM7 compiled blocks ran %.1f%% of its instructions (interpreted: BIOS %u, block too long %u, no block %u)\n",
+                                100.0 * (double)g_a7_blk_steps / (double)(g_a7_blk_steps + g_a7_int_steps), g_a7miss[0], g_a7miss[1], g_a7miss[2]);
+}
+static void a7_time(int end) {
+    if (g_a7t_on < 0) { g_a7t_on = getenv("PH_A7TIME") != NULL; if (g_a7t_on) { g_a7t_start = a7_now(); atexit(a7_time_report); } }
+    if (!g_a7t_on) return;
+    if (!end) g_a7t_t0 = a7_now(); else g_a7t_in += a7_now() - g_a7t_t0;
+    { static u64 last; if (end && g_frames - last >= 1800) { last = g_frames; a7_time_report(); } }
+}
+
+/* PH_A7PROF=FILE: which ARM7 code runs (for tools/arm7prof.py, the list the ARM7's blocks are compiled from). One byte per
+ * halfword of the ARM7's three code areas: 1 an ARM instruction starts here, 2 a Thumb one, 4 reached by a jump (a block
+ * starts here). Run one instruction at a time (slow: profiling only); the file is written every 1,800 frames, since the
+ * harness ends the program without a normal exit. */
+#define P7_BIOS 0x4000u
+#define P7_MAIN 0x80000u   /* 0x02380000.. */
+#define P7_WRAM 0x18000u   /* 0x037F8000.. */
+static u8 *g_p7; static const char *g_p7path;
+static u8 *p7_at(u32 a) {
+    if (a < P7_BIOS) return &g_p7[a >> 1];
+    if (a - 0x02380000u < P7_MAIN) return &g_p7[(P7_BIOS + a - 0x02380000u) >> 1];
+    if (a - 0x037F8000u < P7_WRAM) return &g_p7[(P7_BIOS + P7_MAIN + a - 0x037F8000u) >> 1];
+    return NULL;
+}
+static void p7_write(void) {
+    FILE *f = fopen(g_p7path, "wb"); if (!f) return;
+    fwrite("A7P1", 1, 4, f); fwrite(g_p7, 1, (P7_BIOS + P7_MAIN + P7_WRAM) / 2, f); fclose(f);
+}
+static u64 p7_run(u64 n) {   /* arm_run, one instruction at a time, noting each */
+    u64 done = 0;
+    u32 ip = g_a7.pc; int th = (g_c7.cpsr >> 5) & 1;
+    /* (a slice starts where the last one stopped: not a block start; an exception's vector is the BIOS's) */
+    while (done < n) {
+        u8 *q = p7_at(ip); if (q) *q |= th ? 2 : 1;
+        u64 r = arm_run(&g_a7, 1);
+        if (!r) break;
+        done += r;
+        u32 np = g_a7.pc; int nt = (g_c7.cpsr >> 5) & 1;
+        u32 seq = ip + (th ? 2 : 4);
+        if (th && (np == ip + 4)) seq = ip + 4;   /* (BL's two halves: one step) */
+        if (np != seq || nt != th) { u8 *t = p7_at(np); if (t) *t |= 4; }
+        ip = np; th = nt;
+        if (g_a7.stop) break;
+    }
+    static u64 last; extern u64 g_frames;
+    if (g_frames - last >= 1800) { last = g_frames; p7_write(); }
+    return done;
+}
+
 void arm7_run(u64 cycles) {
-    if (!g_uc) return;
-    /* Unicorn 2.1's x86 code generator can write past the end of its translation
-     * buffer when a block is emitted right at the end of it (out-of-line slow
-     * paths are not checked against the high-water mark). Flushing the
-     * translation cache every few seconds keeps it far from full. */
-    { static u64 last_flush; if (g_frames - last_flush >= 300) { last_flush = g_frames; uc_ctl_flush_tb(g_uc); } }
     {   /* opening the lid: the "screens unfolding" interrupt, which wakes the ARM7 from
          * the sleep the game enters when the lid is closed outside a lid puzzle */
         extern int g_fold; static int was;
@@ -572,47 +725,30 @@ void arm7_run(u64 cycles) {
         if (g_ie7 & g_if7) g_halted = false;
         else return;
     }
-    u32 cpsr; uc_reg_read(g_uc, UC_ARM_REG_CPSR, &cpsr);
-    u32 pc; uc_reg_read(g_uc, UC_ARM_REG_PC, &pc);
-    if (g_ime7 && (g_ie7 & g_if7) && !(cpsr & 0x80)) {
-        /* take the IRQ exception: LR_irq = next instruction + 4, PC = vector.
-         * Written to the CPU right away so it sticks even if no time runs. */
-        u32 ncpsr = (cpsr & ~0x3Fu) | 0x92;
-        uc_reg_write(g_uc, UC_ARM_REG_CPSR, &ncpsr);
-        uc_reg_write(g_uc, UC_ARM_REG_SPSR, &cpsr);
-        u32 lr = pc + 4;
-        uc_reg_write(g_uc, UC_ARM_REG_LR, &lr);
-        pc = 0x18;
-        uc_reg_write(g_uc, UC_ARM_REG_PC, &pc);
-        cpsr = ncpsr;
-    }
-    static u32 cpi = 0; if (!cpi) { const char *e = getenv("PH_A7CPI"); cpi = e ? (u32)atoi(e) : 2; if (!cpi) cpi = 2; }
-    g_arm7_debt += cycles;
-    u64 count = g_arm7_debt / cpi;   /* ~2 cycles per instruction */
-    if (!count) return;
-    g_arm7_debt -= count * cpi;
-    u32 begin = pc | ((cpsr & 0x20) ? 1 : 0);
-    uc_err e = uc_emu_start(g_uc, begin, 0xFFFFFFFFull, 0, count);
-    g_arm7_instrs += count;
-    if (g_halt_resume) {
-        u32 r = g_halt_resume;
-        g_halt_resume = 0;
-        uc_reg_write(g_uc, UC_ARM_REG_PC, &r);
-    }
-    if (e != UC_ERR_OK) {
-        uc_reg_read(g_uc, UC_ARM_REG_PC, &pc);
-        DIE("ARM7 stopped: %s at pc=%08x\n", uc_strerror(e), pc);
+    {
+        if (g_ime7 && (g_ie7 & g_if7) && !(g_c7.cpsr & 0x80)) arm_irq(&g_a7);   /* the IRQ exception, taken at once */
+        static u32 cpi7 = 0; if (!cpi7) { const char *e = getenv("PH_A7CPI"); cpi7 = e ? (u32)atoi(e) : 2; if (!cpi7) cpi7 = 2; }
+        g_arm7_debt += cycles;
+        u64 count = g_arm7_debt / cpi7;
+        if (!count) return;
+        g_arm7_debt -= count * cpi7;
+        a7_time(0);
+        if (!g_p7path) { const char *e = getenv("PH_A7PROF"); g_p7path = e ? e : ""; if (*g_p7path) { g_p7 = calloc(1, (P7_BIOS + P7_MAIN + P7_WRAM) / 2);
+            FILE *f = fopen(g_p7path, "rb"); char m[4];   /* (runs add to the file) */
+            if (f) { if (fread(m, 1, 4, f) == 4 && !memcmp(m, "A7P1", 4) && fread(g_p7, 1, (P7_BIOS + P7_MAIN + P7_WRAM) / 2, f)) {} fclose(f); } } }
+        if (g_p7) p7_run(count); else
+        a7_exec(count);
+        a7_time(1);
+        g_arm7_instrs += count;
+        a7_log();
     }
 }
 
-u32 arm7_pc(void) { u32 pc = 0; if (g_uc) uc_reg_read(g_uc, UC_ARM_REG_PC, &pc); return pc; }
+u32 arm7_pc(void) { return g_a7.pc; }
 
 void arm7_debug(void) {
     u32 pc = 0, cpsr = 0, lr = 0, sp = 0;
-    if (g_uc) {
-        uc_reg_read(g_uc, UC_ARM_REG_PC, &pc); uc_reg_read(g_uc, UC_ARM_REG_CPSR, &cpsr);
-        uc_reg_read(g_uc, UC_ARM_REG_LR, &lr); uc_reg_read(g_uc, UC_ARM_REG_SP, &sp);
-    }
+    pc = g_a7.pc; cpsr = arm_cpsr(&g_c7); lr = g_c7.r[14]; sp = g_c7.r[13];
     LOG(0, "ARM7: pc %08x cpsr %08x lr %08x sp %08x halted %d IME %u IE %08x IF %08x instrs %llu\n",
         pc, cpsr, lr, sp, g_halted, g_ime7, g_ie7, g_if7, (unsigned long long)g_arm7_instrs);
     LOG(0, "ARM7 IRQ handler [0380fffc] %08x, check flags [0380fff8] %08x\n", *(u32 *)&g_wram7[0xFFFC], *(u32 *)&g_wram7[0xFFF8]);
@@ -622,10 +758,7 @@ void arm7_debug(void) {
  * two RAM areas, to compare runs (a state loaded in a new process against the run that saved it) */
 void arm7_dump(const char *path) {
     FILE *f = fopen(path, "wb"); if (!f) return;
-    static const int regs[] = { UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5,
-        UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12,
-        UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_CPSR, UC_ARM_REG_SPSR };
-    for (unsigned i = 0; i < sizeof regs / sizeof regs[0]; i++) { u32 v = 0; if (g_uc) uc_reg_read(g_uc, regs[i], &v); fwrite(&v, 4, 1, f); }
+    { u32 r[16], cpsr; a7_regs(r, &cpsr); fwrite(r, 4, 16, f); fwrite(&cpsr, 4, 1, f); fwrite(&g_c7.spsr, 4, 1, f); }
     extern u64 g_now;
     u32 io[8] = { (u32)g_halted, g_ime7, g_ie7, g_if7, (u32)g_arm7_instrs, (u32)(g_arm7_instrs >> 32), (u32)g_now, (u32)(g_now >> 32) };
     fwrite(io, 4, 8, f);
@@ -634,23 +767,25 @@ void arm7_dump(const char *path) {
     fclose(f);
 }
 
-/* save states (state.c): the ARM7's registers (its memory is the port's own arrays,
- * which the state copies with everything else) */
+/* save states (state.c): the ARM7's registers and the interpreter's place (its memory is the
+ * port's own arrays, which the state copies with everything else; so are g_c7 and g_a7,
+ * but the context keeps the state file self-describing) */
+typedef struct { Cpu c; u32 pc; } A7Ctx;
 void *arm7_state_save(void *ctx) {
-    if (!g_uc) return NULL;
-    uc_context *c = ctx;
-    if (!c && uc_context_alloc(g_uc, &c) != UC_ERR_OK) return NULL;
-    uc_context_save(g_uc, c);
-    return c;
+    A7Ctx *x = ctx ? ctx : malloc(sizeof *x);
+    if (x) { x->c = g_c7; x->pc = g_a7.pc; }
+    return x;
 }
 void arm7_state_load(void *ctx) {
-    if (!g_uc || !ctx) return;
-    uc_context_restore(g_uc, (uc_context *)ctx);
-    uc_ctl_flush_tb(g_uc);
+    /* (this file's memory came back with the state: the blocks' tables and the profile are heap memory of the process that
+     * saved it, so they are made again; and every block is checked again against the loaded memory) */
+    g_a7on = -1; g_a7hash = NULL; g_a7ok = NULL; g_a7nk = NULL; g_a7npc = NULL; g_p7 = NULL; g_p7path = NULL; g_a7epoch++;
+    if (!ctx) return;
+    const A7Ctx *x = ctx;
+    g_c7 = x->c; g_a7.pc = x->pc; g_c7.r[15] = x->pc;
 }
-/* the context's bytes, for a state file (same program, same Unicorn) */
 size_t arm7_state_bytes(void *ctx, void **data) {
-    if (!g_uc || !ctx) return 0;
+    if (!ctx) return 0;
     *data = ctx;
-    return uc_context_size(g_uc);
+    return sizeof(A7Ctx);
 }

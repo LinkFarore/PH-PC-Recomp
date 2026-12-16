@@ -598,7 +598,7 @@ void frontend_sdl_init(int headless) {
     g_layout = layout_for_game(g_layout);
     g_single = g_layout == LAYOUT_SINGLE;
     settings_apply();
-    if (g_game_ph) { void update_startup(void); update_startup(); }
+    { void update_startup(void); update_startup(); }   /* (both games: was Phantom Hourglass only, so Spirit Tracks never looked for updates at start) */
 }
 
 static SDL_Rect fit(int x, int y, int w, int h, int sw, int sh) {
@@ -911,7 +911,7 @@ static void take_screenshot(void) {
     time_t t = time(NULL); struct tm *tm = localtime(&t);
     char name[64];
     for (int i = 1; i < 100; i++) {
-        snprintf(name, sizeof name, "ph-%04d%02d%02d-%02d%02d%02d%s%.0d.png", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+        snprintf(name, sizeof name, "%s-%04d%02d%02d-%02d%02d%02d%s%.0d.png", g_game_ph ? "ph" : "st", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
                  tm->tm_hour, tm->tm_min, tm->tm_sec, i > 1 ? "-" : "", i > 1 ? i : 0);
         snprintf(path, sizeof path, "%s/%s", dir, name);
         FILE *f = fopen(path, "rb"); if (!f) break; fclose(f);

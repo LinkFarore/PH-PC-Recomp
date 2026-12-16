@@ -12,7 +12,7 @@
 # folder above (the game asks for them on first start otherwise).
 #
 # What it uses (installed with apt / pip if missing, asking first): git, python3 +
-# pyyaml + unicorn 2.1.4, gcc, make, ninja, mingw-w64 (Windows build), SDL2.
+# pyyaml, gcc, make, ninja, mingw-w64 (Windows build), SDL2.
 set -euo pipefail
 ROM=${1:?usage: ./player_build.sh <your Phantom Hourglass (USA) .nds> [--linux]}
 TARGET=${2:-}
@@ -20,13 +20,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 TP="$HERE/third_party"
 DECOMP_REPO=https://github.com/zeldaret/ph
 DECOMP_COMMIT=f0799bd6038be6858499ec68f0d03cdbbfa53d0b   # the decomp the translator was tested with
-UNICORN_TAG=2.1.4
 SDL_VER=2.32.10
 mkdir -p "$TP"
 
 say() { printf '\n== %s\n' "$*"; }
 
-say "1/6 checking your ROM"
+say "1/5 checking your ROM"
 SUM=$(sha1sum "$ROM" | cut -d' ' -f1)
 if [ "$SUM" != 4c8f52dd719918bbcd46e73a8bae8628139c1b85 ]; then
     echo "This isn't the Phantom Hourglass (USA) ROM this port is made for (SHA-1 $SUM)."
@@ -34,7 +33,7 @@ if [ "$SUM" != 4c8f52dd719918bbcd46e73a8bae8628139c1b85 ]; then
     exit 1
 fi
 
-say "2/6 tools"
+say "2/5 tools"
 NEED=()
 for t in git python3 gcc make ninja; do command -v $t >/dev/null || NEED+=($t); done
 [ "$TARGET" = --linux ] || command -v x86_64-w64-mingw32-gcc >/dev/null || NEED+=(mingw-w64)
@@ -47,37 +46,29 @@ if [ ${#NEED[@]} -gt 0 ]; then
     [ "$a" = y ] || exit 1
     sudo apt-get update && sudo apt-get install -y $PKGS
 fi
-python3 -c 'import unicorn' 2>/dev/null || python3 -m pip install --user "unicorn==$UNICORN_TAG" || python3 -m pip install --break-system-packages --user "unicorn==$UNICORN_TAG"
 
-say "3/6 the zeldaret/ph decomp (symbols and layout of the game code)"
+say "3/5 the zeldaret/ph decomp (symbols and layout of the game code)"
 if [ ! -d "$TP/ph/.git" ]; then git clone "$DECOMP_REPO" "$TP/ph"; fi
 git -C "$TP/ph" fetch -q origin && git -C "$TP/ph" checkout -q "$DECOMP_COMMIT"
 
-say "4/6 extracting your ROM (stays on this computer)"
+say "4/5 extracting your ROM (stays on this computer)"
 cp "$ROM" "$TP/ph/extract/baserom_ph_usa.nds"
 ( cd "$TP/ph" && python3 tools/configure.py usa >/dev/null && ninja extract/usa/config.yaml )
 
-say "5/6 the Unicorn headers (the ARM7 is still emulated)"
-if [ ! -d "$TP/unicorn/include" ]; then
-    git clone -q --depth 1 --branch "$UNICORN_TAG" https://github.com/unicorn-engine/unicorn "$TP/unicorn"
-fi
-
-say "6/6 translating and compiling (a few minutes)"
+say "5/5 translating and compiling (a few minutes)"
 if [ "$TARGET" = --linux ]; then
-    "$HERE/build.sh" "$TP/ph" "$TP/unicorn/include"
+    "$HERE/build.sh" "$TP/ph"
     OUT="$HERE/dist/ph-native-linux"; mkdir -p "$OUT"
     cp "$HERE/build/native/ph-native" "$OUT/"
 else
-    # Windows: unicorn.dll from the official wheel, SDL2 from its release
-    if [ ! -f "$TP/win/uc/unicorn/lib/unicorn.dll" ]; then
-        mkdir -p "$TP/win/uc" && ( cd "$TP/win/uc" && python3 -m pip download -q "unicorn==$UNICORN_TAG" --platform win_amd64 --only-binary=:all: --no-deps -d . && python3 -m zipfile -e unicorn-*.whl . )
-    fi
+    # Windows: SDL2 from its release
     if [ ! -d "$TP/win/sdl/SDL2-$SDL_VER" ]; then
         mkdir -p "$TP/win/sdl" && ( cd "$TP/win/sdl" && curl -sSL -o sdl.tgz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VER/SDL2-devel-$SDL_VER-mingw.tar.gz" && tar xzf sdl.tgz )
     fi
-    "$HERE/build_win.sh" "$TP/ph" "$TP/unicorn/include" "$TP/win/uc/unicorn/lib" "$TP/win/sdl/SDL2-$SDL_VER/x86_64-w64-mingw32"
+    "$HERE/build_win.sh" "$TP/ph" "$TP/win/sdl/SDL2-$SDL_VER/x86_64-w64-mingw32"
     OUT="$HERE/dist/ph-native-win"; mkdir -p "$OUT"
-    cp "$HERE/build/win/ph-native.exe" "$HERE/build/win/unicorn.dll" "$HERE/build/win/SDL2.dll" "$OUT/"
+    cp "$HERE/build/win/ph-native.exe" "$HERE/build/win/SDL2.dll" "$OUT/"
+    rm -f "$OUT/unicorn.dll"   # (no longer needed since 0.9.7)
 fi
 cp "$HERE/docs/CONTROLS.txt" "$OUT/" 2>/dev/null || true
 rm -f "$TP/ph/extract/baserom_ph_usa.nds"

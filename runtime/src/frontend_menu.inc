@@ -300,7 +300,7 @@ static void menu_rows(MenuView *v) {
     case TAB_GAMEPLAY:
         ROW(R_TEXTSPD, "Text speed", "How fast messages are written out. The action button still finishes a line at once.", 1, "%s", k_text_speeds[g_text_speed % 3]);
         if (!ph) { extern int g_zelda_drawn;
-            ROW(R_ZELDAMOVE, "Phantom Zelda", g_zelda_drawn ? "Default move: hold the Zelda key and steer to draw her path, as on the DS. Let go and she walks it while you move Link." :
+            ROW(R_ZELDAMOVE, "Phantom Zelda", g_zelda_drawn ? "Default move: press the Zelda key, then steer to draw her path, as on the DS (or hold the key and steer). Let go of the stick and she walks it while you move Link." :
                 "Free move: a press of the Zelda key gives her the stick and another gives it back. For puzzles where both must move at once, use Default move.", 1, "%s", g_zelda_drawn ? "Default move" : "Free move"); }
         if (ph) {
             ROW(R_PORT, "Leaving port", "Sail straight off (steer with the stick), or draw a route on the chart first as on the DS.", 1, "%s", g_keep_chart ? "Show the route chart" : "Sail straight off");

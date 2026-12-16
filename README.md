@@ -60,10 +60,18 @@ Something wrong? Run **`Run self-test.bat`** and attach the `selftest` folder an
 The game checks for updates at start (Settings > Game > Updates installs them; your saves
 and settings stay).
 
-## Linux
+## Download and play (Linux)
 
-There is no Linux download yet: build it from source with `./BUILD-LINUX.sh` (see
-[docs/BUILDING.md](docs/BUILDING.md)). The Windows build also runs under Wine.
+1. Download `Phantom-Hourglass-PC-vX.Y.Z-linux-x64.zip` from [Releases](../../releases) and
+   unzip it anywhere. It needs a 64-bit Linux with glibc 2.38 or newer (Ubuntu 24.04,
+   Fedora 39, Debian 13, Arch or later) and SDL2, which most desktops already have.
+2. Put your game (`.nds`) and `bios7.bin` / `bios9.bin` next to `ph-native`, as on Windows.
+3. Double-click `ph-native`, or run `./ph-native` in that folder.
+
+`README.txt` in the zip says what to install if it doesn't start. Updates: download the new
+zip and replace `ph-native` (your save, settings and states stay). Self-test:
+`./run-self-test.sh`. You can also build it from source with `./BUILD-LINUX.sh` (see
+[docs/BUILDING.md](docs/BUILDING.md)); the Windows build runs under Wine too.
 
 ## Building from source
 
@@ -85,9 +93,9 @@ Windows hardware is still in progress. Known gaps are listed in
 - The port: GPL-2.0-or-later (see [LICENSE](LICENSE)).
 - [zeldaret/ph](https://github.com/zeldaret/ph) (CC0): the decompilation whose symbols and
   layout make the recompilation possible.
-- [Unicorn Engine](https://www.unicorn-engine.org/) (GPL-2.0), [SDL 2](https://libsdl.org)
-  (zlib), [stb_image](https://github.com/nothings/stb) (public domain): see
-  [THIRD-PARTY.md](THIRD-PARTY.md).
+- [SDL 2](https://libsdl.org) (zlib), [stb_image](https://github.com/nothings/stb) (public domain),
+  hqx (LGPL-2.1): see [THIRD-PARTY.md](THIRD-PARTY.md). The DS's second processor ran on the
+  [Unicorn Engine](https://www.unicorn-engine.org/) up to 0.9.6; the port has its own ARM interpreter since.
 - [melonDS](https://melonds.kuribo64.net/) was the reference the port was tested against.
 
 The Legend of Zelda and Phantom Hourglass are trademarks of Nintendo.

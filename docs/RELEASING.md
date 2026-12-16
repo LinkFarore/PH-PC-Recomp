@@ -1,8 +1,8 @@
 # Making a release
 
-The program is published as a zip of the Windows build. It contains code translated from
-the game (like other recompilation ports), never the ROM, the BIOS, or anything else read
-from them at run time; players bring their own.
+The program is published as two zips, the Windows build and the Linux build. Each contains
+code translated from the game (like other recompilation ports), never the ROM, the BIOS, or
+anything else read from them at run time; players bring their own.
 
 ## Once: the public repository
 
@@ -35,13 +35,21 @@ there before building.
 2. Build and check:
    ```
    ./build.sh third_party/ph && python3 tools/harness/playthrough.py --out out/pt
-   ./build_win.sh <decomp> <unicorn include> <unicorn.dll dir> <SDL2 mingw dir>
+   ./build_win.sh <decomp> <SDL2 mingw dir>
    PH_PORT=<wine wrapper> python3 tools/harness/playthrough.py --out out/pt-wine
    ```
    and run the Windows exe's self-test (`ph-native.exe --selftest`) under Wine or Windows.
-3. `tools/package_release.sh` writes `dist/release/Phantom-Hourglass-PC-v<version>-windows-x64.zip`.
-   The name must end in `-windows-x64.zip`: the updater looks for that.
+3. `tools/package_release.sh` writes `dist/release/Phantom-Hourglass-PC-v<version>-windows-x64.zip`
+   and `...-linux-x64.zip` (the Linux build, stripped, from `build/native`). The Windows name must
+   end in `-windows-x64.zip`: the updater looks for that. Attach both zips to the release. The
+   Linux program needs the glibc of the machine it was built on or newer (built on Ubuntu 24.04:
+   2.38); say so in the notes if that changes.
 4. GitHub > Releases > **Draft a new release**: tag `v<version>` (the updater compares the
    tag with its own version), title `v<version>`, the CHANGELOG section as the notes, attach
    the zip, **Publish**.
 5. Players get it from the Releases page or through Settings > Game > Updates.
+6. Check `.recomp.json` at the top of the repository (read by recomp.board,
+   https://recomp.fyi/spec). Keep it true: change `status` when the project's state changes
+   (`released` while public builds are maintained, `paused` if work stops, `complete` when no
+   more work is planned), and `notes`, `help` and `targets` when they no longer fit (for
+   example a Linux download). A stale file is worse than none.

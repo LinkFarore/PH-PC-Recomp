@@ -3,7 +3,7 @@
  *
  * Looked for, in order: the paths in settings.ini; then next to the program, the
  * folder above it, and a BIOS folder in either (a .nds whose header says Phantom
- * Hourglass USA, bios7.bin, bios9.bin); then, on Windows, a file picker asks. */
+ * Hourglass USA, bios7.bin, bios9.bin); then a file picker asks (Linux: zenity or kdialog, if installed). */
 #ifdef _WIN32
 #include <windows.h>   /* before rt.h: arm.h defines a macro named R */
 #include <commdlg.h>
@@ -13,6 +13,9 @@
 #include <unistd.h>   /* execv */
 #endif
 #include <sys/stat.h>
+#if !defined(_WIN32) && defined(PH_SDL)
+#include <SDL2/SDL.h>   /* (before rt.h, as windows.h: arm.h defines a macro named R) */
+#endif
 #include "rt.h"
 #include "settings.h"
 #ifdef GAME_ST
@@ -165,8 +168,29 @@ static int pick(const char *title, const char *filter, char *out, size_t n) {
 }
 static void say(const char *msg) { MessageBoxA(NULL, msg, GAME_NAME, MB_OK | MB_ICONINFORMATION); }
 #else
-static int pick(const char *title, const char *filter, char *out, size_t n) { (void)title; (void)filter; (void)out; (void)n; return 0; }
-static void say(const char *msg) { fprintf(stderr, "%s\n", msg); }
+/* Linux: the desktop's own file chooser (zenity on GNOME and most others, kdialog on KDE), if either is there;
+ * without one the files go next to the program, as the message says */
+static int pick(const char *title, const char *filter, char *out, size_t n) {
+    (void)filter;
+    char t[200]; size_t k = 0;
+    for (const char *c = title; *c && k + 1 < sizeof t; c++) if (*c != '\'' && *c != '"' && *c != '\\') t[k++] = *c;
+    t[k] = 0;
+    char cmd[600];
+    snprintf(cmd, sizeof cmd, "zenity --file-selection --title='%s' 2>/dev/null || kdialog --title '%s' --getopenfilename . 2>/dev/null", t, t);
+    FILE *p = popen(cmd, "r");
+    if (!p) return 0;
+    char buf[1024] = ""; int ok = fgets(buf, sizeof buf, p) != NULL; pclose(p);
+    size_t l = strlen(buf); while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) buf[--l] = 0;
+    if (!ok || !l) return 0;
+    snprintf(out, n, "%s", buf);
+    return 1;
+}
+static void say(const char *msg) {
+    fprintf(stderr, "%s\n", msg);
+#ifdef PH_SDL
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, GAME_NAME, msg, NULL);   /* (a double-click shows no terminal) */
+#endif
+}
 #endif
 
 /* a save file to import (Settings > Game); 0 if none was chosen */

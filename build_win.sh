@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Cross-compile a Windows ph-native.exe with MinGW-w64 (run on Linux / WSL).
-#   ./build_win.sh <zeldaret-ph checkout> <unicorn-include-dir> <dir with unicorn.dll> <SDL2 mingw dir>
-# unicorn.dll: from the unicorn 2.1.4 win_amd64 wheel (pip download unicorn==2.1.4
-#   --platform win_amd64 --only-binary=:all:), file unicorn/lib/unicorn.dll
+#   ./build_win.sh <zeldaret-ph checkout> <SDL2 mingw dir>
+# (the form of up to 0.9.6, <checkout> <unicorn include> <unicorn.dll dir> <SDL2 mingw dir>, still works: the
+# Unicorn arguments are ignored)
 # SDL2: SDL2-devel-2.32.x-mingw.tar.gz from github.com/libsdl-org/SDL releases,
 #   its x86_64-w64-mingw32 directory
 set -euo pipefail
-DECOMP=$1; UCINC=$2; UCDLL=$3; SDL=$4
+DECOMP=${1:?usage: ./build_win.sh <zeldaret-ph checkout> <SDL2 mingw dir>}
+if [ $# -ge 4 ]; then SDL=$4; else SDL=${2:?usage: ./build_win.sh <zeldaret-ph checkout> <SDL2 mingw dir>}; fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 python3 "$HERE/recomp/recomp.py" "$DECOMP" --out "$HERE/gen"
 mkdir -p "$HERE/build/win"
@@ -22,16 +23,24 @@ GEN := $HERE/gen
 RT := $HERE/runtime/src
 GOBJS := \$(patsubst \$(GEN)/%.c,gen_%.o,\$(wildcard \$(GEN)/*.c))
 ROBJS := \$(patsubst \$(RT)/%.c,rt_%.o,\$(wildcard \$(RT)/*.c))
-INC := -I$HERE/runtime/include -I$UCINC -I$SDL/include
+INC := -I$HERE/runtime/include -I$SDL/include
 include $HERE/runtime/link_order.mk
-ph-native.exe: \$(LINKOBJS) ph_res.o
-	\$(CC) -mwindows -o \$@ \$^ $UCDLL/unicorn.dll -L$SDL/lib -lSDL2 -lcomdlg32 -lwinhttp -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -Wl,--stack,16777216 -Wl,--disable-dynamicbase,--disable-high-entropy-va -s
+ph-native.exe: \$(LINKOBJS) ph_res.o pin.o
+	\$(CC) -mwindows -o \$@ \$^ -Wl,-Map=link.map -L$SDL/lib -lSDL2 -lcomdlg32 -lwinhttp -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -Wl,--stack,16777216 -Wl,--disable-dynamicbase,--disable-high-entropy-va -s
 gen_%.o: \$(GEN)/%.c
 	\$(CC) -O1 -fno-stack-protector -w -fno-strict-aliasing \$(INC) -c \$< -o \$@
 rt_%.o: \$(RT)/%.c \$(wildcard $HERE/runtime/include/*.h) \$(wildcard \$(RT)/*.inc)
 	\$(CC) -fno-stack-protector -fno-reorder-functions -fno-reorder-blocks-and-partition -O2 -Wall -Wno-unused-function -fno-strict-aliasing -DPH_SDL -DPH_VERSION='"$VER"' -DPH_DLG_FILE='"$HERE/runtime/data/dialogue.txt"' \$(INC) -c \$< -o \$@
 rt_dialogue.o: $HERE/runtime/data/dialogue.txt
+pin.o: pin.c
+	\$(CC) -c \$< -o \$@
+pin.c:
+	printf '' > \$@
 MK
+# the version is compiled into update.c only through a flag, which make does not track: always rebuild it
+rm -f "$HERE/build/win/rt_update.o"
 make -C "$HERE/build/win" -j"$(nproc)" -s
-cp "$UCDLL/unicorn.dll" "$SDL/bin/SDL2.dll" "$HERE/build/win/"
-echo "built $HERE/build/win/ph-native.exe (+ unicorn.dll, SDL2.dll)"
+python3 "$HERE/tools/pin_layout.py" "$HERE/build/win" ph-native.exe map   # (pin.o last: the save states' memory stays put)
+cp "$SDL/bin/SDL2.dll" "$HERE/build/win/"
+rm -f "$HERE/build/win/unicorn.dll"
+echo "built $HERE/build/win/ph-native.exe (+ SDL2.dll)"

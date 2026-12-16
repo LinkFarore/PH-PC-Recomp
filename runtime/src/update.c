@@ -240,13 +240,17 @@ const char *update_status(void) {
 void update_startup(void) {
 #ifdef _WIN32
     char p[1100];
-    {   /* every *.old an update left (the exe or exes, unicorn.dll, SDL2.dll) */
+    {   /* every *.old an update left (the exe or exes, SDL2.dll) */
         WIN32_FIND_DATAA fd; snprintf(p, sizeof p, "%s*.old", exe_dir());
         HANDLE h = FindFirstFileA(p, &fd);
         if (h != INVALID_HANDLE_VALUE) {
             do { char q[1400]; snprintf(q, sizeof q, "%s%s", exe_dir(), fd.cFileName); DeleteFileA(q); } while (FindNextFileA(h, &fd));
             FindClose(h);
         }
+    }
+    {   /* unicorn.dll: the CPU library up to ST 0.9.1 / PH 0.9.6; the program no longer loads it, and an update leaves it behind */
+        snprintf(p, sizeof p, "%sunicorn.dll", exe_dir());
+        if (DeleteFileA(p)) fprintf(stderr, "removed unicorn.dll (no longer needed)\n");
     }
     extern int g_control;
     if (!g_control && setting_int("check_for_updates", 1)) update_check();

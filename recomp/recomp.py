@@ -187,6 +187,8 @@ def main():
         return
     mods = list(db.modules) if args.modules == "all" else args.modules.split(",")
     emit(db, args.out, mods)
+    from arm7gen import generate   # the ARM7's compiled blocks (an empty table for a game without a block list)
+    generate(db.root, db.version, db.game_code, args.out)
 
 
 if __name__ == "__main__":

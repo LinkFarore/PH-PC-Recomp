@@ -3,7 +3,7 @@
  *
  * The whole machine is the runtime's own memory: guest RAM, VRAM, I/O, the ARM9's
  * registers, the GPU's command lists, the sound chip, every guest thread's host
- * stack, and the ARM7's registers in Unicorn. The build links the game and the
+ * stack, and the ARM7's registers (armcore.c). The build links the game and the
  * runtime between two markers (snap_begin.c / snap_end.c), so a state is a copy of
  * that memory, of main RAM, of each thread's record and stack (arena.c), and of the
  * ARM7's registers. Loading copies it all back from a spare stack and resumes the
@@ -12,7 +12,7 @@
  * Across runs: the program is linked at a fixed address (no ASLR for the executable)
  * and main RAM and the threads live in the arena (a fixed address range), so every
  * host address in a state means the same thing in the next run of the same build.
- * The few host pointers in the copied memory that don't (Unicorn's handle, the ROM,
+ * The few host pointers in the copied memory that don't (the ROM,
  * the dialogue rules ...) are registered with state_keep() and keep this run's value.
  *
  * Across builds: the build line names the addresses and sizes that must match (where the copied memory is, how

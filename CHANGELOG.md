@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.9.7
+
+**New**
+- A Linux download: `Phantom-Hourglass-PC-v0.9.7-linux-x64.zip` (64-bit; needs SDL2, which most
+  desktops already have, and glibc 2.38 or newer: Ubuntu 24.04, Fedora 39, Debian 13, Arch or later).
+  On Linux the first launch now asks for the game and BIOS files with the desktop's file chooser
+  (zenity or kdialog) when they aren't next to the program, as Windows does.
+
+**Changed**
+- The DS's second processor (sound, touch, the clock, saving) now runs on the port's own ARM
+  interpreter instead of the Unicorn library, and the code it runs most is compiled ahead of time,
+  so that part takes less of the PC's time. `unicorn.dll` is no longer needed: the updater deletes
+  it, and the release zip no longer has it.
+- Save states made in this version keep loading in later versions, as long as an update doesn't
+  change the game's code or the program's core (the release notes will say when one does). States
+  from 0.9.6 and earlier don't load in 0.9.7; your in-game saves are unaffected.
+
+**Fixed**
+- Copying a file on the file screen with a controller or the keyboard got stuck on its first
+  message ("Copying to file 2! ..."): Action didn't turn the page, so only a mouse click could
+  go on. Action now turns every page of the copy and erase messages and closes "Copy complete."
+  and "A file has been deleted." (and the notices about damaged save data); the Yes / No answers
+  work as before, and the Adventure / Battle choice keeps Action for its buttons.
+- Two-screen boss fights (Cyclok, the Cubus Sisters, Eox, Gleeok and others) are one picture from one
+  camera fitted to the screen, never the two DS pictures stacked: the view is the lower screen's
+  camera widened to take in what the upper screen showed (the boss high up included), and it is
+  drawn once per game picture instead of twice, so these fights run lighter. Cyclok's fight fell
+  back to the stacked pictures for good after a few frames; it no longer does.
+- Pausing in such a fight showed the DS's striped, half-drawn pause screen; now the fight stays in
+  view, darkened, with complete Continue / Save and Quit buttons.
+- The item button with bombs no longer throws the bomb the moment it comes out: a quick press sets
+  it down at Link's feet ("Lift" picks it up again), holding the button still aims a throw. While
+  Link carries a bomb (or a pot, a rock) the prompt shows both choices: Action throws, roll places.
+- Shaking the stick frees Link again when he is caught (swallowed by a sandworm, stuck in a gel,
+  frozen): with Direct movement there was no way out of the "RUB!" moments.
+- Holding the stick during a scene (a locked door opening) no longer makes Link run on the spot.
+- No "Grab" over a block Link is standing on.
+- Books lying on desks in houses get a "Read" prompt.
+- The small-key icon under the hearts no longer flickers.
+- Bombs growing on bomb flowers in the boss arenas (Cyclok's and the other fights shown through one
+  camera) were drawn as small flat blue discs off toward the middle of the arena, the flowers bare; they
+  sit on their flowers again. (Their pictures face the camera by reading back its matrix, which carried
+  the port's wider framing, and the framing was applied a second time.)
+- No prompts in those arenas: the Heart Container chest after a boss had no "Open", the bomb flowers
+  no "Lift". Fights across both screens draw each screen's picture in turn, and on the top screen's turn
+  the field looked like a menu, so prompts stayed off.
+- The Heart Container chest a boss leaves gets an "Open" prompt.
+- Tetra's call at the start of the game ("Save me... Link..."): in widescreen the swirl's edges showed
+  (thin lines down the sides, grey pieces in the top corners). The scene now fills the width, slightly
+  enlarged, as it fills the DS screen.
+- The circle that closes and opens when Link takes the stairs between dungeon floors (and at house
+  doors): as it opened, the sides of the screen went black (4:3) for a moment before the room came back.
+  The circle now carries across the whole width until it has opened past the screen's corners.
+
 ## 0.9.6
 
 **New**

@@ -385,6 +385,10 @@ static int map_verb(int type) {
                                                               * game): pressed, it opens the drawing panel (touch mode 54) */
     case 2: case 3: case 14: case 53: return V_LIFT;         /* rock, pots, barrel (type 1 is grass: cut, not lifted) */
     case 10: return V_OPEN;                                  /* treasure chest */
+    case 91: return V_OPEN;                                  /* the big chest a boss leaves (Heart Container): state 3
+                                                              * while closed, 8 once opened */
+    case 115: return V_READ;                                 /* a book open on a desk (houses: always beside its desk,
+                                                              * type 51; Isle of Gust, Mercay, Molida, Bannan...) */
     default: return V_NONE;
     }
 }
@@ -443,6 +447,9 @@ static void choose_target(void) {
             if (!c.verb) continue;
             c.x = q12(rd32(a + 0x48)); c.y = q12(rd32(a + 0x4C)); c.z = q12(rd32(a + 0x50));
             if (fabsf(c.y - py) > 2.0f) continue;   /* another floor */
+            /* a block is grabbed from beside it: Link standing on top of one (a block is a
+             * unit tall) was offered "Grab", and Action tried to take hold of what he stood on */
+            if (c.verb == V_GRAB && fabsf(c.y - py) > 0.5f) continue;
             float s = cand_score(&c, px, pz, dx, dz);
             if (s < 0) continue;
             if (g_tgt.verb && g_tgt.ref == a) s *= 0.7f;
@@ -465,6 +472,7 @@ static void choose_target(void) {
                                                                                   0 once picked, back to 2 some 8 s later): a tap
                                                                                   on it picks the bomb, as on the DS (issue 5: Action
                                                                                   swung the sword beside the Isle of Gust's flowers) */
+            if (mt == 91 && rd32(o + 8) != 3) v = V_NONE;                     /* (still rising, or opened) */
             if (!v) continue;
             Cand c = {0}; c.ref = o; c.verb = v;
             c.x = q12(rd32(o + 0x18)); c.y = q12(rd32(o + 0x1C)); c.z = q12(rd32(o + 0x20));
@@ -472,9 +480,11 @@ static void choose_target(void) {
             /* a sign is read standing beside it: one below a ledge Link is up on (or above
              * one he is under) showed the prompt, and Action walked him to the edge for
              * nothing (issue 5; a ledge is 1.2 up) */
-            if (v == V_READ && fabsf(c.y - py) > 0.6f) continue;
+            if (v == V_READ && mt != 115 && fabsf(c.y - py) > 0.6f) continue;
+            if (mt == 115 && (c.y - py < -0.3f || c.y - py > 1.4f)) continue;   /* (a book lies on its desk, above the floor) */
             c.head = v == V_READ ? 1.3f : v == V_OPEN ? 1.1f : v == V_BLOW ? 1.9f : 0.9f;
-            if (v == V_READ) {   /* read from the front: MPOB angle (sixteenths of a turn, 0 = facing +z) */
+            if (mt == 91) c.head = 1.6f;   /* (twice a chest's size) */
+            if (v == V_READ && mt != 115) {   /* read from the front: MPOB angle (sixteenths of a turn, 0 = facing +z) */
                 float a = (float)(rd8(o + 0x2E) & 15) * (6.2831853f / 16.0f);
                 c.front_x = sinf(a); c.front_z = cosf(a); c.has_front = 1;
             }
@@ -747,12 +757,39 @@ static void roll(float dx, float dy) {
     for (int i = 0; i < 3; i++) add(px, py, 1, STEP_STOP_IF_ROLLING);
     gesture_end();
 }
+static int equipped_item(void);
+/* where a throw taps: the DS throws as far as the tap is from Link, up to the screen's edge (measured in the
+ * Temple of Wind: a tap 2 units ahead lands 1.1 units out, 3 units 1.7, the screen's top edge 2.5, then it
+ * rolls on): the first puzzle there needs a bomb thrown over a gap to a row of bomb flowers, which a tap 3
+ * units ahead dropped into the gap (reported 2026-12-14). So the tap goes as far the way f points (radians,
+ * 0 = +z) as the touch screen reaches, up to 8 units, kept off its edges and the item icon in the top right */
+static void throw_point(float f, float *bx, float *by) {
+    int ok = 0; *bx = *by = 0;
+    for (float d = 2.5f; d <= 8.0f; d += 0.25f) {
+        float qx, qy; to_screen(sinf(f) * d, cosf(f) * d, &qx, &qy);
+        qy -= 6;
+        if (qx < 6 || qx > 250 || qy < 4 || qy > 166 || (qx > 222 && qy < 34)) break;
+        *bx = qx; *by = qy; ok = 1;
+    }
+    if (!ok) { to_screen(sinf(f) * 3.0f, cosf(f) * 3.0f, bx, by); *by -= 6; }
+}   /* a bomb held out with the item button (below) */
 static void use_item(void) {
     /* hold R (the equipped item is ready while it is held) and tap where it goes */
     float ox = 0, oz = 0, sx, sy; u32 t;
+    const u16 key_r = 1u << 8;
+    if (equipped_item() == 4) {
+        /* bombs: set down at Link's feet (a tap on him). On the DS a tap throws the bomb toward
+         * it at once, a tap on Link sets it down; the quick press tapped 2.5 units ahead, so a bomb
+         * flew off the moment it was taken out. Now it is placed, "Lift" over it lets Action pick it
+         * up (then Throw / Place), and the item button held still aims a throw */
+        for (int i = 0; i < 6; i++) add(0, 0, 0, key_r);
+        for (int i = 0; i < 4; i++) add(g_lsx, g_lsy, 1, key_r);
+        for (int i = 0; i < 4; i++) add(0, 0, 0, key_r);
+        add(0, 0, 0, 0);
+        return;
+    }
     if (find_target(6.0f, &ox, &oz, &t)) to_screen(ox, oz, &sx, &sy);
     else { float f = facing(); to_screen(sinf(f) * 2.5f, cosf(f) * 2.5f, &sx, &sy); }
-    const u16 key_r = 1u << 8;
     for (int i = 0; i < 6; i++) add(0, 0, 0, key_r);
     for (int i = 0; i < 4; i++) add(sx, sy - 6, 1, key_r);
     for (int i = 0; i < 4; i++) add(0, 0, 0, key_r);
@@ -1769,7 +1806,7 @@ int assist_aim(float *x, float *y, int *path) { if (!g_game_ph) return assist_st
 }
 
 /* the prompt above the target (for the compositor) */
-static float g_prompt_x, g_prompt_y; static const char *g_prompt_verb;
+static float g_prompt_x, g_prompt_y; static const char *g_prompt_verb; static int g_prompt_why;
 int assist_st_prompt(float *x, float *y, const char **verb);
 int assist_prompt(float *x, float *y, const char **verb) { if (!g_game_ph) return assist_st_prompt(x, y, verb);   /* (Spirit Tracks: assist_st.c) */
     if (!g_prompt_verb || !g_prompt_on) return 0;
@@ -2030,7 +2067,7 @@ static void sea_cannon(float px, float pz, int targets_only) {
     else snprintf(g_cannon_dbg, sizeof g_cannon_dbg, "ahead %.0f %.0f", bx, by);
     /* The Go / Stop panel stands at the touch screen's right edge (Go about (240,97), Stop (240,121)):
      * a foe seen behind it took the cannon's tap, which pressed Stop, and the ship stayed braked
-     * (Anthony, 2026-12-14). Aim just left of the panel instead; the shot goes the same way. */
+     * (reported 2026-12-14). Aim just left of the panel instead; the shot goes the same way. */
     if (bx > 220 && by > 74 && by < 140) bx = 219;
     if (best < 1e9f) tap(fminf(fmaxf(bx, 4), 251), fminf(fmaxf(by, 4), 170));
 }
@@ -2627,23 +2664,48 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
             g_keys_n = 0; g_keys_obj = -1;
             u32 mm = rd32(0x027E0E60u), crs = in_ram(mm) ? rd32(mm) : 0;
             int keys = g_game_ph && in_ram(crs) ? (int)rd32(crs + 0x260) : 0;
+            static int key_k = -1, key_last = -1, key_held;   /* the key's tile + palette once known; the last good frame's count */
             if (keys > 0 && keys <= 8) {
-                int e = gpu_a_on_top() ? 0 : 1, idx[128], n = 0, key = -1, rx = -999;
-                for (int i = 0; i < 128; i++) {   /* the sprite tile + palette most used in that corner */
+                int e = gpu_a_on_top() ? 0 : 1;
+                /* the key sprite: the tile + palette in that corner that appears as many times
+                 * as Link has keys (or one more: the large key shown for a while after one is
+                 * picked up). Taking the first sprite there as the key made the row blink:
+                 * whatever else passed through the corner first (Ciela's sparkle, a marker)
+                 * spoiled the count for that frame */
+                int ks[128], cnt[128], nk = 0;
+                for (int i = 0; i < 128; i++) {
                     const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
                     int a0 = o[0] | o[1] << 8; if (!(a0 & 0x100) && (a0 & 0x200)) continue;
                     int y = o[0], x = (o[2] | (o[3] & 1) << 8); if (x >= 256) x -= 512;
                     if (y < 150 || y > 180 || x < 100) continue;
-                    int k = (o[4] | o[5] << 8) & 0xF3FF;   /* tile + palette */
-                    if (key < 0) key = k;
-                    if (k == key) { idx[n++] = i; if (x > rx) { rx = x; g_keys_obj = i; } }
+                    int k = (o[4] | o[5] << 8) & 0xF3FF, j;
+                    for (j = 0; j < nk && ks[j] != k; j++) ;
+                    if (j == nk) { ks[nk] = k; cnt[nk] = 0; nk++; }
+                    cnt[j]++;
                 }
-                if (n == keys || n == keys + 1) {   /* (the large key is shown for a while after one is picked up) */
+                int key = -1;
+                for (int j = 0; j < nk; j++) if (ks[j] == key_k && (cnt[j] == keys || cnt[j] == keys + 1)) key = key_k;
+                for (int j = 0; j < nk && key < 0; j++) if (cnt[j] == keys || cnt[j] == keys + 1) key = ks[j];
+                int idx[128], n = 0, rx = -999;
+                if (key >= 0)
+                    for (int i = 0; i < 128; i++) {
+                        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+                        int a0 = o[0] | o[1] << 8; if (!(a0 & 0x100) && (a0 & 0x200)) continue;
+                        int y = o[0], x = (o[2] | (o[3] & 1) << 8); if (x >= 256) x -= 512;
+                        if (y < 150 || y > 180 || x < 100 || ((o[4] | o[5] << 8) & 0xF3FF) != key) continue;
+                        idx[n++] = i; if (x > rx) { rx = x; g_keys_obj = i; }
+                    }
+                if (key >= 0 && n) {
+                    key_k = key; key_last = g_keys_obj; key_held = 0;
                     g_keys_n = keys;
                     if ((int)g_frames - g_keys_drawn <= 2)
                         for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
-                } else g_keys_obj = -1;
-            }
+                } else if (key_last >= 0 && ++key_held <= 20) {   /* a frame or two without it (the game redrawing
+                                                                     * its sprites): the row stays, drawn from the
+                                                                     * picture single.c kept (-2) */
+                    g_keys_n = keys; g_keys_obj = -2;
+                } else { g_keys_obj = -1; key_last = -1; }
+            } else { key_last = -1; }
         }
         /* the files: each is one button. They are built of sprites (the number tab on
          * the left, the name, hearts, gems, the sword), found as separate targets; all
@@ -2699,7 +2761,12 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
          * capture, its button sprites a few frames after the stripes; hidden even for
          * those frames, the capture kept the button without half its pieces) */
         int sea_screen = course_sea() || course_is("sea_salvage") || course_is("sea_fishing") || course_is("sea_minigame");
-        if (paused() && !sea_screen && !getenv("PH_NOPAUSEDIM"))
+        if (getenv("PH_PAUSELOG") && g_frames % 10 == 0) fprintf(stderr, "[pause] f%llu paused %d stripesA %d stripesB %d flag %d game %d\n", (unsigned long long)g_frames, paused(), pause_stripes(0, NULL), pause_stripes(1, NULL), rd8(0x02058EFCu), (int)rd32(G_GAME));
+        /* (from the stripes' first frame, before the pause flag settles: in a scene the game shows on both
+         * screens through a display capture, a copy taken in those frames kept the stripes for the whole
+         * pause; a boss fight's pause was striped) */
+        int pausing = paused() || (rd32(G_GAME) == 2 && !course_is("demo_title") && (pause_stripes(0, NULL) || pause_stripes(1, NULL)));
+        if (pausing && !sea_screen && !getenv("PH_NOPAUSEDIM"))
             for (int e = 0; e < 2; e++) {
                 int idx[128], n = pause_stripes(e, idx);
                 for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
@@ -2719,7 +2786,13 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     if (field && talking && shop_ui) shop_targets(); else { g_shop = 0; g_shop_picked = 0; g_nwares = 0; g_nhome = 0; g_shop_age = 0; }   /* only once the shopkeeper is serving */
     g_tap_frames = g_shop || talking ? 6 : 3;
     u32 dca; memcpy(&dca, &g_io9[0], 4);
-    int touch_2d = gpu_a_on_top() || !((dca & 8) && (dca & 0x100));   /* touch screen without the 3D view */
+    /* touch screen without the 3D view. A fight across both screens (Cyclok's arena, its Heart Container chest) draws
+     * the 3D on each screen in turn: on the top screen's frames the field looked like a 2D screen, so nothing was
+     * prompted there (nor the Heart Container chest's "Open", nor "Lift" over a bomb flower). The 3D on the touch screen
+     * in the last few frames counts */
+    static u64 bottom3d = ~0ull;
+    if (!gpu_a_on_top() && (dca & 8) && (dca & 0x100)) bottom3d = g_frames;
+    int touch_2d = bottom3d == ~0ull || g_frames - bottom3d > 2;
     /* (a panel of the game's own up while it holds the field: the shipyard's, with or
      * without a line from the shipwright waiting on it; not a page to turn) */
     int panel_talk = talking && !g_nchoice && ui_panel() && !msg_waiting();
@@ -2746,6 +2819,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
      * the Collection, which leave the field's 3D enabled underneath, nor in banners */
     u32 pcl = rd32(G_PLAYER_CTRL);
     int controls = in_ram(pcl) && rd8(pcl + 0x7C);
+    g_prompt_why = field | talking << 1 | nav_on << 2 | controls << 3 | (g_nscript != 0) << 4 | (g_appr.on != 0) << 5 | (touch_2d != 0) << 8 | (g_bar != 0) << 9 | (ui_panel() != 0) << 10 | (paused() != 0) << 11 | (g_shop != 0) << 12;   /* (tgt) */
     if (field && !talking && !nav_on && controls && g_nscript == 0 && !g_appr.on) {
         float sx, sy;
         if (g_grab.on) {
@@ -2754,7 +2828,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         } else if (carrying()) {
             float px, pz, gx, gy, gz; player_pos(&px, &pz);
             if (gem_pedestal(&gx, &gy, &gz)) { if (world_screen(gx, gy + 1.3f, gz, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = "Place"; } }
-            else if (world_screen(px, q12(rd32(G_PLAYER_POS + 4)) + 2.1f, pz, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = k_verb[V_THROW]; }
+            else if (world_screen(px, q12(rd32(G_PLAYER_POS + 4)) + 2.1f, pz, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = "Throw|Place"; }   /* (roll sets it down at his feet) */
         } else if (g_tgt.verb && g_tgt.verb != V_ATTACK && g_tgt_frames >= 2 && (lstate == 0 || lstate == 3)) {
             if (world_screen(g_tgt.x, g_tgt.y + g_tgt.head, g_tgt.z, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = k_verb[g_tgt.verb]; }
         }
@@ -3114,8 +3188,16 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         u32 mp = msg_proc(); const char *f = NULL;
         int m = mp ? dialogue_message_at(rd32(mp + 0x12C), &f) : -1;
         static const int ask[] = { 0, 3, 4, 5, 6, 9, 19, 38 };
-        if (m >= 0 && f && !strcmp(f, "mainselect"))
+        /* and the notes that wait for a tap ("Copy complete.", "A file has been deleted.",
+         * the damaged-file notices ...): Action makes it (it did nothing). Not the lines
+         * shown beside buttons ("Choose a mode to play.", "Enter a name.": 11-16, 34, 39-42)
+         * nor "Copying..." / "Saving..." (1, 20, 29), where the buttons keep Action */
+        static const int page[] = { 2, 8, 17, 18, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 35, 36, 37 };
+        if (m >= 0 && f && !strcmp(f, "mainselect")) {
             for (unsigned i = 0; i < sizeof ask / sizeof *ask; i++) if (ask[i] == m) fs_msg = 1;
+            for (unsigned i = 0; i < sizeof page / sizeof *page; i++) if (page[i] == m) fs_msg = 1;
+        }
+        if (getenv("PH_FSMSG")) { static int lastm = -2; if (m != lastm) { fprintf(stderr, "FSMSG %s %d frame %llu\n", f ? f : "-", m, (unsigned long long)g_frames); lastm = m; } }
     }
     if (fs_msg) {   /* the answers are bubbles on the touch screen, as in dialogue */
         static int prev_dir, was;
@@ -3132,6 +3214,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         *keys |= 0xC0;
         if (g_nchoice && !*touch && in.action && !prev.action) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
         else if (g_nchoice && !*touch && in.roll && !prev.roll) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]);   /* back: the last answer (No) */
+        else if (!g_nchoice && !*touch && g_nscript == 0 && in.action && !prev.action) tap(128, 150);   /* a page with no answers: on (a tap on its box) */
     }
     /* no buttons to move between here: no ring (at sea the branch below that clears it is
      * skipped for the ship, so a ring from the pause screen stayed on the sailing screen) */
@@ -3178,17 +3261,10 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                     /* the DS throws as far as the tap is from Link, up to the screen's edge (measured in the
                      * Temple of Wind: a tap 2 units ahead lands 1.1 units out, 3 units 1.7, the screen's top
                      * edge 2.5, then it rolls on): the first puzzle there needs a bomb thrown over a gap to
-                     * a row of bomb flowers, which a tap 3 units ahead dropped into the gap (Anthony,
+                     * a row of bomb flowers, which a tap 3 units ahead dropped into the gap (reported
                      * 2026-12-14). So the tap goes as far ahead as the touch screen reaches, up to 8 units,
                      * kept off its edges and the item icon in the top right corner. */
-                    float bx = 0, by = 0; int ok = 0;
-                    for (float d = 2.5f; d <= 8.0f; d += 0.25f) {
-                        float qx, qy; to_screen(sinf(f) * d, cosf(f) * d, &qx, &qy);
-                        qy -= 6;
-                        if (qx < 6 || qx > 250 || qy < 4 || qy > 166 || (qx > 222 && qy < 34)) break;
-                        bx = qx; by = qy; ok = 1;
-                    }
-                    if (!ok) { to_screen(sinf(f) * 3.0f, cosf(f) * 3.0f, &bx, &by); by -= 6; }
+                    float bx, by; throw_point(f, &bx, &by);
                     tap(bx, by);
                 }
             }
@@ -3254,7 +3330,15 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         if ((s.keys & STEP_STOP_IF_ROLLING) && link_state() == 4) { script_clear(); s.touch = 0; s.keys = 0; }
         if (s.touch) { *touch = 1; *tx = s.x; *ty = s.y; }
         *keys &= (u16)~(s.keys & 0x3FF);
-    } else if (!*touch && (in.walk_x || in.walk_y) && field && direct_move()) {
+    } else if (!*touch && (in.walk_x || in.walk_y) && field && direct_move() &&
+               /* only while the player has Link (PlayerControl +0x7C): in a scene (a locked door
+                * opening) the game keeps asking his move state, and the stick made him run on
+                * the spot */
+               ({ u32 pcx = rd32(G_PLAYER_CTRL); in_ram(pcx) && rd8(pcx + 0x7C); }) &&
+               /* nor while he is caught (LinkStateDamage: swallowed by a sandworm, stuck in a gel,
+                * frozen): the game wants the stylus rubbed over him ("RUB!"), which the pen walk
+                * below does as the stick is shaken; with no pen there was no way out */
+               link_state() != 5 && link_state() != 6) {
         /* direct movement (above): no pen. The same ground direction and speed curve as the pen walk
          * below (the stick's x / y are the ground's x / z there too; the pen stood 34 + 56 * tilt px
          * from Link and the game's speed is (distance / 80)^2) */
@@ -3396,7 +3480,8 @@ int assist_targets_text(char *out, int n) {
 
 /* debug: the target and nearby typed map objects */
 int assist_target_text(char *out, int n) {
-    int k = snprintf(out, (size_t)n, "tgt %s %08x %.1f,%.1f frames %d state %d", k_verb[g_tgt.verb], g_tgt.ref, g_tgt.x, g_tgt.z, g_tgt_frames, link_state());
+    int k = snprintf(out, (size_t)n, "tgt %s %08x %.1f,%.1f frames %d state %d prompt %s on %d at %.0f,%.0f why %x", k_verb[g_tgt.verb], g_tgt.ref, g_tgt.x, g_tgt.z, g_tgt_frames, link_state(),
+                     g_prompt_verb ? g_prompt_verb : "-", g_prompt_on, g_prompt_x, g_prompt_y, g_prompt_why);
     float px, pz; player_pos(&px, &pz);
     u32 mgr = rd32(0x027E0F68u);
     if (in_ram(mgr)) {

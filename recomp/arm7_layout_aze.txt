@@ -1,0 +1,7 @@
+# Where Phantom Hourglass's ARM7 program (the ROM's arm7.bin) sits in the ARM7's memory once it has started:
+# DESTINATION  OFFSET-IN-ARM7.BIN  SIZE (hex). Loaded at 0x02380000; its start-up code then copies two parts to shared
+# WRAM and to the ARM7's own WRAM (found by comparing the running ARM7's memory with arm7.bin, 2026-12-15).
+# Used by tools/arm7prof.py and recomp/arm7gen.py; every compiled block is checked against memory before it runs.
+02380000 00000 26948
+037f8000 001b0 08000
+03800000 081b0 07084

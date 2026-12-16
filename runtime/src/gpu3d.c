@@ -662,8 +662,11 @@ u32 gx_read(u32 a, int n) {
     } else if (o >= 0x640 && o < 0x680) {
         { static int on = -1; if (on < 0) on = getenv("PH_CLIPREADLOG") != NULL;
           if (on) { extern u32 g_recent[16]; extern unsigned g_recent_i; static u64 n; if (n++ < 40 || (n % 5000) == 0) LOG(0, "clipmtx read %03x f%llu fn %08x %08x n=%llu\n", o, (unsigned long long)g_frames, g_recent[(g_recent_i - 1) & 15], g_recent[(g_recent_i - 2) & 15], (unsigned long long)n); } }
-        update_clip();
-        memcpy(&v, (u8 *)g_clip.m + (o - 0x640), n);
+        /* The game gets its own clip matrix (position x projection), without the port's zoom or one-camera framing:
+         * NNS's billboards read it and load it back as the projection, which would apply the framing twice (bombs
+         * on their flowers drawn small and off toward the middle of the boss arenas). */
+        Mat raw; mat_mul(&raw, &g_pos, &g_proj);
+        memcpy(&v, (u8 *)raw.m + (o - 0x640), n);
         return v;
     } else if (o >= 0x680 && o < 0x6A4) {
         int idx = (o - 0x680) >> 2, r = idx / 3, k = idx % 3;
@@ -1296,6 +1299,8 @@ static void map_vtx(const Vtx *a, const Poly *p, Vtx *o) {
     else { float z = (((float)o->z * 16384.0f / w) + 16383.0f) * 512.0f; o->sz = z < 0 ? 0 : z > 16777215.0f ? 16777215.0f : z; }
 }
 int g_union_good = -1;   /* the last fit: 1 the halves are one camera, 0 they aren't (two different shots) */
+float g_union_ytop = 3; u64 g_union_ytop_at;   /* the upper screen's reach in the lower view (union_add_top) */
+static int fcmp_up(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
 static void union_add_top(const Poly *B, int nb, const Poly *T, int nt, const Poly **all, int *na) {
     enum { HS = 8192 };
     static u64 keys[HS]; static int idx[HS];
@@ -1305,36 +1310,82 @@ static void union_add_top(const Poly *B, int nb, const Poly *T, int nt, const Po
         while (keys[j] && keys[j] != B[i].key) j = (j + 1) & (HS - 1);
         if (!keys[j]) { keys[j] = B[i].key; idx[j] = i; } else idx[j] = -1;   /* (-1: more than one: not for fitting) */
     }
-    /* fit clip_bottom = clip_top x M on polygons both have, unclipped in both */
+    /* fit clip_bottom = clip_top x M on polygons both have, unclipped in both. The two
+     * lists are a frame apart and share things that moved (the boss, Link, wind) or that
+     * hang on each camera (sky pieces): a fit over all of them is pulled off, and
+     * judged by that skewed fit most polygons disagreed (Cyclok's fight measured 66 of 97
+     * within 0.02 px of a clean fit, but "bad" by the old one-pass test, so the halves
+     * were stacked for the rest of the fight). So: fit, keep what lands within the
+     * median error (at least 1.5 px), fit again, a few times. A fit that still disagrees
+     * keeps the last good map (the cameras change little from frame to frame) */
+    enum { MAXP = 1024 };
+    static int ti[MAXP], bi[MAXP]; static float perr[MAXP]; static unsigned char use[MAXP];
     int matched = 0, inliers = 0;
-    for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < nt && matched < MAXP; i++) {
+        if (T[i].clipped) continue;
+        u32 j = (u32)T[i].key & (HS - 1);
+        while (keys[j] && keys[j] != T[i].key) j = (j + 1) & (HS - 1);
+        if (!keys[j] || idx[j] < 0) continue;
+        const Poly *b = &B[idx[j]];
+        if (b->clipped || b->nv != T[i].nv) continue;
+        ti[matched] = i; bi[matched] = idx[j]; use[matched] = 1; matched++;
+    }
+    static double keep_map[4][4]; static int have_map;
+    double cur[4][4]; memcpy(cur, g_umap, sizeof cur);
+    int fitted = 0;
+    for (int pass = 0; pass < 5 && matched >= 8; pass++) {
         double A[4][4] = {{0}}, Y[4][4] = {{0}}; int rows = 0;
-        for (int i = 0; i < nt; i++) {
-            if (T[i].clipped) continue;
-            u32 j = (u32)T[i].key & (HS - 1);
-            while (keys[j] && keys[j] != T[i].key) j = (j + 1) & (HS - 1);
-            if (!keys[j] || idx[j] < 0) continue;
-            const Poly *b = &B[idx[j]];
-            if (b->clipped || b->nv != T[i].nv) continue;
-            if (pass == 0) matched++;
-            if (pass == 1) {   /* drop what moved between the two frames */
-                float e = 0;
-                for (int k = 0; k < T[i].nv; k++) { Vtx m; map_vtx(&T[i].v[k], &T[i], &m); e = fmaxf(e, fabsf(m.sx - b->v[k].sx) + fabsf(m.sy - b->v[k].sy)); }
-                if (e > 1.5f) continue;
-                inliers++;
-            }
-            for (int k = 0; k < T[i].nv; k++) {
-                double c[4] = {T[i].v[k].x, T[i].v[k].y, T[i].v[k].z, T[i].v[k].w}, d[4] = {b->v[k].x, b->v[k].y, b->v[k].z, b->v[k].w};
+        for (int m = 0; m < matched; m++) {
+            if (!use[m]) continue;
+            const Poly *t = &T[ti[m]], *b = &B[bi[m]];
+            for (int k = 0; k < t->nv; k++) {
+                double c[4] = {t->v[k].x, t->v[k].y, t->v[k].z, t->v[k].w}, d[4] = {b->v[k].x, b->v[k].y, b->v[k].z, b->v[k].w};
                 for (int r = 0; r < 4; r++) for (int q = 0; q < 4; q++) { A[r][q] += c[r] * c[q]; Y[r][q] += c[r] * d[q]; }
                 rows++;
             }
         }
         double X[4][4];
-        if (rows >= 24 && solve4(A, Y, X)) memcpy(g_umap, X, sizeof X);
-        else break;
+        if (rows < 24 || !solve4(A, Y, X)) break;
+        memcpy(g_umap, X, sizeof X); fitted = 1;
+        float sorted[MAXP]; int ns = 0;
+        for (int m = 0; m < matched; m++) {
+            const Poly *t = &T[ti[m]], *b = &B[bi[m]]; float e = 0;
+            for (int k = 0; k < t->nv; k++) { Vtx mv; map_vtx(&t->v[k], t, &mv); e = fmaxf(e, fabsf(mv.sx - b->v[k].sx) + fabsf(mv.sy - b->v[k].sy)); }
+            perr[m] = e; sorted[ns++] = e;
+        }
+        /* the median error, by partial selection */
+        for (int a = 0; a <= ns / 2; a++) { int mi = a; for (int c = a + 1; c < ns; c++) if (sorted[c] < sorted[mi]) mi = c; float tmp = sorted[a]; sorted[a] = sorted[mi]; sorted[mi] = tmp; }
+        float lim = fmaxf(1.5f, sorted[ns / 2]);
+        inliers = 0;
+        for (int m = 0; m < matched; m++) { use[m] = perr[m] <= lim; inliers += perr[m] <= 1.5f; }
     }
-    /* one camera only if most shared polygons land where the other half has them */
-    g_union_good = matched >= 8 && inliers * 10 >= matched * 6;
+    /* one camera if enough shared polygons land where the other half has them */
+    g_union_good = fitted && inliers >= 8 && inliers * 10 >= matched * 5;
+    if (g_union_good) {
+        memcpy(keep_map, g_umap, sizeof keep_map); have_map = 1;
+        /* how high the upper screen's picture reaches in the lower camera's view: its
+         * vertices that the upper screen showed, mapped, in the lower screen's own units
+         * (1 = its top edge). single.c fits the view to it, so what the upper screen
+         * showed (the ring, a boss high up) is in the picture and nothing more */
+        static float ys[2 * MAXP]; int ny = 0;
+        float s = g_3d_view_sy, c = g_3d_view_cy;
+        for (int i = 0; i < nt && ny < 2 * MAXP; i++)
+            for (int k = 0; k < T[i].nv && ny < 2 * MAXP; k++) {
+                const Vtx *v = &T[i].v[k]; if (v->w <= 0) continue;
+                float tx = (float)v->x / v->w * g_3d_view_sx, ty = (float)v->y / v->w * s - c;   /* the upper screen's own units */
+                if (tx < -1 || tx > 1 || ty < -1 || ty > 1) continue;
+                Vtx m; map_vtx(v, &T[i], &m); if (m.w <= 0) continue;
+                ys[ny++] = (float)m.y / m.w * s + c;
+            }
+        if (ny >= 16) {   /* nearly the top (a few stray far vertices aside) */
+            qsort(ys, (size_t)ny, sizeof ys[0], fcmp_up);
+            g_union_ytop = ys[ny * 995 / 1000]; g_union_ytop_at = g_frames;
+        }
+    }
+    else if (have_map) memcpy(g_umap, keep_map, sizeof keep_map);
+    else { memcpy(g_umap, cur, sizeof cur); return; }   /* no map yet: the lower view alone */
+    { static int ul = -1; if (ul < 0) ul = getenv("PH_UNIONLOG") != NULL;
+      if (ul && g_frames % 30 == 0) fprintf(stderr, "[union-fit] f%llu matched %d inliers %d good %d\n", (unsigned long long)g_frames, matched, inliers, g_union_good); }
     /* what only the top list has */
     int nm = 0;
     for (int i = 0; i < nt && *na < MAX_POLYS; i++) {
@@ -1698,7 +1749,13 @@ void gpu3d_vblank(void) {
     }
     if (g_swap_pending) {
         g_swap_pending = 0;
-        if (g_3d_skip_parity >= 0 && (int)(g_frames & 1) == g_3d_skip_parity) return;
+        if (g_3d_skip_parity >= 0 && (int)(g_frames & 1) == g_3d_skip_parity) {
+            /* one camera (g_3d_union) draws only on the lower screen's turn; the upper
+             * screen's list is kept for what only it holds (a boss high up) */
+            if (g_3d_union) { int list = 1 - g_cur, n = g_npolys[list]; g_last_list = list;   /* (gpu3d_note_half learns the halves from it) */
+                              memcpy(g_union[0], g_polys[list], sizeof(Poly) * (size_t)n); g_union_n[0] = n; g_union_at[0] = g_frames; }
+            return;
+        }
         g_hd_front = g_hd_back; g_hd_back ^= 1;   /* the last high-resolution picture goes with this frame's 2D */
         render_frame();
         g_3d_serial++;

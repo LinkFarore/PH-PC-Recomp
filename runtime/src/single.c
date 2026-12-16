@@ -624,6 +624,30 @@ void single_pre(void) {
 
 /* game state (gamestate.c): per game */
 static int course_is(const char *name) { return gs_course_is(name); }
+/* Tetra's call at the start of the game ("Save me... Link...", demo messages 40 and 41, on Mercay before Link wakes
+ * on the beach): a swirl that fills the DS's screen and no more. Widened, its edges showed (lines down the sides, grey
+ * pieces in the top corners), so the picture is enlarged to the width instead. On from either message until the
+ * beach scene's own (42) or the fade to black after 41; from Mercay's loading right after the opening (the swirl
+ * fades in before the first words) */
+static int tetra_vision(void) {
+    static int on, after41; static char last[24];
+    const char *c = g_game_ph ? gs_course() : NULL;
+    if (c && !(c[0] >= 'a' && c[0] <= 'z')) c = NULL;   /* (no name, or a blank one while Mercay loads) */
+    if (c && strcmp(c, last)) {   /* (it starts as Mercay loads after the opening's last scene, before its words) */
+        if (!strcmp(c, "isle_main") && !strcmp(last, "demo_op")) on = 1;
+        if (getenv("PH_VISIONLOG")) fprintf(stderr, "[vision] f%llu course %s -> %s on %d\n", (unsigned long long)g_frames, last, c, on);
+        snprintf(last, sizeof last, "%s", c);
+    }
+    if (!g_game_ph || !c) return 0;   /* (between courses: kept) */
+    if (strcmp(c, "isle_main")) { on = after41 = 0; return 0; }
+    u32 mp = rd32(0x027E0C68u + 0x40); const char *f = NULL;
+    int m = mp >= 0x02000000u && mp < 0x02400000u ? dialogue_message_at(rd32(mp + 0x12C), &f) : -1;
+    int demo = m >= 0 && f && !strcmp(f, "demo");
+    if (demo && (m == 40 || m == 41)) on = 1;
+    if (demo && m == 41) after41 = 1;
+    if (on && ((demo && m >= 42) || (after41 && m < 0 && (s32)rd32(0x027E0618u + 0xCC + 8) <= -16))) on = after41 = 0;
+    return on;
+}
 static int game_mode(void) { return gs_mode(); }
 
 static u32 g_hudw[768 * 192]; static int g_hudw_w = 256;   /* bottom-screen HUD, widescreen */
@@ -882,22 +906,25 @@ static float pad_cap(float x, float y, float h, int action, int alpha, int draw)
     return w;
 }
 /* the action button as the player knows it: a key cap, or the pad's face button */
-static float button_width(float h) {
-    if (dialogue_scheme() == DLG_KBM) { float w = text_width(keybind_name(KB_ACTION), h * 0.5f / 16.0f * 1.6f) + h * 0.7f; return w < h ? h : w; }
-    return pad_cap(0, 0, h, PB_ACTION, 0, 0);
+/* (roll: the roll button's cap instead, for a second choice in a prompt) */
+static float button_width2(float h, int roll) {
+    if (dialogue_scheme() == DLG_KBM) { float w = text_width(keybind_name(roll ? KB_ROLL : KB_ACTION), h * 0.5f / 16.0f * 1.6f) + h * 0.7f; return w < h ? h : w; }
+    return pad_cap(0, 0, h, roll ? PB_ROLL : PB_ACTION, 0, 0);
 }
-static void draw_button(float x, float y, float h, int alpha) {
+static float button_width(float h) { return button_width2(h, 0); }
+static void draw_button2(float x, float y, float h, int alpha, int roll) {
     int sch = dialogue_scheme();
     if (sch == DLG_KBM) {
-        float px = h * 0.5f / 16.0f * 1.6f, w = button_width(h);
+        float px = h * 0.5f / 16.0f * 1.6f, w = button_width2(h, roll);
         fill(x, y + h * 0.08f, w, h, 0xFF15130Fu, alpha * 3 / 4, h * 0.22f);              /* key's side */
         fill(x, y, w, h * 0.92f, 0xFFEDE6D2u, alpha, h * 0.22f);
-        const char *t = keybind_name(KB_ACTION);
+        const char *t = keybind_name(roll ? KB_ROLL : KB_ACTION);
         draw_text(x + (w - text_width(t, px)) * 0.5f, y + (h * 0.92f - 16 * px) * 0.5f + px, px, t, 0xFF2A241Au, alpha);
         return;
     }
-    pad_cap(x, y, h, PB_ACTION, alpha, 1);
+    pad_cap(x, y, h, roll ? PB_ROLL : PB_ACTION, alpha, 1);
 }
+static void draw_button(float x, float y, float h, int alpha) { draw_button2(x, y, h, alpha, 0); }
 
 
 /* The "look at the top screen" icon in messages (code 01:15, a little DS with its
@@ -1086,8 +1113,13 @@ static void draw_prompt(void) {
     const Placed *p = &g_touch_place;
     float X = p->x + (ax + (p->wide ? g_screen_wide_ext : 0)) * p->s, Y = p->y + ay * p->s;
     float h = g_ch * 0.052f, px = h * 0.62f / 16.0f, pad = h * 0.28f, bh = h * 0.78f;
-    float tw = text_width(verb, px), bw = button_width(bh);
+    /* "Throw|Place": a second choice on the roll button ("[A] Throw  [B] Place") */
+    char v1[32], v2[32] = ""; { const char *bar = strchr(verb, '|'); size_t n = bar ? (size_t)(bar - verb) : strlen(verb);
+        if (n > 31) n = 31; memcpy(v1, verb, n); v1[n] = 0; if (bar) { snprintf(v2, sizeof v2, "%s", bar + 1); } }
+    float tw = text_width(v1, px), bw = button_width(bh);
+    float bw2 = v2[0] ? button_width2(bh, 1) : 0, tw2 = v2[0] ? text_width(v2, px) : 0;
     float w = pad + bw + pad * 1.1f + tw + pad * 1.3f, tip = h * 0.22f;
+    if (v2[0]) w += pad * 0.8f + bw2 + pad * 1.1f + tw2;
     float x = X - w * 0.5f, y = Y - h - tip - h * 0.1f;
     if (x < g_ch * 0.02f) x = g_ch * 0.02f; if (x + w > g_cw - g_ch * 0.02f) x = g_cw - g_ch * 0.02f - w;
     if (y < g_ch * 0.11f) y = g_ch * 0.11f;   /* below the hearts row */
@@ -1100,7 +1132,12 @@ static void draw_prompt(void) {
         fill(cx - hw, y + h + i, 2 * hw, 1, 0xFF1B1D24u, alpha * 238 / 256, 0);
     }
     draw_button(x + pad, y + (h - bh) * 0.5f, bh, alpha);
-    draw_text(x + pad + bw + pad * 1.1f, y + (h - 14 * px) * 0.5f - px, px, verb, 0xFFF6F1E4u, alpha);
+    draw_text(x + pad + bw + pad * 1.1f, y + (h - 14 * px) * 0.5f - px, px, v1, 0xFFF6F1E4u, alpha);
+    if (v2[0]) {
+        float x2 = x + pad + bw + pad * 1.1f + tw + pad * 0.8f;
+        draw_button2(x2 + pad * 0.5f, y + (h - bh) * 0.5f, bh, alpha, 1);
+        draw_text(x2 + pad * 0.5f + bw2 + pad * 1.1f, y + (h - 14 * px) * 0.5f - px, px, v2, 0xFFF6F1E4u, alpha);
+    }
 }
 
 /* ------------------------------------------------------------- compose */
@@ -1239,6 +1276,86 @@ static int iris_fit(const u32 *img, int w, int ext, float *cx, float *cy, float 
     *cx = mx; *cy = fcy; *r = sqrtf(fK + fcy * fcy);
     return ok;
 }
+/* the hole's circle from the whole wide picture: on each row, from each side inward, where a run of the model's
+ * black (3+ pixels) gives way to the lit scene; x^2 + y^2 + D x + E y + F = 0 by least squares, points far from
+ * the circle dropped (the scene's own dark parts), twice */
+static int iris_fit_wide(const u32 *img, int w, int ext, float *cx, float *cy, float *r) {
+    static float px[384], py[384]; static u8 keep[384]; int n = 0;
+    for (int y = 0; y < 192; y++) {
+        const u32 *row = img + (size_t)y * w;
+        for (int side = 0; side < 2; side++) {
+            int run = 0, hit = -1;
+            for (int k = 0; k < w - 2; k++) {
+                int x = side ? w - 1 - k : k, x2 = side ? x - 1 : x + 1;
+                int lum = px_lum(row[x]);
+                if (lum < 24) { run++; continue; }
+                if (run >= 3 && lum > 45 && px_lum(row[x2]) > 45) { hit = x; break; }
+                run = 0;
+            }
+            if (hit < 0) continue;
+            px[n] = (float)hit + (side ? 1.0f : 0.0f); py[n] = (float)y + 0.5f; keep[n] = 1; n++;
+        }
+    }
+    if (n < 24) return 0;
+    double X0 = 0, Y0 = 0, rr = 0;
+    for (int pass = 0; pass < 3; pass++) {
+        double S[3][3] = {{0}}, T[3] = {0}; int m = 0; float lo = 1e9f, hi = -1e9f;
+        for (int i = 0; i < n; i++) if (keep[i]) {
+            double v[3] = {px[i], py[i], 1}, b = -((double)px[i] * px[i] + (double)py[i] * py[i]);
+            for (int a = 0; a < 3; a++) { for (int c = 0; c < 3; c++) S[a][c] += v[a] * v[c]; T[a] += v[a] * b; }
+            m++;
+            if (py[i] < lo) lo = py[i];
+            if (py[i] > hi) hi = py[i];
+        }
+        if (m < 24 || hi - lo < 48) return 0;
+        double det = S[0][0] * (S[1][1] * S[2][2] - S[1][2] * S[2][1]) - S[0][1] * (S[1][0] * S[2][2] - S[1][2] * S[2][0])
+                   + S[0][2] * (S[1][0] * S[2][1] - S[1][1] * S[2][0]);
+        if (fabs(det) < 1e-6) return 0;
+        double sol[3];
+        for (int c = 0; c < 3; c++) {
+            double M[3][3]; memcpy(M, S, sizeof M);
+            for (int a = 0; a < 3; a++) M[a][c] = T[a];
+            sol[c] = (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+                    + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])) / det;
+        }
+        X0 = -sol[0] * 0.5; Y0 = -sol[1] * 0.5;
+        double r2 = X0 * X0 + Y0 * Y0 - sol[2];
+        if (r2 <= 900) return 0;
+        rr = sqrt(r2);
+        if (pass < 2) for (int i = 0; i < n; i++) if (keep[i]) {
+            double d = sqrt((px[i] - X0) * (px[i] - X0) + (py[i] - Y0) * (py[i] - Y0)) - rr;
+            if (fabs(d) > 3) keep[i] = 0;
+        }
+    }
+    int m = 0; double err = 0; float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < n; i++) if (keep[i]) {
+        double d = sqrt((px[i] - X0) * (px[i] - X0) + (py[i] - Y0) * (py[i] - Y0)) - rr; err += d * d; m++;
+        if (py[i] < lo) lo = py[i];
+        if (py[i] > hi) hi = py[i];
+    }
+    /* (a third of the edges or more on one circle over most of the rows: a dungeon's own black (the void past a
+     * room's floor) gives the other edges) */
+    if (m < 40 || m * 3 < n || hi - lo < 96 || err / m > 2.0) return 0;
+    if (X0 < ext + 32 || X0 > ext + 224 || Y0 < 16 || Y0 > 176 || rr > 400) return 0;
+    /* a hole in the model's black: just outside the circle (3 px) the picture is mostly black all round (early on
+     * the circle runs past the model's own edge); inside (6 px) mostly lit. Dark scenery (a house's void round its
+     * floor, the Temple of Courage, the Temple of the Ocean King) gave circles without this. */
+    int band = 0, bblack = 0, in = 0, ilit = 0;
+    for (int a = 0; a < 120; a++) {
+        double ca = cos(a * (6.283185307 / 120)), sa = sin(a * (6.283185307 / 120));
+        for (int k = 0; k < 2; k++) {
+            double rad = k == 0 ? rr - 6 : rr + 3;
+            int x = (int)(X0 + rad * ca), y = (int)(Y0 + rad * sa);
+            if (x < 0 || x >= w || y < 0 || y >= 192) continue;
+            int lum = px_lum(img[(size_t)y * w + x]);
+            if (k == 0) { in++; ilit += lum > 45; } else { band++; bblack += lum < 24; }
+        }
+    }
+    if (band < 24 || bblack * 10 < band * 6 || in < 12 || ilit * 2 < in) return 0;   /* (60%: the first frames run past the model's own edge) */
+    *cx = (float)X0; *cy = (float)Y0; *r = (float)rr;
+    return 1;
+}
+static int g_iris_grow;   /* the iris's hole grew at its last fit (opening) */
 static void edge_cover(void) {
     g_iris = 0;
     int w; const u32 *img = touch_picture(0, &w);
@@ -1270,6 +1387,9 @@ static void edge_cover(void) {
             if (px_lum(ro) > 90) { lit[1]++; hit[1] += px_lum(ri) < 24; }
         }
         brk = lit[0] >= 20 && lit[1] >= 20 && hit[0] * 10 >= lit[0] * 8 && hit[1] * 10 >= lit[1] * 8;
+        /* (Not switched on by a circle over the whole wide picture (`iris_fit_wide`), which would catch the iris's
+         * first frames, while its hole is still wider than the DS screen: a house's dark void round its lit floor
+         * gave such circles too, and the cover cut the room's corners. It starts here, a few frames in.) */
     }
     if (brk) { run_on++; run_off = 0; } else { run_off++; run_on = 0; }
     { static int lg = -1, was; if (lg < 0) lg = getenv("PH_EDGELOG") != NULL;
@@ -1287,13 +1407,25 @@ static void edge_cover(void) {
          * edges are inside the DS screen; while none are, the last one is kept. */
         static float icx, icy, ir; static int iok;
         float cx, cy, r;
-        if (iris_fit(img, w, ext, &cx, &cy, &r)) { icx = cx; icy = cy; ir = r; iok = 6; }
-        else if (iok > 0) iok--;
+        /* (the game moves the hole every other frame: the rate is taken from one change of its size to the next) */
+        static float irate; static u64 ichg;
+        if (iris_fit(img, w, ext, &cx, &cy, &r) || iris_fit_wide(img, w, ext, &cx, &cy, &r)) {
+            if (iok <= 0 || g_frames - ichg > 8) { irate = 0; ichg = g_frames; }
+            else if (fabsf(r - ir) > 0.5f) { irate = (r - ir) / (float)(g_frames - ichg); ichg = g_frames; }
+            g_iris_grow = irate > 0.5f; icx = cx; icy = cy; ir = r; iok = 6;
+        } else if (iok > 0 && !(g_iris_grow && g_frames - ichg < 30)) iok--;   /* (an opening one is carried until it passes the corners) */
+        float ir_now = ir + (g_iris_grow ? irate * (float)(g_frames - ichg) : 0);   /* (an opening hole runs on past the picture's corners) */
+        { static int lg = -1; if (lg < 0) lg = getenv("PH_EDGELOG") != NULL;
+          if (lg) fprintf(stderr, "[iris] f%llu brk %d iok %d c %.1f,%.1f r %.1f now %.1f rate %.2f grow %d\n", (unsigned long long)g_frames, brk, iok, icx, icy, ir, ir_now, irate, g_iris_grow); }
+        if (iok > 0 && g_iris_grow) {
+            float fx = icx > w * 0.5f ? icx : w - icx, fy = icy > 96 ? icy : 192 - icy;
+            if (ir_now * ir_now > fx * fx + fy * fy) { on = 0; iok = 0; g_iris_grow = 0; return; }   /* the whole picture is in the hole */
+        }
         g_iris = 1;
         if (iok > 0) {
             float band = s * 0.5f;   /* half a DS row */
             for (float Y = 0; Y < g_ch; Y += band) {
-                float y = (Y + band * 0.5f) / s, q = ir * ir - (y - icy) * (y - icy);
+                float y = (Y + band * 0.5f) / s, q = ir_now * ir_now - (y - icy) * (y - icy);
                 float l = 1e9f, rr = -1e9f;   /* the hole on this row, canvas x */
                 if (q > 0) { float c = sqrtf(q); l = dx + (icx - c) * s; rr = dx + (icx + c) * s; }
                 float sl = cw + s * 1.5f, sr = g_cw - cw - s * 1.5f;   /* the side strips: [0, sl) and [sr, g_cw) (and the model's soft edge) */
@@ -1983,10 +2115,12 @@ static void draw_tok_timer(void) {
  * hearts' size; below the hearts' rows (8 hearts a row) and the sand timer */
 int g_keys_n, g_keys_obj = -1, g_keys_drawn = -100;
 static void draw_keys(int a) {
-    if (!g_game_ph || g_keys_n <= 0 || g_keys_obj < 0 || a <= 0) return;
-    static u32 img[64 * 64]; int w, h;
+    if (!g_game_ph || g_keys_n <= 0 || g_keys_obj == -1 || a <= 0) return;
+    static u32 img[64 * 64]; static int iw, ih; int w, h;
     int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
-    if (!gpu2d_obj_image(gpu_a_on_top() ? 0 : 1, g_keys_obj, img, 64, 64, &w, &h)) return;
+    if (g_keys_obj >= 0) { if (!gpu2d_obj_image(gpu_a_on_top() ? 0 : 1, g_keys_obj, img, 64, 64, &iw, &ih)) return; }
+    else if (iw <= 0) return;   /* (-2: held through a frame without the sprite: the last picture) */
+    w = iw; h = ih;
     int x0 = w, x1 = -1, y0 = h, y1 = -1;   /* its opaque part */
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (img[y * w + x] >> 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     if (x1 < 0) return;
@@ -1999,6 +2133,29 @@ static void draw_keys(int a) {
     for (int k = 0; k < g_keys_n; k++, x += (kw + 1) * sc)
         blit(img, w, h, x0, y0, kw, kh, x, y, kw * sc, kh * sc, a, 0, 0, 1);
     g_keys_drawn = (int)g_frames;
+}
+/* Spirit Tracks: the Tears of Light and small keys in a row under the hearts (assist_st.c finds the game's own sprites on
+ * the map screen and hides them there while this draws them); the same whole-number scale as Phantom Hourglass's keys */
+extern int g_st_cnt_e, g_st_tears[3], g_st_ntears, g_st_keys[8], g_st_nkeys, g_st_cnt_drawn, g_st_hearts_bottom;
+static void draw_st_counters(int a) {
+    if (g_game_ph || a <= 0 || g_st_cnt_e < 0 || (!g_st_ntears && !g_st_nkeys)) return;
+    int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
+    float sc = floorf(g_ch / 300.0f + 0.5f); if (sc < 1) sc = 1;
+    float x = g_ch * 0.02f, y = (g_st_hearts_bottom + 3) * (float)g_ch / 192.0f;
+    static u32 img[16 * 16];
+    for (int k = 0; k < g_st_ntears + g_st_nkeys; k++) {
+        int i = k < g_st_ntears ? g_st_tears[k] : g_st_keys[k - g_st_ntears], w, h;
+        if (k == g_st_ntears && k) x += 5 * sc;   /* (a gap between the Tears and the keys) */
+        if (!gpu2d_obj_image(g_st_cnt_e, i, img, 16, 16, &w, &h)) continue;
+        int x0 = w, x1 = -1, y0 = h, y1 = -1;
+        for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < w; xx++)
+            if (img[yy * w + xx] >> 24) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (yy < y0) y0 = yy; if (yy > y1) y1 = yy; }
+        if (x1 < 0) continue;
+        int kw = x1 - x0 + 1, kh = y1 - y0 + 1;
+        blit(img, w, h, x0, y0, kw, kh, x, y + (16 - kh) * 0.5f * sc, kw * sc, kh * sc, a, 0, 0, 1);
+        x += (kw + 1) * sc;
+    }
+    g_st_cnt_drawn = (int)g_frames;
 }
 /* Spirit Tracks' place-name card ("Castle Town" on entering): a row of palette-15 sprites across the touch screen's
  * upper part (DS y ~41..73, x 16..240). The corner map and its Map / Hide labels sit in the same band, so they step
@@ -2023,6 +2180,7 @@ static void draw_field_hud(void) {
     g_tok_bottom = 0;
     draw_tok_timer();
     if (g_hud_alpha && g_touch_ok) draw_keys(g_hud_alpha);
+    if (g_hud_alpha && g_touch_ok) draw_st_counters(g_hud_alpha);
     if (!g_hud_alpha || !g_touch_ok) return;
     int a = g_hud_alpha;
     float h = g_ch * 0.062f, gap = h * 0.22f;
@@ -2050,15 +2208,17 @@ static void draw_field_hud(void) {
         if (assist_st_zelda(&vx0, &vy0, &vx1, &vy1, &call, &cx1, &steer, &viewed)) {
             float s = g_ch / 192.0f, ph = h * 0.92f;
             /* (steer: 0 Link has the stick, 1 Zelda has it (free move), 2 default move (her path is drawn), 3 drawing) */
-            const char *w = steer == 1 ? "Back to Link" : steer == 2 ? "Hold + steer: her path" : steer == 3 ? "Let go: she walks it" : "Control Zelda";
-            pill(vx1 * s + gap, (vy0 + vy1) * 0.5f * s - ph * 0.5f, ph, -1, G_PARTNER, w, a, 1);
+            /* (default move: 2 a press arms her path, 3 drawn with the key held, 4 armed: the stick draws, 5 drawing) */
+            const char *w = steer == 1 ? "Back to Link" : steer == 2 ? "Draw her path" : steer == 3 ? "Let go: she walks it" :
+                            steer == 4 ? "Steer: her path" : steer == 5 ? "Let go: she walks it" : "Control Zelda";
+            pill(vx1 * s + gap, (vy0 + vy1) * 0.5f * s - ph * 0.5f, ph, -1, steer >= 4 ? G_STICK : G_PARTNER, w, a, 1);
             if (call >= 0 && !viewed && (steer == 0 || steer == 2)) pill(cx1 * s + gap, call * s - ph * 0.5f, ph, -1, G_PARTNER, "Hold: call", a, 1);
         }
         int assist_st_riding(void);
         int r = assist_st_riding();
         if (r) {   /* Link aboard her shield: the game hides her icons; what the keys do, where they were */
             float ph = h * 0.92f, x = g_ch * 0.03f, y = g_ch - ph - g_ch * 0.04f;
-            const char *w = r == 2 ? "Back to Link" : r == 3 ? "Hold + steer: her path" : "Move Zelda";
+            const char *w = r == 2 ? "Back to Link" : r == 3 ? "Draw her path" : "Move Zelda";
             float w1 = pill(x, y, ph, -1, G_PARTNER, w, a, 1);
             pill(x + w1 + gap, y, ph, -1, G_ROLL, "Hop off", a, 1);
         }
@@ -2503,6 +2663,7 @@ static void place_story(const u32 *top2d) {
 static int st_halves_scene(void) {
     return course_is("b_last2") || course_is("b_forest") || course_is("b_last23");
 }
+static int g_oc_pause;   /* (place_one_camera under the pause screen: no HUD, no text boxes) */
 static void place_one_camera(int touch) {
     g_ctx_name = g_seam_cam ? "seam camera" : "one camera";
     int k = g_s3d_frame[0] != ~0ull && (g_s3d_frame[1] == ~0ull || g_s3d_frame[0] > g_s3d_frame[1]) ? 0 : 1;
@@ -2535,7 +2696,7 @@ static void place_one_camera(int touch) {
     g_touch_ok = 1;
     /* the game's text boxes: the upper screen's at the top, the lower's (outside play) at the bottom */
     int playing = game_mode() == 2;
-    for (int scr = 0; scr < 2; scr++) {
+    for (int scr = 0; scr < 2 && !g_oc_pause; scr++) {
         if (scr == 1 && playing) continue;
         for (int eng = 0; eng < 2; eng++) {
             int bw, bh; const u32 *box = text_box_of(g_s2d[eng][scr], &bw, &bh);
@@ -2546,7 +2707,7 @@ static void place_one_camera(int touch) {
             break;
         }
     }
-    if (playing) draw_hud(touch);
+    if (playing && !g_oc_pause) draw_hud(touch);
     /* Spirit Tracks' title (the seam camera's scene): the DS's "Touch the screen!" and copyright
      * were on the lower screen; here the prompt names the button, as on Phantom Hourglass's */
     if (!g_game_ph && game_mode() == 1) {
@@ -3087,6 +3248,7 @@ static void place_shipview(void) {
 
 void single_compose(void) {
     g_peek = g_peek_key && g_frames - g_peek_since >= 12;
+    (void)tetra_vision();   /* (it follows the course every frame, whichever layout comes next: the opening's returns early) */
     if (!g_canvas) return;
     int a_top = gpu_a_on_top();
     int touch = a_top ? 1 : 0, other = 1 - touch;
@@ -3180,15 +3342,23 @@ void single_compose(void) {
          * cutscene tried, the upper one leaves Link out (Stagnox, Cragma, Skeldritch). Scenes where only the upper
          * screen's list holds something that matters, with the two screens one tall view, keep the halves
          * (st_halves_scene) */
-        if (!g_game_ph && !st_title) g_seam_k = 1;
+        if (!st_title) g_seam_k = 1;   /* (PH too: its lower screen's list has Link; the upper one's view cut him off) */
         if (g_seam_force_k >= 0) g_seam_k = g_seam_force_k;
         if (!g_game_ph && !st_title && g_seam_cam && st_halves_scene()) one_cam = g_seam_cam = 0;
         {   /* halves that aren't one camera (the shop's portrait over its counter): the
              * DS's two halves, until the scene changes (a new course or map) */
-            extern int g_union_good; static int bad, off; static u32 scene;
+            extern int g_union_good; static int bad, off, good_seen; static u32 scene;
             u32 sc = gs_scene_key();
-            if (sc != scene || !capture) { scene = sc; bad = 0; off = 0; }
-            if (one_cam && !g_seam_cam && !off) { if (g_union_good == 0) { if (++bad > 3) off = 1; } else if (g_union_good == 1) bad = 0; }
+            if (sc != scene || !capture) { scene = sc; bad = 0; off = 0; good_seen = 0; }
+            /* only a scene whose halves never fit (two different shots) goes back to the halves;
+             * one that fitted keeps one camera through frames that don't (a boss fight's
+             * moving parts: gpu3d.c keeps the last good map), never stacked */
+            if (one_cam && !g_seam_cam && !off) {
+                if (g_union_good == 1) { bad = 0; good_seen = 1; }
+                else if (g_union_good == 0 && !good_seen && ++bad > 45) off = 1;
+            }
+            { static int ul = -1; if (ul < 0) ul = getenv("PH_UNIONLOG") != NULL;
+              if (ul && g_frames % 30 == 0) { extern float g_union_ytop, g_3d_view_sy, g_3d_view_cy; fprintf(stderr, "[union] f%llu capture %d one_cam %d seam %d good %d bad %d off %d seen %d ytop %.2f view %.2f %.2f\n", (unsigned long long)g_frames, capture, one_cam, g_seam_cam, g_union_good, bad, off, good_seen, g_union_ytop, g_3d_view_sy, g_3d_view_cy); } }
             if (off && !g_seam_cam) one_cam = 0;
         }
         if (ledger) one_cam = g_seam_cam = 0;
@@ -3205,19 +3375,44 @@ void single_compose(void) {
         }
         if (g_seam_cam) { g_3d_union = 0; g_3d_view_sx = vs; g_3d_view_sy = vs; g_3d_view_cy = g_seam_k ? vc : -vc;
                           g_union_params[0] = vs; g_union_params[1] = vs; g_union_params[2] = vc; }   /* (params: the lower screen's place, for touches) */
-        else if (one_cam) { g_3d_union = 1; g_3d_view_sx = ux; g_3d_view_sy = uy; g_3d_view_cy = uc; g_union_params[0] = ux; g_union_params[1] = uy; g_union_params[2] = uc; }
+        else if (one_cam) {
+            /* fitted to the scene: from the lower screen's bottom edge up to how high the
+             * upper screen's picture reaches in this camera (gpu3d.c g_union_ytop), eased */
+            extern float g_union_ytop; static float fs = 2, fc = 1; static u64 ff;
+            if (!env && g_frames != ff) {
+                ff = g_frames;
+                /* the highest reach of the last two seconds (the boss comes and goes, the
+                 * view shouldn't pump with it): grows within a second, shrinks slowly */
+                static float hist[120]; static int hn;
+                hist[hn++ % 120] = g_union_ytop;
+                float top = 0; for (int i = 0; i < 120 && i < hn; i++) if (hist[i] > top) top = hist[i];
+                top += 0.10f; if (top < 1.6f) top = 1.6f; if (top > 6.0f) top = 6.0f;
+                float ts = (top + 1) * 0.5f, tc = (top - 1) * 0.5f;
+                float k = ts > fs ? 0.06f : 0.015f;
+                fs += (ts - fs) * k; fc += (tc - fc) * k;
+                ux = uy = fs; uc = fc;
+            }
+            g_3d_union = 1; g_3d_view_sx = ux; g_3d_view_sy = uy; g_3d_view_cy = uc; g_union_params[0] = ux; g_union_params[1] = uy; g_union_params[2] = uc; }
         else { g_3d_union = 0; g_3d_view_sx = 1; g_3d_view_sy = 1; g_3d_view_cy = 0; }
     }
     { extern float g_3d_zoom; static float z = 1; const char *ze = getenv("PH_OPZOOM");
       float want = one_view && course_is("demo_title") ? (ze ? (float)atof(ze) : 1.35f) : 1.0f;
       if (title_view) { const char *tz = getenv("PH_TITLEZOOM"); want = tz ? (float)atof(tz) : 1.5f; }   /* (the logo with sky round it, room for the words) */
-      z += (want - z) * 0.25f; if (fabsf(z - want) < 0.01f) z = want; g_3d_zoom = z; }
+      int vision = tetra_vision();
+      if (vision) {   /* the DS's picture across the whole width (a third larger at 16:9), its top and bottom cut */
+          float m = (float)g_cw * 192.0f / ((float)g_ch * 256.0f);
+          if (m < 1) m = 1; if (m > 1.34f) m = 1.34f;
+          want = 1.0f / m;
+      }
+      z += (want - z) * 0.25f; if (fabsf(z - want) < 0.01f || vision) z = want; g_3d_zoom = z; }
     { /* one view with the views alternating: skip the top renders (they halve the frame
        * time there). If the bottom picture stops being fresh, the parity was wrong */
       extern int g_3d_skip_parity; static int par = 0; static u64 flipped;
       int alt = g_s3d_seen[0] != ~0ull && g_s3d_seen[1] != ~0ull && g_frames - g_s3d_seen[0] < 4 && g_frames - g_s3d_seen[1] < 4;
       extern int g_3d_union;
-      if ((one_view || title_view || g_seam_cam) && alt && !getenv("PH_NOSKIP3D")) {
+      /* (one camera too: it draws on the lower screen's turn only, from that list and the
+       * upper one's kept polygons: half the drawing of rendering both) */
+      if ((one_view || title_view || g_seam_cam || g_3d_union) && alt && !getenv("PH_NOSKIP3D")) {
           if (g_s3d_frame[view_k] != ~0ull && g_frames - g_s3d_frame[view_k] >= 3 && g_3d_skip_parity >= 0 && g_frames - flipped >= 8) { par ^= 1; flipped = g_frames; }
           g_3d_skip_parity = par;
       } else g_3d_skip_parity = -1; }
@@ -3230,6 +3425,35 @@ void single_compose(void) {
     int fs_bgw = g_want_fs ? job_width(g_job_fs_bg) : 0;
     int fs_cover = 0;
     if (fs_bgw) for (int y = 0; y < 192; y += 4) for (int x = 0; x < fs_bgw; x += 4) fs_cover += (g_job_fs_bg[y * fs_bgw + x] >> 24) == 0xFF;
+    /* the pause screen in a scene shown through one camera (a boss fight): the game stops its 3D and shows
+     * a captured, striped copy on both screens, which fell through to the touch screen alone (the
+     * stacked look, stripes and all). The last one-camera picture stays, darkened as the field is behind
+     * the pause screen elsewhere, with the pause screen's own buttons over it at full height */
+    static u64 oc_seen; static int oc_pause;
+    { int assist_paused(void); int p = g_game_ph && game_mode() == 2 && assist_paused();
+      if (!p) oc_pause = 0; else if (!oc_pause && g_frames - oc_seen < 12) oc_pause = 1; }
+    if (oc_pause && g_s3d_frame[1] != ~0ull) {
+        g_oc_pause = 1; place_one_camera(touch); g_oc_pause = 0;
+        g_ctx_name = "one camera, paused";
+        fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 128, 0);   /* the field darkened, as behind the pause elsewhere */
+        float bs = (float)g_ch / 192.0f, ox = (g_cw - 256 * bs) * 0.5f;
+        g_touch_place = (Placed){ox, 0, bs, 256, 192, touch, 0};
+        g_touch_ok = 1;
+        /* the game draws this pause's buttons in its 3D (two-screen scenes have no free backgrounds), and
+         * the second came out half drawn; the port draws both where the game's are (a click or the focus
+         * ring there still reaches the game's own) */
+        static const struct { int y0, y1; const char *t; } btn[2] = {{47, 87, "Continue"}, {105, 145, "Save and Quit"}};
+        for (int b = 0; b < 2; b++) {
+            float x = ox + 48 * bs, y = btn[b].y0 * bs, w = 160 * bs, h = (btn[b].y1 - btn[b].y0) * bs;
+            fill(x + bs, y + bs * 1.5f, w, h, 0xFF000000u, 90, h * 0.18f);          /* shadow */
+            fill(x, y, w, h, 0xFF5A4614u, 255, h * 0.18f);                          /* rim */
+            fill(x + 2 * bs, y + 2 * bs, w - 4 * bs, h - 4 * bs, 0xFFC9B259u, 255, h * 0.14f);   /* the gold plate */
+            fill(x + 3 * bs, y + 3 * bs, w - 6 * bs, (h - 6 * bs) * 0.45f, 0xFFDCC874u, 255, h * 0.12f);   /* its light upper half */
+            float px = h * 0.42f / 16.0f, tw = text_width(btn[b].t, px);
+            draw_text(x + (w - tw) * 0.5f + px, y + (h - 14 * px) * 0.5f, px, btn[b].t, 0xFF2E2208u, 120);   /* (a soft drop) */
+            draw_text(x + (w - tw) * 0.5f, y + (h - 14 * px) * 0.5f - px, px, btn[b].t, 0xFF3A2A0Au, 255);
+        }
+    } else
     if (!capture && game_mode() == 3 && fs_bgw && fs_cover * 16 >= 48 * (fs_bgw / 4) * 15) {
         /* FILE SELECT: one wooden board, as wide as the screen. The title logo (the top
          * screen's content) sits on the left, the file list (what you touch) on the
@@ -3559,7 +3783,7 @@ void single_compose(void) {
         g_touch_place = (Placed){(g_cw - w * s) * 0.5f, (g_ch - 192 * s) * 0.5f, s, w, 192, touch, 1};
         g_touch_ok = 1;
     } else if (one_cam && ((g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) || (g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[1] < 6))) {
-        place_one_camera(touch);
+        place_one_camera(touch); oc_seen = g_frames;
     } else if (capture && g_s3d_frame[0] != ~0ull && g_s3d_frame[1] != ~0ull &&
                g_frames - g_s3d_frame[0] < 6 && g_frames - g_s3d_frame[1] < 6) {
         /* ONE TALL VIEW: the top screen continues the bottom one upward. Each half is
@@ -3607,8 +3831,11 @@ void single_compose(void) {
     }
     {   /* menu focus (assist.c): a ring around the focused button / item */
         int x0, y0, x1, y1, dx;
-        if (g_touch_ok && assist_focus(&x0, &y0, &x1, &y1, &dx)) {
-            const Placed *p = &g_touch_place;
+        if ((g_touch_ok || g_hud_ok) && assist_focus(&x0, &y0, &x1, &y1, &dx)) {
+            /* (scenes through one camera draw the touch screen's sprites full size over the view (draw_hud): the ring
+             * goes where they are, not on the view's own mapping of the touch screen. Spirit Tracks' Tower lobby, "Do you
+             * want to go back to the entrance?": the ring sat on the message's words) */
+            const Placed *p = g_hud_ok ? &g_hud_place : &g_touch_place;
             float X0 = p->x + (x0 + (p->wide ? dx : 0)) * p->s, Y0 = p->y + y0 * p->s, s = p->s;
             for (int i = 0; i < g_nmoved; i++) {   /* a piece drawn elsewhere (menu corner buttons) */
                 const Moved *m = &g_moved[i];

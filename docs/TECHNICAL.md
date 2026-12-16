@@ -14,7 +14,7 @@ and should never be shared.
 | Recompiler: all 24,608 ARM9 functions, ARM + Thumb → C | done, verified against an ARM946 CPU emulator (Unicorn) on 5,000 random functions |
 | Boot: crt0, decompression, autoload, ITCM/DTCM | working |
 | Guest threads (NitroSDK OS) as host coroutines, IRQ preemption | working (ucontext on Linux, Fibers on Windows) |
-| ARM7 (sound/touch/power/RTC/firmware) | the real ARM7 code runs on an embedded Unicorn CPU; peripherals emulated |
+| ARM7 (sound/touch/power/RTC/firmware) | the real ARM7 code runs on the port's own ARM interpreter (`armcore.c`), the code it runs most compiled ahead of time into blocks (`recomp/arm7_aze.txt`); peripherals emulated |
 | Card ROM reads, DMA, timers, IPC | working |
 | Save memory (512 KiB flash) | working, persisted to a file with `--save` |
 | 2D engines (both screens) | working: text/affine/bitmap BGs, sprites, windows, blending, brightness |
@@ -54,7 +54,8 @@ runtime/           native runtime (C)
   src/io9.c        ARM9 I/O registers, divider/sqrt, IRQ registers
   src/dmatimer.c   DMA + timers for both CPUs
   src/ipc_card.c   IPC sync/FIFO, game card protocol, save EEPROM
-  src/arm7.c       ARM7 on Unicorn + its peripherals (SPI, RTC, firmware, power)
+  src/armcore.c    the ARM / Thumb interpreter (ARM7, and the ARM9 fallback); its instructions in include/armcore_impl.h
+  src/arm7.c       ARM7 on armcore + its compiled blocks + its peripherals (SPI, RTC, firmware, power)
   src/hle9.c       BIOS SWIs, CP15, PSR access, IRQ entry
   src/threads.c    guest threads as setjmp coroutines
   src/sched.c      timing: scanlines, VBlank, timers, ARM7 time slices
@@ -94,9 +95,8 @@ build_win.sh       cross-compile the Windows .exe with MinGW-w64
 1. Clone and build the decomp once for USA (it extracts your ROM):
    `python tools/configure.py usa && ninja` inside the zeldaret/ph checkout,
    with `extract/baserom_ph_usa.nds` in place.
-2. `pip install pyyaml unicorn capstone numpy`, and get the Unicorn 2.1.4
-   headers (`include/unicorn/*.h` from its GitHub repository).
-3. `./build.sh /path/to/ph /path/to/unicorn/include`
+2. `pip install pyyaml` (the developer tests in `tests/` also need `unicorn capstone numpy`).
+3. `./build.sh /path/to/ph`
 4. Run headless and dump frames:
    ```
    build/native/ph-native rom.nds bios7.bin --bios9 bios9.bin --frames 900 \
@@ -410,8 +410,23 @@ expects, measured against the game's own state instead of the screen centre:
   (`iris_fit`: chord c on row y gives c² + y² = 2·y·cy + (r² − cy²), a line fitted
   over those rows, rows shortened by dark scenery dropped) and carried across the
   sides, black outside the circle and the world inside it, instead of a 4:3 frame;
-  the corner map and the port's HUD step aside meanwhile. `PH_EDGELOG=1` logs the
-  decisions. No trigger in normal play on four saves (walking 1,200 frames each).
+  the corner map and the port's HUD step aside meanwhile. While the iris is on and the
+  hole is wider than the DS screen (the last frames of an opening iris) no row has both
+  edges inside it: then the hole is found over the whole wide picture (`iris_fit_wide`:
+  on each row, from each side inward, where 3+ pixels of the model's black give way to
+  the lit scene; a circle x² + y² + Dx + Ey + F = 0 by least squares, points more than
+  3 px off dropped twice; a third of the points or more on it over 96+ rows, its centre
+  near the DS screen's; 3 px outside it 60%+ black, 6 px inside it half lit). It doesn't
+  switch the iris on: a house's dark void round its lit floor fits such circles too.
+  The game moves the hole every other frame; its rate of growth (taken from one change
+  to the next) carries an opening hole past the picture's corners, where the cover ends
+  instead of falling back to a 4:3 frame. `PH_EDGELOG=1` logs the decisions (`[iris]` lines per frame).
+  No trigger in normal play on four saves (walking 1,200 frames each).
+* Tetra's call at the start of the game (single.c `tetra_vision`: Mercay loading
+  after `demo_op`, then demo messages 40 / 41 until 42 or the fade to black after
+  41): a swirl that fills the DS screen and no more. Widened, its edges showed, so
+  the 3D zoom (`g_3d_zoom` below 1) enlarges the picture to the window's width
+  (at most 1.34×), its top and bottom cut.
 * Top-screen message boxes (single.c `message_box`): the box is the biggest lit
   patch of the upper screen's 2D picture when other things share it (in
   Bellumbeck's fight a black backdrop and a chart's markers came along before);
@@ -636,7 +651,13 @@ frame on polygons both lists share (median error ~0.2 px; outliers dropped in a
 second pass). If most shared polygons don't fit (two unrelated shots, like the
 shop), the scene falls back to the stitched halves until the course or map
 changes. `PH_UNION="sx,sy,cy"` overrides the framing; `PH_UNIONDUMP=frame` dumps
-both lists.
+both lists. The game itself reads back the clip matrix (0x04000640) as position ×
+projection without the port's zoom or framing: NNS's billboards (`G3d_SBCRender`,
+main 02019c14) load what they read as the projection, and with the framed matrix
+it was applied twice (bomb flowers' bombs drawn small and toward the arena's
+middle). Two-screen fights also draw the 3D on the top screen every other frame, so
+a per-frame test of "is the touch screen the 3D field" counts the 3D on the touch
+screen in the last few frames (assist.c; see twin notes 42).
 
 ## The composed picture as layers
 
@@ -716,7 +737,7 @@ print 0.
 A call or jump to an address with no recompiled function (code the static scan
 missed, a computed jump into the middle of a function, code built at run time) no
 longer stops the game: `runtime/src/interp9.c` runs it on an ARM946 interpreter
-(Unicorn) until it returns to the caller. When the interpreted code reaches the start
+(`armcore.c`; Unicorn up to 0.9.6) until it returns to the caller. When the interpreted code reaches the start
 of a recompiled function, that function runs natively and the interpreter carries on
 at the return address; SWIs go to the runtime's own; time moves on every 50,000
 instructions, so wait loops see their interrupts. Each address is logged once
@@ -754,12 +775,16 @@ part of the console:
   so a state's host addresses mean the same thing in the next run of the same build.
   The stack protector is off: its canary changes every run and the copied stacks
   hold the old one. The few host pointers in the copied memory that belong to the
-  run (Unicorn's handle, the ROM, the dialogue rules, the dispatch chains) are
-  registered with `state_keep` and keep this run's values. Each file names the build
-  (marker and function addresses, sizes); another build's files are refused. If the
+  run (the ROM, the dialogue rules, the dispatch chains) are
+  registered with `state_keep` and keep this run's values. Each file names the build's
+  fixed part (the game's code and the runtime's core, linked first: `runtime/link_order.mk`);
+  a build with another fixed part refuses the file. The button layer, menus and window code
+  link after it and may change between builds. If the
   arena's range is taken, states fall back to lasting only for the run.
-* The ARM7 runs on Unicorn: its registers are saved with `uc_context_save` (the
-  context's bytes go in the file); its memory is the runtime's own arrays.
+* The ARM7's registers and place are saved as its `Cpu` record and pc (arm7.c); its memory is the
+  runtime's own arrays. The copied memory is pinned at fixed addresses from build to build
+  (`tools/pin_layout.py`, `tools/layout_pins.txt`): a state saved from play (F5, resume) loads in a
+  later build as long as the game's code and the runtime's core are unchanged.
 * Loading runs on a spare stack, copies everything back and long-jumps into the
   thread that saved, which returns from the save call a second time. A state isn't
   taken or loaded while the game is writing its save.
