@@ -1042,6 +1042,19 @@ static void find_targets(void) {
     int bar_bg = -1;
     for (int k = 0; k < nc; k++)
         if (c[k].x1 - c[k].x0 >= 150 && c[k].y1 >= 176 && c[k].y1 - c[k].y0 <= 40) { g_bar = 1; bar_bg = k; }   /* menu / item bar open */
+    if (bar_bg < 0) {
+        /* the Menu bar at sea before Link has the Salvage Arm and fishing rod (a player's report, 2026-12-16: no ring,
+         * and the stick steered the ship): its green half (Save, Collection) is a 143 px panel, its blue half (the Slate
+         * and empty slots) another, so no piece was 150 wide and only three buttons stood along the bottom. A bottom
+         * panel 100+ wide from the left edge with Save at its start (x 16..32, 30..50 wide) is the bar too. (The sailing
+         * screen's Menu button is 55 wide.) */
+        int save = 0;
+        for (int k = 0; k < nc; k++)
+            if (c[k].x0 >= 16 && c[k].x0 <= 32 && c[k].y0 >= 160 && c[k].x1 - c[k].x0 >= 30 && c[k].x1 - c[k].x0 <= 50) save = 1;
+        for (int k = 0; k < nc && save; k++)
+            if (c[k].x0 <= 8 && c[k].x1 - c[k].x0 >= 100 && c[k].y1 >= 176 && c[k].y1 - c[k].y0 <= 40 &&
+                (bar_bg < 0 || c[k].x1 - c[k].x0 > c[bar_bg].x1 - c[bar_bg].x0)) { g_bar = 1; bar_bg = k; }
+    }
     /* its close arrow is drawn with the bar's backdrop, so it is no target of its own:
      * the Menu bar's is at the left end, the Items bar's (the backdrop starts right
      * of the bottles) at the right end */
@@ -1059,7 +1072,29 @@ static void find_targets(void) {
         if (t->x0 < 0) t->x0 = 0; if (t->y0 < 0) t->y0 = 0; if (t->x1 > 256) t->x1 = 256; if (t->y1 > 192) t->y1 = 192;
         int area = (t->x1 - t->x0) * (t->y1 - t->y0);
         keep[k] = area < 256 * 192 / 4 && t->x1 - t->x0 < 200;
+        /* (with the bar open, its panels are no buttons: the blue half held the Slate and took it in as part of it) */
+        if (bar_bg >= 0 && t->x1 - t->x0 >= 100 && t->y1 >= 176 && t->y1 - t->y0 <= 40) keep[k] = 0;
     }
+    /* ... but a button drawn in the panel's own palette is one of its pieces: the sea's Fish (a 32 x 32 piece and the
+     * 8 px strip beside it, in the blue half's palette). Its pieces as tall as a button (the panel's body is in
+     * 16 px rows, the empty slots' swirls 16 px) are a target of their own. */
+    if (bar_bg >= 0 && g_bar_bx == 6)
+        for (int k = 0, nk = nc; k < nk && nc < 128; k++) {
+            if (keep[k] || c[k].x0 <= 8 || c[k].x1 - c[k].x0 < 100 || c[k].y1 < 176 || c[k].y1 - c[k].y0 > 40) continue;   /* (the blue half) */
+            for (int i = 0; i < n && nc < 128; i++) {
+                if (root_of[uf(par, i)] != k || r[i][2] - r[i][0] < 24 || r[i][2] - r[i][0] > 40 || r[i][3] - r[i][1] < 20) continue;
+                Target b = {r[i][0], r[i][1], r[i][2], r[i][3], c[k].dx};
+                for (int j = 0; j < n; j++)   /* (the strip beside it) */
+                    if (j != i && root_of[uf(par, j)] == k && r[j][3] - r[j][1] >= 20 && r[j][2] - r[j][0] <= 12 && r[j][0] <= b.x1 + 1 && r[j][2] >= b.x0 - 1 &&
+                        r[j][1] <= b.y1 && r[j][3] >= b.y0) {
+                        if (r[j][0] < b.x0) b.x0 = r[j][0]; if (r[j][2] > b.x1) b.x1 = r[j][2];
+                        if (r[j][1] < b.y0) b.y0 = r[j][1]; if (r[j][3] > b.y1) b.y1 = r[j][3];
+                    }
+                int dup = 0;
+                for (int m = nk; m < nc; m++) if (c[m].x0 == b.x0 && c[m].x1 == b.x1 && c[m].y0 == b.y0) dup = 1;
+                if (!dup) { c[nc] = b; keep[nc++] = 1; }
+            }
+        }
     for (int k = 0; k < nc; k++) {
         if (!keep[k]) continue;
         int inside = 0;
@@ -1111,7 +1146,19 @@ static void find_targets(void) {
     }
     g_ntg = 0;
     for (int k = 0; k < nc && g_ntg < MAX_TG; k++)
-        if (keep[k] && !(bar_bg >= 0 && c[k].y1 < 150)) g_tg[g_ntg++] = c[k];   /* with a bar open, only the bar (not the rupee counter) */
+        if (keep[k] && !(bar_bg >= 0 && c[k].y1 < 150) &&
+            !(bar_bg >= 0 && g_bar_bx == 6 && c[k].y0 >= 160 && c[k].x1 - c[k].x0 <= 18 && c[k].y1 - c[k].y0 <= 18))   /* (nor the Menu bar's empty
+                                                                       * slots' swirls: the Items bar's item icons are that size) */
+            g_tg[g_ntg++] = c[k];   /* with a bar open, only the bar (not the rupee counter) */
+    /* (the sea's Menu bar draws Collection and Sea Chart in one palette, touching: one 75 px target whose middle is the
+     * seam between them. A bar button is about 40 wide, so a 64..100 wide one is two, split in the middle.) */
+    if (bar_bg >= 0 && g_bar_bx == 6)   /* (the Menu bar: its close arrow is at the left end) */
+        for (int k = 0, n0 = g_ntg; k < n0 && g_ntg < MAX_TG; k++) {
+            Target *t = &g_tg[k]; int w = t->x1 - t->x0;
+            if (t->y0 < 155 || w < 64 || w > 100) continue;
+            Target b = *t; b.x0 = t->x1 = (s16)(t->x0 + w / 2);
+            g_tg[g_ntg++] = b;
+        }
     if (g_bar_bx >= 0 && g_ntg < MAX_TG) {
         int have = 0;
         for (int k = 0; k < g_ntg; k++) if (g_bar_bx >= g_tg[k].x0 && g_bar_bx < g_tg[k].x1 && g_bar_by >= g_tg[k].y0 && g_bar_by < g_tg[k].y1) have = 1;
@@ -1191,7 +1238,7 @@ static int yard_row_state(int r) {
 static void shipyard_targets(void) {
     g_yard_list = 0; g_yard_up = g_yard_down = g_yard_back = g_yard_attach = -1;
     for (int r = 0; r < 3; r++) g_yard_row_tg[r] = -1;
-    if (game_ui_mode() != 21) return;
+    if (game_ui_mode() != 21 || gs_course_is("sea")) return;   /* (at sea mode 21 is the Collection) */
     int bar = -1, att = -1, back = -1;
     for (int i = 0; i < g_ntg; i++) {
         const Target *t = &g_tg[i];   /* (their outlines vary a little as the panel animates) */
@@ -1403,7 +1450,9 @@ int assist_draw_scene(void) { int assist_st_draw_scene(void); return g_game_ph ?
 static int draw_scene_now(int field, int talking) {
     if (!field || talking || !g_single) return 0;
     int m = game_ui_mode();
-    if (m == 59 && overlay_resident(59)) return 1;   /* the Cyclone Slate (at sea) */
+    /* the Cyclone Slate (at sea): mode 59 with the symbol reader (ov003, PRC) loaded. (Not by its own overlay: with all
+     * the sea items ov059 is loaded with it, but early in the game, Slate just found, it is ov050 / ov054.) */
+    if (m == 59 && overlay_resident(3)) return 1;
     /* 54: the drawing panel of the field and dungeon overlays (ov026 02172f28, ov014
      * 0212e85c, ov032 02181c60 all open it with the same calls and go 54 -> 55 -> 1 when
      * what was drawn is read, as the Slate goes 59 -> 60): the number sign, crested doors */
@@ -1440,10 +1489,172 @@ static void map_back_tap(void) {
     if (b >= 0) tap(tcx(&g_tg[b]), g_tg[b].y1 - g_tg[b].y0 > 40 ? g_tg[b].y1 - 12 : tcy(&g_tg[b]));
     else tap(14, 180);
 }
+/* ---- the Cyclone Slate by the chart (PH: a frog chosen on the sea chart instead of a symbol drawn).
+ * On the DS the Slate (touch-screen mode 59, ov059) is a stone to draw a frog's symbol on; NitroSDK's pattern
+ * recognition (PRC, in ov003: PRC_InitInputPattern 020eed9c, PRC_GetRecognizedEntries 020ef6d8, called from ov009
+ * 0211a584) compares the stroke with a prototype list (020fc3d8: entries 020fc3ec x 200, 24 bytes {enabled, kind,
+ * code, correction, data, point index, point count, stroke count}; points 020fd6ac, s16 x / y in a 64 x 64 box,
+ * (-1, -1) lifting the pen). The six frogs' symbols are kind 64, codes 126..131 (two ways of drawing each), frog i
+ * = code 126 + i. Each frog is a GFIS actor in its quadrant's sea map (Map/sea/map0N.bin, LZ10, NPCA list: x, z at
+ * +4 / +6 in 1/16 chart pixels, index at +9); found = adventure flag (9, 23 + i) (*027E0F74 +0, the decomp's
+ * AdventureFlag_FrogGlyph_*); a quadrant's chart = flag (0, 9 + q). So: a chooser over the stone shows the whole
+ * sea with the frogs, and Action plays the chosen frog's symbol as a stroke on the stone, which the game itself
+ * recognises (its cyclone, its warp). The pen (Draw it yourself) and the mouse still draw. */
+static const char *const k_frog_name[6] = {"Mercay Island", "Molida Island", "Bannan Island", "Dee Ess Island", "Isle of Frost", "Northeastern Sea"};
+static struct { int ok, n, quad[6]; float x[6], y[6]; int ni; u8 iq[32], ix[32], iy[32]; } g_frogmap;
+static struct { int picker, sel, was, playing, np, k, hold, after; short pts[96][2]; float t; int cool; } g_frog;
+static void frog_load(void) {
+    if (g_frogmap.ok) return;
+    g_frogmap.ok = 1;
+    const u8 *romfs_file(const char *path, u32 *size); u8 *lz10_decode(const u8 *d, u32 n, u32 *out_n);
+    for (int q = 0; q < 4; q++) {
+        char path[40]; snprintf(path, sizeof path, "Map/sea/map%02d.bin", q);
+        u32 n = 0, un = 0; const u8 *raw = romfs_file(path, &n);
+        u8 *d = raw ? lz10_decode(raw, n, &un) : NULL;
+        if (getenv("PH_FROGLOG")) fprintf(stderr, "[frog] %s: %p %u -> %u\n", path, (const void *)raw, n, un);
+        if (!d) continue;
+        for (u32 k = 0; k + 12 < un; k++) {
+            if (memcmp(d + k, "ACPN", 4)) continue;
+            u32 size = d[k + 4] | d[k + 5] << 8 | d[k + 6] << 16 | (u32)d[k + 7] << 24, cnt = d[k + 8] | d[k + 9] << 8;
+            for (u32 i = 0; i < cnt && k + 12 + 32 * (i + 1) <= un && 12 + 32 * (i + 1) <= size; i++) {
+                const u8 *e = d + k + 12 + 32 * i;
+                if (memcmp(e, "SIFG", 4)) continue;   /* (GFIS, stored backwards) */
+                int idx = e[9];
+                if (idx < 0 || idx > 5) continue;
+                g_frogmap.quad[idx] = q; g_frogmap.x[idx] = (e[4] | e[5] << 8) / 16.0f; g_frogmap.y[idx] = (e[6] | e[7] << 8) / 16.0f;
+                if (idx + 1 > g_frogmap.n) g_frogmap.n = idx + 1;
+            }
+            break;
+        }
+        free(d);
+    }
+    if (getenv("PH_FROGLOG")) for (int i = 0; i < 6; i++) fprintf(stderr, "[frog] %d quad %d at %.1f,%.1f (n %d)\n", i, g_frogmap.quad[i], g_frogmap.x[i], g_frogmap.y[i], g_frogmap.n);
+    u32 n = 0; const u8 *il = romfs_file("Map/sea/island.ilb", &n);
+    if (il && n > 0x1c && !memcmp(il, "ZILB", 4)) {
+        int cnt = il[0x18] | il[0x19] << 8;
+        for (int i = 0; i < cnt && g_frogmap.ni < 32 && 0x1c + 24u * (i + 1) <= n; i++) {
+            const u8 *e = il + 0x1c + 24 * i;
+            g_frogmap.iq[g_frogmap.ni] = e[20]; g_frogmap.ix[g_frogmap.ni] = e[21]; g_frogmap.iy[g_frogmap.ni] = e[22]; g_frogmap.ni++;
+        }
+    }
+}
+static int adv_flag(int f) {
+    u32 a = rd32(0x027E0F74u);
+    return in_ram(a) && (rd32(a + 4 * (f >> 5)) >> (f & 31) & 1);
+}
+static int frog_found(int i) { return adv_flag(9 * 32 + 23 + i); }
+int assist_frog_glyph(int i, short (*pts)[2], int max) {
+    if (!g_game_ph || i < 0 || i > 5 || !overlay_resident(3) || rd32(0x020fc3d8u) != 0x020fc3ecu || rd32(0x020fc3dcu) != 200) return 0;
+    u32 pa = rd32(0x020fc3e0u);
+    for (int k = 0; k < 200; k++) {
+        u32 e = 0x020fc3ecu + 24 * (u32)k;
+        if (rd32(e + 4) != 64 || rd16(e + 8) != 126 + i) continue;
+        int idx = (int)rd32(e + 16), n = rd16(e + 20);
+        if (n > max) n = max;
+        for (int j = 0; j < n; j++) { pts[j][0] = (short)rd16(pa + 4 * (idx + j)); pts[j][1] = (short)rd16(pa + 4 * (idx + j) + 2); }
+        return n;
+    }
+    return 0;
+}
+int assist_frog_view(FrogView *v) {
+    if (!g_game_ph || g_draw_kind != 1) return 0;
+    frog_load();
+    memset(v, 0, sizeof *v);
+    v->n = g_frogmap.n; v->sel = g_frog.sel; v->drawing = !g_frog.picker || g_frog.playing || g_frog.cool < 0; v->playing = g_frog.playing || g_frog.cool < 0;
+    for (int i = 0; i < v->n; i++) {
+        v->found[i] = frog_found(i); v->quad[i] = g_frogmap.quad[i]; v->x[i] = g_frogmap.x[i]; v->y[i] = g_frogmap.y[i]; v->name[i] = k_frog_name[i];
+    }
+    for (int q = 0; q < 4; q++) if (adv_flag(9 + q)) v->charts |= 1 << q;
+    v->ni = g_frogmap.ni; memcpy(v->iq, g_frogmap.iq, 32); memcpy(v->ix, g_frogmap.ix, 32); memcpy(v->iy, g_frogmap.iy, 32);
+    return v->n > 0;
+}
+/* the chosen frog's symbol as a stroke on the stone: its prototype, 80 DS px across, in the middle of the stone (110
+ * was too big: W and Z then weren't read, or read as another frog's) */
+static void frog_play(int i) {
+    short p[64][2]; int n = assist_frog_glyph(i, p, 64);
+    if (n < 2) return;
+    g_frog.np = 0;
+    for (int j = 0; j < n && g_frog.np < 96; j++) {
+        if (p[j][0] == -1 && p[j][1] == -1) { g_frog.pts[g_frog.np][0] = -1; g_frog.pts[g_frog.np++][1] = -1; continue; }
+        g_frog.pts[g_frog.np][0] = (short)lroundf(128 + (p[j][0] - 32) * (80.0f / 64)); g_frog.pts[g_frog.np++][1] = (short)lroundf(94 + (p[j][1] - 32) * (80.0f / 64));
+    }
+    g_frog.playing = 1; g_frog.k = 0; g_frog.t = 0; g_frog.hold = 3; g_frog.after = 0;
+    script_clear();
+}
+void assist_frog_click(int what) {
+    if (!g_game_ph || g_draw_kind != 1 || g_frog.playing) return;
+    if (what < 0) { g_frog.picker ^= 1; return; }
+    if (what < 6) { g_frog.sel = what; if (frog_found(what)) frog_play(what); }
+}
+/* one frame of the stroke: 6 DS px a frame along it (the game reads the pen every other frame), the pen lifted
+ * for 3 frames at a (-1, -1); returns 1 while it draws */
+static int frog_stroke(int *touch, int *tx, int *ty) {
+    if (!g_frog.playing) return 0;
+    if (g_frog.hold > 0 && g_frog.k == 0) { g_frog.hold--; return 1; }   /* (the pen up first) */
+    while (g_frog.k < g_frog.np - 1) {
+        short *a = g_frog.pts[g_frog.k], *b = g_frog.pts[g_frog.k + 1];
+        if (a[0] == -1 || b[0] == -1) {   /* a lift */
+            if (++g_frog.t >= 3) { g_frog.k++; g_frog.t = 0; }
+            return 1;
+        }
+        float dx = b[0] - a[0], dy = b[1] - a[1], L = sqrtf(dx * dx + dy * dy);
+        if (g_frog.t >= L) { g_frog.k++; g_frog.t -= L; continue; }
+        *touch = 1; *tx = (int)lroundf(a[0] + dx * g_frog.t / (L > 0 ? L : 1)); *ty = (int)lroundf(a[1] + dy * g_frog.t / (L > 0 ? L : 1));
+        g_frog.t += 6;
+        return 1;
+    }
+    if (g_frog.k == g_frog.np - 1 && g_frog.pts[g_frog.k][0] != -1 && g_frog.after < 2) {   /* the last point, held a moment */
+        *touch = 1; *tx = g_frog.pts[g_frog.k][0]; *ty = g_frog.pts[g_frog.k][1]; g_frog.after++;
+        return 1;
+    }
+    g_frog.playing = 0; g_frog.picker = 0; g_frog.after = 0;
+    return 1;
+}
+/* the chooser's keys (the stone open, the chooser up): the stick / D-pad moves to the nearest frog that way,
+ * Action plays its symbol, Item puts the chooser away (the pen), roll leaves the Slate */
+static int frog_keys(int *touch, int *tx, int *ty, AssistInput *in, AssistInput *prev) {
+    if (g_draw_kind != 1) { g_frog.was = 0; g_frog.playing = 0; return 0; }
+    frog_load();
+    if (!g_frog.was) {   /* the stone just opened: the chooser, on the first frog found */
+        g_frog.was = 1; g_frog.picker = 1; g_frog.playing = 0; g_frog.cool = 0;
+        g_frog.sel = 0; for (int i = g_frogmap.n - 1; i >= 0; i--) if (frog_found(i)) g_frog.sel = i;
+    }
+    if (frog_stroke(touch, tx, ty)) { if (!g_frog.playing) g_frog.cool = -90; return 1; }
+    if (g_frog.cool < 0) {   /* (after a stroke: the Slate closes if the game took it; else the chooser comes back) */
+        if (++g_frog.cool == 0) g_frog.picker = 1;
+        return 1;
+    }
+    if (in->item && !prev->item) { g_frog.picker ^= 1; return 1; }
+    if (!g_frog.picker || g_frogmap.n <= 0) return 0;
+    if (in->roll && !prev->roll) { map_back_tap(); return 1; }
+    if (in->action && !prev->action) { if (frog_found(g_frog.sel)) frog_play(g_frog.sel); return 1; }
+    float m = sqrtf(in->walk_x * in->walk_x + in->walk_y * in->walk_y);
+    if (m < 0.35f) { g_frog.cool = 0; return 1; }
+    if (g_frog.cool > 0) { g_frog.cool--; return 1; }
+    /* the overview's layout: quadrant q at column (q == 2 || q == 3), row (q == 0 || q == 2) */
+    float ux = in->walk_x / m, uy = in->walk_y / m, best = 1e9f; int bi = -1;
+    #define FX(i) (g_frogmap.x[i] + ((g_frogmap.quad[i] == 2 || g_frogmap.quad[i] == 3) ? 256 : 0))
+    #define FY(i) (g_frogmap.y[i] + ((g_frogmap.quad[i] == 0 || g_frogmap.quad[i] == 2) ? 192 : 0))
+    for (int i = 0; i < g_frogmap.n; i++) {
+        if (i == g_frog.sel) continue;
+        float dx = FX(i) - FX(g_frog.sel), dy = FY(i) - FY(g_frog.sel), d = sqrtf(dx * dx + dy * dy);
+        if (d < 1) continue;
+        float along = (dx * ux + dy * uy) / d;
+        if (along < 0.35f) continue;
+        float score = d * (2.0f - along);
+        if (score < best) { best = score; bi = i; }
+    }
+    #undef FX
+    #undef FY
+    if (bi >= 0) g_frog.sel = bi;
+    g_frog.cool = 14;
+    return 1;
+}
 static int map_pen(u16 *keys, int *touch, int *tx, int *ty, AssistInput *in, AssistInput *prev) {
     (void)keys;
     int want = g_draw_kind ? 3 : 1;
     if (g_pen.on != want) { g_pen.on = want; g_pen.line = 0; g_pen.drawing = 0; if (want == 3) { g_pen.x = 128; g_pen.y = 96; } }
+    if (g_game_ph && frog_keys(touch, tx, ty, in, prev)) { g_pen.drawing = 0; return 0; }   /* (the Slate's frog chooser) */
     float wx = in->walk_x, wy = in->walk_y, m = sqrtf(wx * wx + wy * wy);
     if (m > 0.12f) {
         float mm = m > 1 ? 1 : m, sp = 0.35f + 4.2f * powf(mm, 2.2f);   /* DS px a frame */
@@ -1764,7 +1975,32 @@ static void tap_cand(const Cand *c) {
 
 /* walking Link to a spot first (a sign read from behind): the pen is held on the
  * spot's ground point until he is there, then the target is tapped */
-static struct { int on, frames, turn, way; float x, z, wx, wz; Cand then; } g_appr;   /* way: go by (wx, wz) first */
+static struct { int on, frames, turn, way, held; float x, z, wx, wz; Cand then; } g_appr;   /* way: go by (wx, wz) first;
+                                                                                         * held: the stick was already pushed at the press */
+
+/* Action on a prompt while the stick still walks Link (Spirit Tracks' twin-notes item 86, the same in PH's direct
+ * movement): the tap was made at the press, while the camera still trailed a running Link (it landed beside the
+ * thing), and once it was done the held stick took him back through the direct walk at once, which cancelled the
+ * game's walk to the thing (he ran past a sign and off the ledge). On the DS a tap commits Link until the stylus
+ * touches again. So: if the stick walked him in the last 6 frames he stands for ACT_GAP frames, then the tap is
+ * aimed where the thing is at that moment; afterwards the stick waits until it is let go, something is carried, a
+ * message opens, another prompt is chosen or 90 frames pass. Slash / Spin / Roll or the mouse end it. */
+#define ACT_GAP 8
+static struct { int on, wait; u64 until; Cand c; } g_act;
+static u64 g_walk_last;   /* the last frame the stick walked Link */
+static int act_recent_walk(void) { return direct_move() && g_frames - g_walk_last <= 6; }
+static void act_tap(const Cand *c) {
+    g_act.on = 1; g_act.c = *c; g_act.until = g_frames + 90 + ACT_GAP; g_act.wait = 0;
+    if (act_recent_walk()) g_act.wait = ACT_GAP; else tap_cand(c);
+}
+static int act_holding(const AssistInput *in, int talking) {   /* does the stick wait (Link is on his way to act)? */
+    if (!g_act.on) return 0;
+    if (g_act.wait > 0) return 1;   /* (standing for the tap) */
+    float m = sqrtf(in->walk_x * in->walk_x + in->walk_y * in->walk_y);
+    int other = g_tgt.verb != V_NONE && (g_tgt.verb != g_act.c.verb || fabsf(g_tgt.x - g_act.c.x) > 0.3f || fabsf(g_tgt.z - g_act.c.z) > 0.3f);
+    if (m <= 0.2f || g_frames > g_act.until || talking || carrying() || other) g_act.on = 0;
+    return g_act.on;
+}
 
 /* holding on (push blocks, levers, anything Link grabs rather than lifts): on the DS
  * the stylus stays on the thing and slides the way it should go; lifting it lets go.
@@ -1917,9 +2153,33 @@ static float g_sea_follow; static int g_sea_follow_on;
  * before the port's first write, or whatever the game wrote since) and given back once
  * the port stops turning the camera. */
 static u32 g_sea_cam_turned; static u16 g_sea_wrote, g_sea_game;
+/* The game does turn it in the fight it stages at sea (the Massive Eye on the way to Goron
+ * Island: the camera follows the creature round the stranded ship): while the creature and its
+ * eyes are about, the camera is the game's. */
+static int sea_boss(void) {
+    static u64 at; static int seen;
+    if (g_frames - at < 15 && at) return seen;
+    at = g_frames; seen = 0;
+    u32 am = rd32(G_ACTOR_MGR);
+    if (!in_ram(am)) return 0;
+    int n = rd16(am); u32 tab = rd32(am + 0x10);
+    int body = 0, eyes = 0;   /* (the creature stays in the list after the fight: its eyes don't) */
+    for (int i = 0; i < n && i < 512 && in_ram(tab); i++) {
+        u32 a = rd32(tab + 4 * i);
+        if (!in_ram(a) || !rd8(a + 0x118) || rd8(a + 7) != 'S' || rd8(a + 6) != 'B') continue;
+        if (rd8(a + 5) == 'O' && rd8(a + 4) == 'S') body = 1;
+        if (rd8(a + 5) == 'E' && rd8(a + 4) == 'Y') eyes = 1;
+    }
+    return seen = body && eyes;
+}
+int assist_sea_boss(void) { return g_game_ph && course_sea() && sea_boss(); }   /* (single.c: the sea legend shows the cannon alone) */
 void hle_sea_camera(Cpu *c) {
     u32 ctl = c->r[0], cam = in_ram(ctl) ? rd32(ctl + 4) : 0;
-    int on = in_ram(cam) && (g_sea_yaw != 0 || g_sea_follow_on) && course_sea();
+    int yield = course_sea() && sea_boss();
+    if (yield && in_ram(cam)) {   /* (when it is handed back, the follow eases from where the game left it) */
+        g_sea_follow = (float)(u16)rd16(cam + 0x226) / 10430.378f; g_sea_follow_on = 1; g_sea_yaw = 0;
+    }
+    int on = in_ram(cam) && (g_sea_yaw != 0 || g_sea_follow_on) && course_sea() && !yield;
     if (on) {
         u16 cur = (u16)rd16(cam + 0x226);
         if (g_sea_cam_turned != cam || cur != g_sea_wrote) g_sea_game = cur;   /* (the game's own value) */
@@ -2001,7 +2261,11 @@ int assist_sea_slow(void) { if (!g_game_ph) return 0;   /* Spirit Tracks: not ye
 /* the camera's ground directions: forward and screen-right */
 static int sea_cam_dirs(float *fx, float *fz, float *rx, float *rz) {
     u32 cam = g_sea_cam;
-    if (!in_ram(cam) || g_frames - g_sea_cam_frame > 4) return 0;
+    /* (no sailing camera update for a while: the camera in use, by its position and look-at
+     * point. After the Massive Eye's fight the game kept the fight's camera and the sailing
+     * camera's update never ran again: the stick had no directions and the ship stood still) */
+    if (!in_ram(cam) || g_frames - g_sea_cam_frame > 4) cam = camera();
+    if (!in_ram(cam)) return 0;
     float x = q12(rd32(cam + 0x26C)) - q12(rd32(cam + 0x260)), z = q12(rd32(cam + 0x274)) - q12(rd32(cam + 0x268));
     float m = sqrtf(x * x + z * z);
     if (m < 1e-4f) return 0;
@@ -2036,9 +2300,54 @@ static int sea_project(float wx, float wy, float wz, float *sx, float *sy) {
  * not its buoys */
 int g_assist_rumble;   /* a pulse for the controller (frontend_sdl.c rumble_frame): strength 1..100, set by the cannon */
 char g_cannon_dbg[96];   /* the last shot's target (harness "cannon") */
+/* Is (x, y) on one of the touch screen's own sprites (Menu, Route, the sail panel, ...), within m
+ * px? A cannon tap there presses that button instead (as Spirit Tracks' touch_sprite_at): in the
+ * Massive Eye's fight an eye seen low on the left took the tap to Menu, the Menu bar came up and
+ * the next presses opened the Collection. */
+static int touch_obj_at(float x, float y, int m) {
+    static const u8 k_w[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}}, k_h[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    int e = gpu_a_on_top() ? 1 : 0;   /* the touch screen's engine */
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int mode = o[1] & 3, sh = o[1] >> 6, sz = o[3] >> 6;
+        if (mode == 2 || sh > 2 || ((o[1] >> 2) & 3) == 2) continue;   /* (hidden; an OBJ window is no button) */
+        int w = k_w[sh][sz], h = k_h[sh][sz];
+        if (mode == 3) { w *= 2; h *= 2; }
+        int sx = (o[2] | o[3] << 8) & 0x1FF, sy = o[0];
+        if (sx >= 256) sx -= 512;
+        if (sy >= 192) sy -= 256;
+        if (x >= sx - m && x < sx + w + m && y >= sy - m && y < sy + h + m) return 1;
+    }
+    return 0;
+}
+/* the Massive Eye's eyes move fast and a cannonball takes half a second to reach them: each
+ * eye's velocity is kept (boss_track, every frame of the fight) so the cannon can aim where
+ * the eye will be (measured: a ball covers about 0.135 units a frame) */
+static struct { u32 a; float x, y, z, vx, vy, vz; u64 f; } g_eyes[8];
+static void boss_track(void) {
+    u32 am = rd32(G_ACTOR_MGR);
+    if (!in_ram(am)) return;
+    int n = rd16(am); u32 tab = rd32(am + 0x10);
+    for (int i = 0; i < n && i < 512 && in_ram(tab); i++) {
+        u32 a = rd32(tab + 4 * i);
+        if (!in_ram(a) || !rd8(a + 0x118) || rd8(a + 7) != 'S' || rd8(a + 6) != 'B' || rd8(a + 5) != 'E' || rd8(a + 4) != 'Y') continue;
+        float x = q12(rd32(a + 0x48)), y = q12(rd32(a + 0x4C)), z = q12(rd32(a + 0x50));
+        int k, fr = -1;
+        for (k = 0; k < 8 && g_eyes[k].a != a; k++) if (fr < 0 && (!g_eyes[k].a || g_frames - g_eyes[k].f > 30)) fr = k;
+        if (k == 8) { if (fr < 0) continue; k = fr; g_eyes[k].a = a; g_eyes[k].f = 0; }
+        if (g_eyes[k].f && g_frames > g_eyes[k].f && g_frames - g_eyes[k].f < 4) {
+            float dt = (float)(g_frames - g_eyes[k].f), w = 0.3f;   /* (eased: the eyes wobble) */
+            g_eyes[k].vx += ((x - g_eyes[k].x) / dt - g_eyes[k].vx) * w;
+            g_eyes[k].vy += ((y - g_eyes[k].y) / dt - g_eyes[k].vy) * w;
+            g_eyes[k].vz += ((z - g_eyes[k].z) / dt - g_eyes[k].vz) * w;
+        } else g_eyes[k].vx = g_eyes[k].vy = g_eyes[k].vz = 0;
+        g_eyes[k].x = x; g_eyes[k].y = y; g_eyes[k].z = z; g_eyes[k].f = g_frames;
+    }
+}
 static void sea_cannon(float px, float pz, int targets_only) {
     g_assist_rumble = 45;
     float best = 1e9f, bx = 0, by = 0, sx, sy, fx, fz, rx, rz; u32 bt = 0; float bd = 0;
+    int boss = sea_boss();
     u32 am = rd32(G_ACTOR_MGR);
     if (in_ram(am)) {
         int n = rd16(am); u32 tab = rd32(am + 0x10);
@@ -2049,7 +2358,7 @@ static void sea_cannon(float px, float pz, int targets_only) {
             {   /* not foes, though the game files them with the enemies: seagulls, fishing spots, reefs and
                  * rocks, buoys, and shapes that never show (found with tools/harness/seacombat.py: the cannon
                  * spent whole fights on seagulls while a pirate ship closed in) */
-                static const char skip[][5] = {"KMME", "GFIS", "BJFS", "LOND", "BUII", "STND"};
+                static const char skip[][5] = {"KMME", "GFIS", "BJFS", "LOND", "BUII", "STND", "CNBL"};   /* (CNBL: a cannonball in flight) */
                 char cc[5] = {(char)rd8(a + 7), (char)rd8(a + 6), (char)rd8(a + 5), (char)rd8(a + 4), 0};
                 int no = 0;
                 for (unsigned k = 0; k < sizeof skip / sizeof skip[0]; k++) if (!memcmp(cc, skip[k], 4)) no = 1;
@@ -2057,8 +2366,20 @@ static void sea_cannon(float px, float pz, int targets_only) {
             }
             float ax = q12(rd32(a + 0x48)), ay = q12(rd32(a + 0x4C)), az = q12(rd32(a + 0x50));
             float dd = sqrtf((ax - px) * (ax - px) + (az - pz) * (az - pz));
-            if (dd > 30 || !sea_project(ax, ay + 0.1f, az, &sx, &sy) || sx < 8 || sx > 248 || sy < 8 || sy > 176) continue;
-            float sc = fabsf(sx - 128) + dd * 2;
+            int eye = rd8(a + 7) == 'S' && rd8(a + 6) == 'B' && rd8(a + 5) == 'E' && rd8(a + 4) == 'Y';
+            if (boss && eye) {
+                if (rd8(a + 0x170) >= 2) continue;   /* (an eye hit twice is closed) */
+                for (int k = 0; k < 8; k++) if (g_eyes[k].a == a && g_frames - g_eyes[k].f < 4) {
+                    float t = sqrtf(dd * dd + ay * ay) / 0.135f; if (t > 45) t = 45;
+                    ax += g_eyes[k].vx * t; ay += g_eyes[k].vy * t; az += g_eyes[k].vz * t;
+                }
+            }
+            /* (the Massive Eye's fight has a camera of its own that keeps its matrix up to date:
+             * through the sailing camera's look-at basis the taps landed beside the eyes, 0 of
+             * 278 shots hit) */
+            if (dd > 30 || !(boss ? project(ax, ay + 0.1f, az, &sx, &sy) : sea_project(ax, ay + 0.1f, az, &sx, &sy)) || sx < 8 || sx > 248 || sy < 8 || sy > 176) continue;
+            if (touch_obj_at(sx, sy, 2)) continue;
+            float sc = fabsf(sx - 128) + dd * 2 - (boss && eye ? 40 : 0);   /* (in the Massive Eye's fight its eyes first) */
             if (sc < best) { best = sc; bx = sx; by = sy; bt = a; bd = dd; }
         }
     }
@@ -2551,7 +2872,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     (void)ext;
     mapobj_frame();
     locate_link();
-    if (*touch) { g_ring = 0; g_prompt_on = 0; g_appr.on = 0; }   /* the mouse / pointer: no focus ring, no prompts */
+    if (*touch) { g_ring = 0; g_prompt_on = 0; g_appr.on = 0; g_act.on = 0; }   /* the mouse / pointer: no focus ring, no prompts */
     static AssistInput prev;
     AssistInput in = g_assist;
     if (in.action || in.walk_x || in.walk_y || in.slash || in.roll || in.spin || in.item) g_prompt_on = 1;
@@ -2927,6 +3248,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         if (salv && !on) vx = 128;
         on = salv; g_salvage = salv;
         if (salv && !*touch && g_nscript == 0) {
+            g_nav = 0; g_focus = -1; g_ntg = 0;   /* (as fishing's: no stale ring from the pause screen) */
             float sx = in.walk_x, sy = in.walk_y;
             if (fabsf(sx) > 0.12f || fabsf(sy) > 0.12f) {
                 if (!g_prev_touch) {   /* take hold where the handle is: a 32x32 sprite with a 16x16 one in its middle */
@@ -2962,6 +3284,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         int fish = field && !talking && course_is("sea_fishing") && !paused();
         g_fishing = fish;
         if (fish && !*touch && g_nscript == 0) {
+            g_nav = 0; g_focus = -1; g_ntg = 0;   /* (the pause screen's targets went stale here and its ring stayed on Continue) */
             float sx = in.walk_x, sy = in.walk_y, m = sqrtf(sx * sx + sy * sy);
             if (m > 0.2f) { *touch = 1; *tx = 128 + (int)lroundf(sx * 52.0f); *ty = 100 + (int)lroundf(sy * 52.0f); }
             if (in.roll && !prev.roll) tap(22, 176);
@@ -2991,6 +3314,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                   q12(rd32(G_PLAYER_POS)), q12(rd32(G_PLAYER_POS + 8)), s ? q12(rd32(s + 0x78)) : -1.0f, talking, touch_2d, nav_on, controls, ship != 0,
                   rt ? (s16)rd16(rt + 0xE) : -9, rt ? rd16(rt + 0xC) : -9, (int)(g_frames - (u64)(unsigned)g_remark_shown) < 5); } }
     g_sea_view = ship != 0;
+    if (course_sea() && sea_boss()) boss_track();
     sail_boost(ship != 0);
     if (!ship && g_sea_yaw != 0) { g_sea_yaw *= 0.9f; if (fabsf(g_sea_yaw) < 0.01f) g_sea_yaw = 0; }
     if (!ship) g_sea_follow_on = 0;
@@ -3106,6 +3430,8 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         float gx = g_appr.way ? g_appr.wx : g_appr.x, gz = g_appr.way ? g_appr.wz : g_appr.z;
         float d = sqrtf((gx - px) * (gx - px) + (gz - pz) * (gz - pz));
         int steer = fabsf(in.walk_x) > 0.3f || fabsf(in.walk_y) > 0.3f;
+        if (g_appr.held && fabsf(in.walk_x) <= 0.2f && fabsf(in.walk_y) <= 0.2f) g_appr.held = 0;   /* (let go: a push is the player's again) */
+        if (g_appr.held) steer = 0;
         if (steer || talking || !field || ++g_appr.frames > 220) g_appr.on = 0;
         else if (g_appr.turn > 0 || ((d < 0.07f || (g_appr.frames > 110 && d < 0.8f)) && g_appr.then.verb == V_GRAB && g_appr.turn == 0)) {
             /* face the block: a few frames of the pen just past it (he can't walk
@@ -3126,6 +3452,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                                                                * after this long a touch the game can miss
                                                                * a shorter lift, see pen_up_first) */
             tap_cand(&g_appr.then);
+            if (g_appr.held) { g_act.on = 1; g_act.wait = 0; g_act.c = g_appr.then; g_act.until = g_frames + 90; }   /* (the stick waits) */
         } else {
             /* the pen in the spot's direction, far enough from Link that he walks
              * (slowing down as he gets close) */
@@ -3248,6 +3575,11 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     else if (!*touch && g_nscript == 0 && !ship) {
         g_nav = 0;
         player_pos(&g_script_px, &g_script_pz);
+        if (g_act.on && g_act.wait > 0 && --g_act.wait == 0) {   /* (stood for the tap: aimed now) */
+            if (field && !talking) tap_cand(&g_act.c); else g_act.on = 0;
+        }
+        if (((in.slash && !prev.slash) || (in.spin && !prev.spin) || (in.roll && !prev.roll)) && g_act.on) g_act.on = 0;
+        if (g_act.on && !g_act.wait && fabsf(in.walk_x) <= 0.2f && fabsf(in.walk_y) <= 0.2f) g_act.on = 0;   /* (let go) */
         if (in.action && !prev.action && field) {
             if (talking && g_nchoice) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
             else if (talking) talk_tap(1);
@@ -3276,7 +3608,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                     float rx = px - c.x, rz = pz - c.z;
                     float along = rx * c.front_x + rz * c.front_z, side = fabsf(rx * c.front_z - rz * c.front_x);
                     if (along < 0.45f || side > along * 1.2f + 0.3f) {
-                        g_appr.on = 1; g_appr.frames = 0; g_appr.turn = 0; g_appr.then = c;
+                        g_appr.on = 1; g_appr.frames = 0; g_appr.turn = 0; g_appr.then = c; g_appr.held = fabsf(in.walk_x) > 0.2f || fabsf(in.walk_y) > 0.2f;
                         g_appr.x = c.x + c.front_x * 1.1f; g_appr.z = c.z + c.front_z * 1.1f;
                         /* from behind (or level with it) the straight way to the front runs into
                          * the sign itself, and Link pushed against its back until the walk gave
@@ -3287,19 +3619,19 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                             g_appr.way = 1;
                             g_appr.wx = c.x + sgn * qx * 1.3f + c.front_x * 0.4f; g_appr.wz = c.z + sgn * qz * 1.3f + c.front_z * 0.4f;
                         }
-                    } else tap_cand(&c);
+                    } else act_tap(&c);
                 } else if (c.verb == V_GRAB) {
                     /* blocks are held from the middle of a face: line up first */
                     float rx = px - c.x, rz = pz - c.z;
                     float fx = fabsf(rx) > fabsf(rz) ? (rx > 0 ? 1.0f : -1.0f) : 0, fz = fx ? 0 : (rz > 0 ? 1.0f : -1.0f);
                     float side = fabsf(fx ? rz : rx), along = fx ? fabsf(rx) : fabsf(rz);
                     if (side > 0.22f || along > 1.35f) {
-                        g_appr.on = 1; g_appr.frames = 0; g_appr.turn = 0; g_appr.then = c;
+                        g_appr.on = 1; g_appr.frames = 0; g_appr.turn = 0; g_appr.then = c; g_appr.held = fabsf(in.walk_x) > 0.2f || fabsf(in.walk_y) > 0.2f;
                         g_appr.x = c.x + fx * 0.95f; g_appr.z = c.z + fz * 0.95f;
                     } else tap_cand(&c);
                 } else if (c.verb == V_BLOW) {
                     /* (nothing to tap: holding the button is the breath, see g_act_blow) */
-                } else tap_cand(&c);
+                } else act_tap(&c);
             }
             else if (target) { float sx, sy; to_screen(ox, oz, &sx, &sy); tap(sx, sy - 6); }
             else {   /* other map objects (doors, switches, ...): probe ahead with
@@ -3330,6 +3662,8 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         if ((s.keys & STEP_STOP_IF_ROLLING) && link_state() == 4) { script_clear(); s.touch = 0; s.keys = 0; }
         if (s.touch) { *touch = 1; *tx = s.x; *ty = s.y; }
         *keys &= (u16)~(s.keys & 0x3FF);
+    } else if (!*touch && (in.walk_x || in.walk_y) && field && act_holding(&in, talking)) {
+        g_walk_down = 0;   /* (the stick waits: Link is on his way to act, see act_tap) */
     } else if (!*touch && (in.walk_x || in.walk_y) && field && direct_move() &&
                /* only while the player has Link (PlayerControl +0x7C): in a scene (a locked door
                 * opening) the game keeps asking his move state, and the stick made him run on
@@ -3347,7 +3681,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         if (m > 1) m = 1;
         float d = (34.0f + 56.0f * m) / 80.0f, sp = d * d;
         if (sp > 1) sp = 1;
-        g_dm_on = 1; g_dm_speed = (u32)lrintf(sp * 4096.0f);
+        g_dm_on = 1; g_dm_speed = (u32)lrintf(sp * 4096.0f); g_walk_last = g_frames;
         g_dm_ang = (u16)(s32)lrintf(atan2f(wx, wz) * (65536.0f / 6.2831853f));
         g_walk_down = 0;
     } else if (!*touch && (in.walk_x || in.walk_y) && field) {

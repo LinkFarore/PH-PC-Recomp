@@ -52,6 +52,20 @@ typedef struct {
     int picked, pick, focus, focus_btn, rupees, talking, still;   /* still: every ware rests in its place */
 } ShopView;
 int assist_shop_view(ShopView *v);
+/* Phantom Hourglass's Cyclone Slate by the chart (assist.c): the Golden Frogs on the whole sea (chart pixels of
+ * each quadrant, 256 x 192; quadrants 0 SW, 1 NW, 2 SE, 3 NE), which are found, which is chosen; the islands of
+ * the quadrants whose chart Link has. Returns 0 when the chooser isn't up. */
+typedef struct {
+    int n, found[6], sel, quad[6], charts;   /* charts: bit q = that quadrant's chart */
+    float x[6], y[6];
+    const char *name[6];
+    int ni; u8 iq[32], ix[32], iy[32];       /* islands */
+    int drawing;                             /* the chooser is put away: the pen (Draw it yourself) */
+    int playing;                             /* the chosen frog's symbol is being drawn (or just was) */
+} FrogView;
+int assist_frog_view(FrogView *v);
+int assist_frog_glyph(int i, short (*pts)[2], int max);   /* frog i's symbol, 64 x 64, (-1, -1) lifts the pen */
+void assist_frog_click(int what);   /* 0..5: that frog; -1: Draw it yourself / Choose a frog */
 void assist_shop_click(int what);   /* 0..15: that ware; 100 Buy; 101 Quit / put back */
 extern int g_shop_ledger;           /* the ledger is on screen (single.c, each frame) */
 int assist_nav_active(void);   /* menu focus is on (the compositor renders backgrounds for it) */

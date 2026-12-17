@@ -140,7 +140,19 @@ the ship, and starts it again. Action fires the cannon at the enemy nearest the
 middle of the view (or straight ahead), roll (Left Shift / B [Circle]) jumps.
 The panel on the left of the screen shows these buttons for the device you are
 using. Sail into an island's harbour to land, as before. To plot a course on the
-chart instead, open the map (below) and draw.
+chart instead, open the map (below) and draw. In the fight with the Massive Eye
+on the way to Goron Island the ship can't move: Action fires at the creature's
+nearest open eye (a little ahead of it while it moves).
+
+The Cyclone Slate (Menu > Slate at sea): instead of a blank stone, the whole sea
+chart comes up with the six Golden Frogs on it, each with its symbol and the island
+it is by. Frogs you haven't shot with the cannon yet are grey with a "?". Move
+between frogs with the stick / arrow keys (or click one), press the action button
+to warp to the chosen frog: the port draws its symbol on the stone for you and the
+cyclone takes the ship there. Roll goes back. To draw a symbol yourself, press the
+item button (E / RB) or click "Draw it yourself": the stone is shown with the pen
+(stick moves, action held draws) and the mouse draws on it as before; the item
+button again ("Choose a frog") brings the chart back.
 
 The Salvage Arm (Menu > Salvage at sea): the stick steers the arm left and right;
 push it up to slow it / pull it up, down to drop faster. Roll is the Back button.
@@ -166,7 +178,8 @@ wherever you click.
 
 Fishing (Menu > Fish over a school of fish): the stick is your hand on the rod.
 Pull it away from the fish (down) to raise the gauge, circle it to reel in, and let
-go when the fish jumps. Roll is the Back button.
+go when the fish jumps ("LET GO!"). The gauge at the left shows the line's strain:
+keep it out of Danger. Roll is the Back button.
 
 3D resolution (Settings > Display): the 3D world is drawn at 2x the DS's
 resolution by default, up to 8x. "3D drawn by" picks who draws it: the graphics

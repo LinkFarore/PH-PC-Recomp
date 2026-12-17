@@ -235,7 +235,11 @@ expects, measured against the game's own state instead of the screen centre:
   the counter's rectangle, and `ware_icon` scales each cut once to the size it is
   drawn at. The cut is taken when the counter is seen from above with every ware
   in its place (each found near its target, one ID each), and once more a moment
-  later. The board itself is drawn once and kept (`g_lkeep`): later frames put
+  later. A ware with nothing at its middle (Beedle's treasure necklace, a ring of
+  beads round bare cloth) is looked for 22 px out once 9 px finds no ID. When five
+  counter views in a row still leave a ware unfound, the ones found are kept and the
+  rest are shown as framed pieces of the counter view round their places (soft edges),
+  so no row stays empty. The board itself is drawn once and kept (`g_lkeep`): later frames put
   back what they drew over (`canvas_restore`) and draw only the shopkeeper and
   her words, until something the board shows changes (`ledger_key`). The blurred
   counter behind it is a 32x24 picture the graphics card spreads (the main layer).
@@ -281,12 +285,29 @@ expects, measured against the game's own state instead of the screen centre:
   microphone (`micwave MODE PERIOD AMP JITTER`).
 * Drawing panels (assist.c `draw_scene_now`, single.c `draw_surface_pen`): the
   game's touch-screen mode word (DTCM 027E077C) is 59 while the Cyclone Slate
-  waits for a symbol (60 once read) and 54 while the field and dungeon overlays'
+  waits for a symbol (60 once read; taken as the Slate only with ov003, the symbol reader, loaded: the Slate's own
+  overlays differ through the game, ov059 late, ov050 / ov054 early) and 54 while the field and dungeon overlays'
   drawing panel is up (ov026 02172f28, ov014 0212e85c and ov032 02181c60 open it
   with the same calls and go 54 -> 55 -> 1, as the Slate goes 59 -> 60; the number
   sign and crested doors are expected to be these, not yet seen in play). There the
   stick moves a ring pen (from the middle), Action held draws, Roll presses the
   panel's Back (bottom-left), with a legend at the bottom.
+* The Cyclone Slate by the chart (assist.c `frog_keys` / `frog_play`, single.c `draw_frog_chooser`): the Slate's
+  symbols are read by NitroSDK's pattern recognition (PRC, in ov003: PRC_InitInputPattern 020eed9c and
+  PRC_GetRecognizedEntries 020ef6d8, called from ov009 0211a584) against a prototype list in ov003's data (020fc3d8:
+  200 entries at 020fc3ec of 24 bytes {enabled, kind, code, correction, data, point index, point count, stroke
+  count}, points at 020fd6ac as s16 x / y in a 64 x 64 box, (-1, -1) lifting the pen). Found with a call-trace build
+  (`-DST_CALLTRACE`, `ctrace on` / `ctrace dump`: the functions that ran only while a stroke was drawn) and a search
+  of RAM for the list's shape. The six frogs' symbols are kind 64, codes 126..131 (two ways of drawing each); frog i
+  is code 126 + i. Each frog is a GFIS actor in its quadrant's sea map (`Map/sea/map0N.bin`, LZ10; NPCA list
+  entries of 32 bytes: x and z at +4 / +6 in 1/16 chart pixels, the frog's index at +9; quadrants 0 SW, 1 NW, 2
+  SE, 3 NE). Found: adventure flag (9, 23 + i) (`*027E0F74` +0, the decomp's `AdventureFlag_FrogGlyph_*`); a
+  quadrant's chart: flag (0, 9 + q); islands from `Map/sea/island.ilb` (24-byte entries from 0x1C: name, id,
+  quadrant, x, y). The chooser covers the stone while the Slate is up (mode 59); Action plays the chosen frog's
+  prototype as one stroke, 80 DS px across in the stone's middle, 6 px a frame, the pen lifted 3 frames at each
+  (-1, -1): the game reads it and its own cyclone warps the ship (110 px across was too big: the W and Z symbols
+  then weren't read or were read as another frog's). Checked: all six frogs by keys, one by a click, Action on a grey
+  frog does nothing, Roll leaves, the pen and the mouse still draw. `PH_FROGLOG=1` logs the frogs read from the ROM.
 * The title (single.c `title_view`): the logo, "Touch the screen!" and the
   copyright line are all 3D (both engines show only the 3D layer and engine B's
   capture of it). The two screens' cameras don't continue each other, so the
@@ -378,7 +399,26 @@ expects, measured against the game's own state instead of the screen centre:
   and its gaps filled with copies of its most repeated piece. That was done for one
   row only, and a button over the bar counted as covering it, so the Menu bar's top
   edge had holes beside Collection and Sea Chart. Now every row of the bar is filled,
-  and only the row's own pieces count as covering it.
+  and only the row's own pieces count as covering it. The cut goes where no piece
+  straddles and, among those, where the pieces either side have different palettes
+  (a seam inside one panel or button costs 1 a pair, a piece cut 100): the sea's
+  Menu bar early in the game is two panels, green (Save .. Sea Chart, to x 143) and
+  blue (the Slate, empty slots), and the cut at 134 had sent Sea Chart's last letters
+  right. When two panels meet at the cut (each side's commonest palette differs), the
+  left panel's end cap goes right with the other panel and the opening is filled with
+  the left panel's surface, so each keeps its frame. Fill copies overlap the piece
+  before them as the game's own pieces do (copies are drawn under the OAM's sprites,
+  so a piece's edge column stays covered).
+* The Menu bar's buttons (assist.c targets): the bar is open when a bottom panel is 150+ wide, or (at sea before
+  the Salvage Arm and the rod) a 100+ wide panel from the left edge with Save at its start (x 16..32): there the
+  green half (Save, Collection, Sea Chart) and the blue half (the Slate, empty slots) are separate panels and only
+  three buttons stand along the bottom. With the bar open its panels are not buttons (the blue half had swallowed
+  the Slate), the empty slots' 16 px swirls are left out, and a 64..100 px button is two (Collection and Sea Chart
+  share a palette and touch). Those two rules hold for the Menu bar only (`g_bar_bx == 6`): the Items bar's icons
+  are 16 px too (the boomerang). Later in the game the blue half also holds Fish: inside a blue panel (x0 > 8)
+  each 24..40 px wide, 20+ px tall piece is a button, with the narrow strips touching it.
+* At sea the Collection is touch-screen mode 21 too, like the shipwright's Customize: the shipyard board and its
+  targets are kept to land (`!course_is("sea")`), or the Collection opened as "Customize your ship".
 * The pause screen (Start): two flags change together only there (0x02060B9E = 1,
   0x02058EFC = 0, in play). Its buttons share their palette with twelve 64x64
   stripe sprites that dim the field (every other line dark: a dim on the DS's own
@@ -416,8 +456,14 @@ expects, measured against the game's own state instead of the screen centre:
   on each row, from each side inward, where 3+ pixels of the model's black give way to
   the lit scene; a circle x² + y² + Dx + Ey + F = 0 by least squares, points more than
   3 px off dropped twice; a third of the points or more on it over 96+ rows, its centre
-  near the DS screen's; 3 px outside it 60%+ black, 6 px inside it half lit). It doesn't
-  switch the iris on: a house's dark void round its lit floor fits such circles too.
+  near the DS screen's; 3 px outside it 60%+ black, 6 px inside it half lit). The same fit
+  starts a closing iris from its first frame, on trial: when one widened side shows the
+  model's edge (a break in one column) and a circle of radius 90+ fits (black only 40%
+  round it, since past the model's edge the scene still shows) with its centre within 48 px
+  of the DS screen's, the cover goes on, and the circle must shrink by 6 px within 8 frames
+  or the cover goes off and this start rests for 2 seconds (a house's dark void round its
+  lit floor fits such circles too, but doesn't shrink). Stairs and doors in dungeons and
+  the spyglass view of an uncharted island close this way.
   The game moves the hole every other frame; its rate of growth (taken from one change
   to the next) carries an opening hole past the picture's corners, where the cover ends
   instead of falling back to a 4:3 frame. `PH_EDGELOG=1` logs the decisions (`[iris]` lines per frame).
@@ -659,6 +705,41 @@ middle). Two-screen fights also draw the 3D on the top screen every other frame,
 a per-frame test of "is the touch screen the 3D field" counts the 3D on the touch
 screen in the last few frames (assist.c; see twin notes 42).
 
+## Fishing
+
+Course `sea_fishing`. Waiting for a bite, the upper screen looks out to sea and
+the lower one down the line; with a fish on, both look out to sea (the upper one
+with the strain gauge at its left and the distance over the line, both 2D); at
+the catch one shows Link holding the fish up on the deck and the other the sky.
+One camera fused those into a tall view that looked up into a stretched sky at
+the catch, so fishing has its own context (single.c `place_fish_view`, "fishing"):
+one screen's view as the picture, the upper one's unless it is mostly deep-blue
+sky while the other isn't (then the other: measured, the catch shot is kept as
+the lower screen's), with the upper screen's 2D layers over it (the gauge at the
+picture's left edge, the rest over the 4:3 middle). `PH_FISHUNION=1` restores one
+camera. The stick is the stylus (assist.c): pull down raises the gauge, circling
+reels; let go at "LET GO!". The pause there keeps this view (as one camera's
+pause does), and the fishing and Salvage Arm blocks clear the menu targets (they
+return before the code that does, so the pause's Continue ring stayed on).
+
+## The Massive Eye (sea boss before Goron Island)
+
+Sea actor SBOS (the creature) with seven SBEY (its six eyes and one far off), in the
+south-eastern quadrant's NPCA list at chart (54, 154), world (-74, 58). It spawns
+while sea course flag 60 is clear (the sea Course, `*(*0x027E0E60)`, +0x268 bit 28;
+the harness clears it on a later save to replay the fight). The ship is held still;
+the fight has its own camera (the sailing camera's look-at basis gave cannon taps
+beside the eyes), so the cannon (assist.c `sea_cannon`) projects through `camera()`'s
+matrix while SBOS and an SBEY are alive (`sea_boss`), prefers eyes, skips eyes hit
+twice (SBEY +0x170 is the hit count) and CNBL (balls in flight), leads a moving eye by
+its tracked velocity (`boss_track`) times the ball's flight (about 0.135 units a
+frame), and never taps on one of the touch screen's sprites (`touch_obj_at`: Menu,
+Route, the sail panel). The sea camera hook leaves the camera to the game meanwhile,
+and the sea legend shows only the cannon. Harness: won with Action alone in about
+6,500 frames; afterwards the ship sails and docks at Goron Island. If the sailing
+camera's update stops (`g_sea_cam` stale), the stick's directions come from
+`camera()` instead.
+
 ## The composed picture as layers
 
 In the SDL frontend the main picture (the HD field view, or the touch screen) is a
@@ -784,7 +865,14 @@ part of the console:
 * The ARM7's registers and place are saved as its `Cpu` record and pc (arm7.c); its memory is the
   runtime's own arrays. The copied memory is pinned at fixed addresses from build to build
   (`tools/pin_layout.py`, `tools/layout_pins.txt`): a state saved from play (F5, resume) loads in a
-  later build as long as the game's code and the runtime's core are unchanged.
+  later build as long as the game's code and the runtime's core are unchanged. On Linux the core's
+  constants need two more things (0.9.8): GCC puts string literals and float constants in mergeable
+  sections that the linker joins into one block at the first object having them, early in the core,
+  and tables of pointers in `.data.rel.ro`, whose end the pins hold; so the movable part was moving the
+  core's constants (a state then crashed on load in the ARM7's bus table). `runtime/link_order.mk`
+  compiles the movable part with `-fno-merge-constants -fno-pie`, and the Linux build line also names
+  where the core's constants are (`g_a7code` and a literal), so a state from a build whose constants
+  sit elsewhere is refused with the message. Windows (PE) has neither kind of section.
 * Loading runs on a spare stack, copies everything back and long-jumps into the
   thread that saved, which returns from the save call a second time. A state isn't
   taken or loaded while the game is writing its save.

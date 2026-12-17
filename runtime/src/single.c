@@ -1279,7 +1279,7 @@ static int iris_fit(const u32 *img, int w, int ext, float *cx, float *cy, float 
 /* the hole's circle from the whole wide picture: on each row, from each side inward, where a run of the model's
  * black (3+ pixels) gives way to the lit scene; x^2 + y^2 + D x + E y + F = 0 by least squares, points far from
  * the circle dropped (the scene's own dark parts), twice */
-static int iris_fit_wide(const u32 *img, int w, int ext, float *cx, float *cy, float *r) {
+static int iris_fit_wide(const u32 *img, int w, int ext, float *cx, float *cy, float *r, float min_band) {
     static float px[384], py[384]; static u8 keep[384]; int n = 0;
     for (int y = 0; y < 192; y++) {
         const u32 *row = img + (size_t)y * w;
@@ -1351,11 +1351,13 @@ static int iris_fit_wide(const u32 *img, int w, int ext, float *cx, float *cy, f
             if (k == 0) { in++; ilit += lum > 45; } else { band++; bblack += lum < 24; }
         }
     }
-    if (band < 24 || bblack * 10 < band * 6 || in < 12 || ilit * 2 < in) return 0;   /* (60%: the first frames run past the model's own edge) */
+    if (band < 24 || bblack < band * min_band || in < 12 || ilit * 2 < in) return 0;   /* (60% to follow one; the first frames run past the model's own edge) */
     *cx = (float)X0; *cy = (float)Y0; *r = (float)rr;
     return 1;
 }
 static int g_iris_grow;   /* the iris's hole grew at its last fit (opening) */
+static u64 g_iris_trial, g_iris_rest;   /* an early start on trial (since), the early rule resting (since) */
+static float g_iris_trial_r;
 static void edge_cover(void) {
     g_iris = 0;
     int w; const u32 *img = touch_picture(0, &w);
@@ -1387,15 +1389,25 @@ static void edge_cover(void) {
             if (px_lum(ro) > 90) { lit[1]++; hit[1] += px_lum(ri) < 24; }
         }
         brk = lit[0] >= 20 && lit[1] >= 20 && hit[0] * 10 >= lit[0] * 8 && hit[1] * 10 >= lit[1] * 8;
-        /* (Not switched on by a circle over the whole wide picture (`iris_fit_wide`), which would catch the iris's
-         * first frames, while its hole is still wider than the DS screen: a house's dark void round its lit floor
-         * gave such circles too, and the cover cut the room's corners. It starts here, a few frames in.) */
+        /* The iris's first frames, while its hole is still wider than the DS screen: the model's own edge shows as a
+         * break in one column of a widened side (kl / kr) and its hole as a big circle over the whole wide picture
+         * (`iris_fit_wide`, black only 40% round it yet: past the model's edge the scene shows). A circle alone isn't
+         * enough (a house's dark void round its lit floor gives them), so this start is on trial: the hole must shrink
+         * within 8 frames or the cover goes and this rule rests for 2 seconds. */
+        if (!brk && (kl >= 0 || kr >= 0) && g_frames - g_iris_rest > 120) {
+            float fx, fy, fr;
+            if (iris_fit_wide(img, w, ext, &fx, &fy, &fr, 0.4f) && fr > 90 && fabsf(fx - (ext + 128)) < 48 && fabsf(fy - 96) < 48) {
+                brk = 1;
+                if (!g_iris_trial) { g_iris_trial = g_frames; g_iris_trial_r = fr; }
+            }
+        }
     }
     if (brk) { run_on++; run_off = 0; } else { run_off++; run_on = 0; }
     { static int lg = -1, was; if (lg < 0) lg = getenv("PH_EDGELOG") != NULL;
       if (lg && brk != was) fprintf(stderr, "[edge] f%llu break %d (cine %d, %d %d)\n", (unsigned long long)g_frames, brk, cine, kl, kr); was = brk; }
     if (!on && run_on >= (cine ? 3 : 1)) on = 1;
     if (on && run_off >= (cine ? 20 : 12)) on = 0;
+    if (!on) g_iris_trial = 0;
     g_iris = 0;
     if (!on) return;
     float s = (float)g_ch / 192.0f, dw = w * s, dx = (g_cw - dw) * 0.5f;
@@ -1409,11 +1421,15 @@ static void edge_cover(void) {
         float cx, cy, r;
         /* (the game moves the hole every other frame: the rate is taken from one change of its size to the next) */
         static float irate; static u64 ichg;
-        if (iris_fit(img, w, ext, &cx, &cy, &r) || iris_fit_wide(img, w, ext, &cx, &cy, &r)) {
+        if (iris_fit(img, w, ext, &cx, &cy, &r) || iris_fit_wide(img, w, ext, &cx, &cy, &r, 0.6f)) {
             if (iok <= 0 || g_frames - ichg > 8) { irate = 0; ichg = g_frames; }
             else if (fabsf(r - ir) > 0.5f) { irate = (r - ir) / (float)(g_frames - ichg); ichg = g_frames; }
             g_iris_grow = irate > 0.5f; icx = cx; icy = cy; ir = r; iok = 6;
+            if (g_iris_trial && r < g_iris_trial_r - 6) g_iris_trial = 0;   /* (it shrinks: an iris) */
         } else if (iok > 0 && !(g_iris_grow && g_frames - ichg < 30)) iok--;   /* (an opening one is carried until it passes the corners) */
+        if (g_iris_trial && g_frames - g_iris_trial > 8) {   /* (an early start whose circle didn't shrink: not an iris) */
+            g_iris_trial = 0; g_iris_rest = g_frames; on = 0; iok = 0; g_iris = 0; return;
+        }
         float ir_now = ir + (g_iris_grow ? irate * (float)(g_frames - ichg) : 0);   /* (an opening hole runs on past the picture's corners) */
         { static int lg = -1; if (lg < 0) lg = getenv("PH_EDGELOG") != NULL;
           if (lg) fprintf(stderr, "[iris] f%llu brk %d iok %d c %.1f,%.1f r %.1f now %.1f rate %.2f grow %d\n", (unsigned long long)g_frames, brk, iok, icx, icy, ir, ir_now, irate, g_iris_grow); }
@@ -1636,7 +1652,7 @@ static int g_hud_alpha;   /* this frame: the field's HUD may show (0: dialogue, 
 typedef struct { float x, y, w, h; int what; } HudHit;
 static HudHit g_hit[24]; static int g_nhit;
 static int g_hud_press;   /* frames D-pad down stays pressed (the Map button clicked) */
-enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_SHOP = 100 };   /* HUD_SHOP + what: assist_shop_click */
+enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100 };   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
 static int g_settings_req;   /* the file screen's Settings button was clicked */
 int single_settings_request(void) { int r = g_settings_req; g_settings_req = 0; return r; }
 enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER };
@@ -1877,8 +1893,87 @@ static void draw_rail_marks(void) {
     pill(x, y, h, -1, G_SPIN, w1, 225, 1); y += h + gap;
     if (n) pill(x, y, h, -1, G_ROLL, w2, 225, 1);
 }
+/* the Cyclone Slate by the chart (assist.c assist_frog_view): over the stone, the whole sea (its four quadrants as
+ * the chart lays them out: NW NE over SW SE), the islands of the quadrants whose chart Link has, and the six Golden
+ * Frogs, each with its symbol (drawn from the game's own prototype strokes) and the island it is by; frogs not
+ * found yet are grey with a "?". The chosen one has the gold ring; Action plays its symbol on the stone. */
+static void glyph_lines(float cx, float cy, float size, int i, u32 col, int alpha) {
+    short p[64][2]; int n = assist_frog_glyph(i, p, 64);
+    float k = size / 64.0f, w = fmaxf(size * 0.075f, 1.5f);
+    for (int j = 0; j + 1 < n; j++) {
+        if (p[j][0] == -1 || p[j + 1][0] == -1) continue;
+        float ax = cx + (p[j][0] - 32) * k, ay = cy + (p[j][1] - 32) * k, bx = cx + (p[j + 1][0] - 32) * k, by = cy + (p[j + 1][1] - 32) * k;
+        float dx = bx - ax, dy = by - ay, L = sqrtf(dx * dx + dy * dy);
+        int m = (int)(L / (w * 0.5f)) + 1;
+        for (int t = 0; t <= m; t++) { float u = (float)t / m; fill(ax + dx * u - w * 0.5f, ay + dy * u - w * 0.5f, w, w, col, alpha, w * 0.5f); }
+    }
+}
+static int draw_frog_chooser(void) {
+    FrogView v;
+    if (!g_game_ph || !g_touch_ok || !assist_frog_view(&v)) return 0;
+    const Placed *p = &g_touch_place;
+    float ox = p->wide ? g_screen_wide_ext : 0, S = p->s;
+    float h = g_ch * 0.05f, gap = h * 0.3f;
+    if (v.playing) return 1;   /* (its symbol going onto the stone: no pen, no keys) */
+    if (v.drawing) {   /* the pen: a way back to the chooser, under the pen's own legend */
+        const char *w = "Choose a frog";
+        float pw = pill(0, 0, h, -1, G_ITEM, w, 255, 0), x = g_cw - pw - g_ch * 0.03f, y = g_ch * 0.30f;
+        pill(x, y, h, -1, G_ITEM, w, 230, 1); hit(x, y, pw, h, HUD_FROG + 9);
+        return 0;
+    }
+    /* the panel: over the stone's drawing area (the game's Back and Sea Chart buttons stay below it) */
+    float X0 = p->x + (14 + ox) * S, Y0 = p->y + 14 * S, W = 228 * S, H = 150 * S;
+    fill(X0 - S, Y0 - S + S * 1.5f, W + 2 * S, H + 2 * S, 0xFF000000u, 120, S * 5);
+    fill(X0, Y0, W, H, 0xFF6A4A2Au, 256, S * 4);
+    fill(X0 + S * 1.5f, Y0 + S * 1.5f, W - S * 3, H - S * 3, 0xFFEAD9B0u, 256, S * 3);
+    float tpx = S * 9 / 14.0f;
+    draw_text(X0 + S * 6, Y0 + S * 3.5f, tpx, "Cyclone Slate: choose a Golden Frog", 0xFF4A3218u, 255);
+    /* the sea: 512 x 384 chart pixels in the rest of the panel */
+    float mx0 = X0 + S * 6, my0 = Y0 + S * 16, mw = W - S * 12, mh = H - S * 22;
+    float k = fminf(mw / 512.0f, mh / 384.0f);
+    float sx0 = mx0 + (mw - 512 * k) * 0.5f, sy0 = my0 + (mh - 384 * k) * 0.5f;
+    fill(sx0, sy0, 512 * k, 384 * k, 0xFF7FB3C4u, 256, S * 2);
+    for (int q = 0; q < 4; q++) {
+        float qx = sx0 + ((q == 2 || q == 3) ? 256 : 0) * k, qy = sy0 + ((q == 0 || q == 2) ? 192 : 0) * k;
+        if (!(v.charts >> q & 1)) fill(qx, qy, 256 * k, 192 * k, 0xFF5E7F8Au, 256, 0);   /* (no chart: the sea unknown) */
+    }
+    fill(sx0 + 256 * k - S * 0.4f, sy0, S * 0.8f, 384 * k, 0xFF4F7480u, 200, 0);
+    fill(sx0, sy0 + 192 * k - S * 0.4f, 512 * k, S * 0.8f, 0xFF4F7480u, 200, 0);
+    for (int i = 0; i < v.ni; i++) {
+        int q = v.iq[i]; if (q > 3 || !(v.charts >> q & 1)) continue;
+        float ix = sx0 + (v.ix[i] + ((q == 2 || q == 3) ? 256 : 0)) * k, iy = sy0 + (v.iy[i] + ((q == 0 || q == 2) ? 192 : 0)) * k, r = S * 3.2f;
+        fill(ix - r, iy - r, 2 * r, 2 * r, 0xFF6E9C4Eu, 256, r);
+    }
+    for (int i = 0; i < v.n; i++) {
+        int q = v.quad[i];
+        float fx = sx0 + (v.x[i] + ((q == 2 || q == 3) ? 256 : 0)) * k, fy = sy0 + (v.y[i] + ((q == 0 || q == 2) ? 192 : 0)) * k;
+        float r = S * 8.5f, sel = i == v.sel;
+        if (sel) { ring(fx, fy, r + S * 2.6f, S * 1.6f, 0xFFF2C14Eu, 255); ring(fx, fy, r + S * 4.0f, S * 0.8f, 0xFF4A3218u, 160); }
+        fill(fx - r, fy - r, 2 * r, 2 * r, v.found[i] ? 0xFFC9962Eu : 0xFF8C8C8Cu, 256, r);
+        fill(fx - r * 0.82f, fy - r * 0.82f, 1.64f * r, 1.64f * r, v.found[i] ? 0xFF3A2A16u : 0xFF5A5A5Au, 256, r * 0.82f);
+        if (v.found[i]) glyph_lines(fx, fy, r * 1.15f, i, 0xFFF6E6B0u, 255);
+        else { float qp = r * 1.1f / 14.0f, qw = text_width("?", qp); draw_text(fx - qw * 0.5f, fy - 8 * qp, qp, "?", 0xFFB8B8B8u, 255); }
+        float lp = S * (sel ? 7.5f : 6.5f) / 14.0f, lw = text_width(v.name[i], lp), lx = fx - lw * 0.5f, ly = fy + r + S * 2.5f;
+        lx = fminf(fmaxf(lx, sx0 + S), sx0 + 512 * k - lw - S);
+        if (ly + 14 * lp > sy0 + 384 * k) ly = fy - r - S * 2 - 14 * lp;   /* (near the bottom: above it) */
+        fill(lx - S * 1.5f, ly - S * 0.2f, lw + S * 3, 14 * lp + S * 1.2f, 0xFFEAD9B0u, sel ? 235 : 190, S * 2);
+        draw_text(lx, ly, lp, v.name[i], v.found[i] ? 0xFF3A2A16u : 0xFF8A8A8Au, 255);
+        hit(fx - r - S * 3, fy - r - S * 3, 2 * r + S * 6, 2 * r + S * 6, HUD_FROG + i);
+    }
+    /* the keys, at the side: Action warps, Item draws by hand, roll goes back */
+    const char *w0 = v.found[v.sel] ? "Warp to this frog" : "Not found yet", *w1 = "Draw it yourself", *w2 = "Back";
+    float a = pill(0, 0, h, -1, G_ACTION, w0, 255, 0), b = pill(0, 0, h, -1, G_ITEM, w1, 255, 0), c = pill(0, 0, h, -1, G_ROLL, w2, 255, 0);
+    float right = p->x + (256 + 2 * ox) * S, colw = g_cw - right, pw = fmaxf(a, fmaxf(b, c));
+    float x = colw >= pw + g_ch * 0.04f ? right + (colw - pw) * 0.5f : g_cw - pw - g_ch * 0.03f, y = g_ch * 0.06f;
+    pill(x, y, h, -1, G_ACTION, w0, v.found[v.sel] ? 235 : 140, 1); y += h + gap;
+    pill(x, y, h, -1, G_ITEM, w1, 235, 1); hit(x, y, b, h, HUD_FROG + 9); y += h + gap;
+    pill(x, y, h, -1, G_ROLL, w2, 235, 1);
+    hit(X0, Y0, W, H, HUD_FROG + 8);   /* (last: a click elsewhere on the panel isn't a stroke on the stone) */
+    return 1;
+}
 static void draw_surface_pen(void) {
     float x, y, lx, ly; int drawing, line;
+    if (draw_frog_chooser()) return;
     if (!g_touch_ok || assist_pen(&x, &y, &drawing, &line, &lx, &ly) != 3) return;
     int assist_draw_scene(void);
     int kind = assist_draw_scene();
@@ -1929,7 +2024,7 @@ static void draw_gimmicks(void) {
     if (g_fishing) {   /* fishing: pull down, circle to reel */
         float h = g_ch * 0.062f, gap = h * 0.25f;
         float w1 = pill(0, 0, h, -1, G_STICK, "Pull down, circle to reel", 255, 0), w2 = pill(0, 0, h, -1, G_ROLL, "Back", 255, 0);
-        float x = (g_cw - w1 - w2 - gap) * 0.5f, y = g_ch * 0.05f;
+        float x = g_cw - w1 - w2 - gap - g_ch * 0.03f, y = g_ch * 0.04f;   /* (top right: the distance is at the top middle) */
         pill(x, y, h, -1, G_STICK, "Pull down, circle to reel", 240, 1);
         pill(x + w1 + gap, y, h, -1, G_ROLL, "Back", 240, 1);
     }
@@ -2233,8 +2328,10 @@ static void draw_field_hud(void) {
             {ICON_WHEEL, G_STICK, "Steer"}, {ICON_ANCHOR, G_SLASH, "Stop / Go"}, {ICON_CANNON, G_ACTION, "Cannon"},
             {ICON_JUMP, G_ROLL, "Jump"}, {ICON_CAMERA, G_CAM, "Camera"}};
         float rh = g_ch * 0.058f, y = g_ch * 0.17f;
+        int assist_sea_boss(void), boss = assist_sea_boss();   /* (the Massive Eye's fight: the engine is soaked, the cannon is all there is) */
         for (int i = 0; i < 5; i++) {
-            pill(g_ch * 0.02f, y, rh, row[i].ic, row[i].g, words ? row[i].w : NULL, a * 7 / 8, 1);
+            if (boss && row[i].ic != ICON_CANNON) continue;
+            pill(g_ch * 0.02f, y, rh, row[i].ic, row[i].g, words || boss ? (boss ? "Cannon: the nearest eye" : row[i].w) : NULL, a * 7 / 8, 1);
             y += rh + rh * 0.22f;
         }
     }
@@ -2248,6 +2345,8 @@ int single_click(float cx, float cy) {
         else if (t->what == HUD_MAP) g_hud_press = 8;
         else if (t->what == HUD_SETTINGS) g_settings_req = 1;
         else if (t->what >= HUD_SHOP) assist_shop_click(t->what - HUD_SHOP);
+        else if (t->what >= HUD_FROG && t->what < HUD_FROG + 8) assist_frog_click(t->what - HUD_FROG);
+        else if (t->what == HUD_FROG + 9) assist_frog_click(-1);
         return 1;
     }
     return 0;
@@ -2736,6 +2835,59 @@ static void place_one_camera(int touch) {
     }
 }
 
+/* FISHING: waiting for a bite, the upper screen looks out to sea (where the fish
+ * bites) and the lower one down the line; with a fish on, both show the same view
+ * (the upper one with the gauge and the distance); at the catch one shows Link
+ * holding the fish up on the deck and the other the sky above. One camera made a
+ * tall view of the two that looked up into a stretched sky at the catch. Here one
+ * screen's own view is the picture, rendered as wide as the canvas: the upper
+ * screen's, but the other one when the upper is the bare sky (measured: the catch
+ * shot is kept as the lower screen's here); the upper screen's gauge (at the
+ * picture's left edge, as on the DS) and distance over it */
+static int fish_sky(int k) {   /* the picture is mostly the deep blue sky */
+    int w = g_s3d_w[k], n = 0, sky = 0;
+    for (int y = 0; y < 192; y += 6) for (int x = 0; x < w; x += 6) {
+        u32 c = g_s3d[k][y * w + x]; n++;
+        sky += ((c >> 16) & 255) < 90 && ((c >> 8) & 255) < 110 && (c & 255) > 170;
+    }
+    return n && sky * 100 > n * 45;
+}
+static void place_fish_view(int touch) {
+    g_ctx_name = "fishing";
+    static int k; static u64 kf;
+    if (g_frames != kf) {   /* (eased: a few frames either way before it changes) */
+        static int run; kf = g_frames;
+        int fresh1 = g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[1] < 6, fresh0 = g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6;
+        int want = !fresh0 || (fresh1 && fish_sky(0) && !fish_sky(1)) ? 1 : 0;
+        run = want != k ? run + 1 : 0;
+        if (run >= 3 || (k == 1 && !fresh1)) { k = want; run = 0; }
+    }
+    int w = g_s3d_w[k];
+    float s = (float)g_ch / 192.0f, dw = w * s;
+    if (dw < g_cw) { s = (float)g_cw / w; dw = (float)g_cw; }   /* (cover the canvas) */
+    float ox = (g_cw - dw) * 0.5f, oy = (g_ch - 192 * s) * 0.5f;
+    place_view(k, ox, oy, dw, 192 * s);
+    float lx = ox + (w - 256) * 0.5f * s;   /* (the DS's 4:3 middle of the picture) */
+    g_touch_place = (Placed){lx, oy, s, 256, 192, touch, 0};   /* (the lower screen looks the same way while a fish is on) */
+    g_touch_ok = 1;
+    int playing = game_mode() == 2;
+    float gs = s * 0.75f;   /* (the gauge a little smaller than the DS's) */
+    for (int eng = 0; eng < 2 && !g_oc_pause; eng++) {
+        int bw, bh; const u32 *box = text_box_of(g_s2d[eng][0], &bw, &bh);
+        if (box) {   /* the upper screen's text box at the top, as one camera's */
+            float bs = (float)g_ch / 192.0f * 0.8f;
+            if (bw * bs > g_cw * 0.62f) bs = g_cw * 0.62f / bw;
+            blit(box, bw, bh, 0, 0, bw, bh, (g_cw - bw * bs) * 0.5f, g_ch * 0.10f, bw * bs, bh * bs, 250, 0, 0, 1);
+            continue;
+        }
+        if (!playing) continue;
+        const u32 *l = g_s2d[eng][0];
+        blit(l, 256, 192, 0, 0, 40, 192, g_ch * 0.015f, oy + 96 * (s - gs), 40 * gs, 192 * gs, 256, 0, 0, 1);
+        blit(l, 256, 192, 40, 0, 216, 192, lx + 40 * s, oy, 216 * s, 192 * s, 256, 0, 0, 1);
+    }
+    if (playing && !g_oc_pause) draw_hud(touch);
+}
+
 /* THE SHOP LEDGER (shops, single-screen): the DS shows the shopkeeper on the upper
  * screen and the wares on a counter below, touched where they stand. Here it is one
  * board: the shopkeeper and what she says on the left, the wares as a list on the
@@ -2790,15 +2942,18 @@ static int g_wicon_gen;   /* counts every remake (the kept ledger is redrawn the
 static void ware_icon(WareIcon *ic, const LedgerPic *B, float cx, float cy, int tw, int th) {
     ic->ok = 0;
     int S = B->S, mx = (int)(cx * S), my = (int)(cy * S);
-    /* the ID most seen near its middle */
+    /* the ID most seen near its middle (farther out for a ware with nothing at its middle: a necklace's ring) */
     int cnt[64] = {0}, id = 0;
-    for (int y = my - 9 * S; y <= my + 9 * S; y += S > 2 ? 2 : 1)
-        for (int x = mx - 9 * S; x <= mx + 9 * S; x += S > 2 ? 2 : 1) {
-            if (x < 0 || y < 0 || x >= B->w || y >= B->h) continue;
-            u32 t = B->px[(size_t)y * B->w + x] >> 24;
-            if ((t & 0x80) && (t & 63)) cnt[t & 63]++;
-        }
-    for (int k = 1; k < 64; k++) if (cnt[k] > cnt[id]) id = k;
+    for (int near = 9; near <= 22 && (!id || cnt[id] < 8); near += 13) {
+        memset(cnt, 0, sizeof cnt); id = 0;
+        for (int y = my - near * S; y <= my + near * S; y += S > 2 ? 2 : 1)
+            for (int x = mx - near * S; x <= mx + near * S; x += S > 2 ? 2 : 1) {
+                if (x < 0 || y < 0 || x >= B->w || y >= B->h) continue;
+                u32 t = B->px[(size_t)y * B->w + x] >> 24;
+                if ((t & 0x80) && (t & 63)) cnt[t & 63]++;
+            }
+        for (int k = 1; k < 64; k++) if (cnt[k] > cnt[id]) id = k;
+    }
     if (!id || cnt[id] < 8) return;
     u32 want = 0x80u | (u32)id;
     /* its box (no further than a counter place from the middle) */
@@ -2858,6 +3013,27 @@ static void ware_icon(WareIcon *ic, const LedgerPic *B, float cx, float cy, int 
             }
             ic->px[(size_t)y * tw + x] = o;
         }
+    ic->ok = 1;
+}
+/* A ware whose own cut-out can't be had (its ID shared with the counter, or none read back from the graphics card):
+ * the counter view round its place instead, a framed picture of it with soft edges (as Spirit Tracks shows a
+ * treasure's model) */
+static void ware_crop(WareIcon *ic, const LedgerPic *B, float cx, float cy, int tw, int th) {
+    ic->ok = 0;
+    if (tw < 4 || th < 4 || !B->px) return;
+    if (!ic->px || ic->w != tw || ic->h != th) { free(ic->px); ic->px = malloc((size_t)tw * th * 4); ic->w = tw; ic->h = th; }
+    if (!ic->px) return;
+    int S = B->S;
+    float sw = 50.0f * S, sh = sw * th / tw, x0 = cx * S - sw * 0.5f, y0 = cy * S - sh * 0.5f;
+    for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++) {
+            int sx = (int)(x0 + (x + 0.5f) * sw / tw), sy = (int)(y0 + (y + 0.5f) * sh / th);
+            u32 c = sx >= 0 && sy >= 0 && sx < B->w && sy < B->h ? B->px[(size_t)sy * B->w + sx] : 0;
+            float ex = 1.0f - fabsf((x + 0.5f) / tw * 2 - 1), ey = 1.0f - fabsf((y + 0.5f) / th * 2 - 1);
+            float e = (ex < ey ? ex : ey) * 5.0f; if (e > 1) e = 1;   /* (edges fade out) */
+            ic->px[(size_t)y * tw + x] = c && (c & 0xFFFFFFu) ? (u32)(e * 255) << 24 | (c & 0xFFFFFFu) : 0;
+        }
+    ic->id = 0; ic->bx = cx; ic->by = cy; ic->bw = ic->bh = 50;
     ic->ok = 1;
 }
 /* an icon over the canvas, pixel for pixel, with a soft shadow under it */
@@ -2925,7 +3101,7 @@ static void place_ledger(const ShopView *v, int kept) {
      * camera, the others hidden behind it), again when the counter view is new */
     {
         const LedgerPic *B = &g_lpic[1];
-        static u64 made_from = ~0ull, made_at, tried_at; static int made_n, made_w, made_ids, made_still, made_times;
+        static u64 made_from = ~0ull, made_at, tried_at; static int made_n, made_w, made_ids, made_still, made_times, fails;
         float ich = rowh - 22, icw = ich * 1.25f;
         int tw = (int)(icw * u), th = (int)(ich * u), ids = 0;
         for (int i = 0; i < v->n; i++) ids = ids * 31 + v->id[i];
@@ -2935,17 +3111,29 @@ static void place_ledger(const ShopView *v, int kept) {
         int again = have && made_times == 1 && v->still && g_frames - made_at > 40;
         if (B->px && B->frame != made_from && g_frames - B->frame < 4 && (!have || again || (v->still && !made_still))) {
             static WareIcon tmp[16];
-            int good = 1;
+            int good = 1, fine[16] = {0};
             for (int i = 0; i < v->n && i < 16; i++) {
                 float cx = v->sx[i] - k_lcrop[1][0], cy = v->sy[i] + 3 - k_lcrop[1][1];
                 ware_icon(&tmp[i], B, cx, cy, tw, th);
                 /* the counter seen from above: every ware found, where it should be, one ID each */
-                if (!tmp[i].ok || fabsf(tmp[i].bx - cx) > 14 || fabsf(tmp[i].by - cy) > 16 || tmp[i].bw > 90 || tmp[i].bh > 90) good = 0;
-                for (int k = 0; k < i && good; k++) if (tmp[k].id == tmp[i].id) good = 0;
+                fine[i] = !(!tmp[i].ok || fabsf(tmp[i].bx - cx) > 14 || fabsf(tmp[i].by - cy) > 16 || tmp[i].bw > 90 || tmp[i].bh > 90);
+                for (int k = 0; k < i && fine[i]; k++) if (tmp[k].ok && tmp[k].id == tmp[i].id) fine[i] = fine[k] = 0;
+                if (!fine[i]) good = 0;
                 if (getenv("PH_LEDGERLOG")) fprintf(stderr, "[ware] %d at %.0f,%.0f ok %d id %d box %.0f,%.0f %.0fx%.0f good %d\n", i, cx, cy, tmp[i].ok, tmp[i].id, tmp[i].bx, tmp[i].by, tmp[i].bw, tmp[i].bh, good);
             }
             made_from = B->frame;
+            /* (sometimes no view gives every ware: after a few tries the ones that came out are kept, and the rest are
+             * shown as framed pieces of the counter view, rather than the rows staying empty) */
+            static int fails_ids, fails_w; if (fails_ids != ids || fails_w != tw) { fails = 0; fails_ids = ids; fails_w = tw; }
+            if (!good && ++fails >= 5) {
+                if (!have && v->still) {
+                    for (int i = 0; i < v->n && i < 16; i++)
+                        if (!fine[i]) ware_crop(&tmp[i], B, v->sx[i] - k_lcrop[1][0], v->sy[i] + 3 - k_lcrop[1][1], tw, th);
+                    good = 1;
+                } else if (have) { made_times = 2; made_still = v->still; fails = 0; }   /* (the good ones there are kept) */
+            }
             if (good) {
+                fails = 0;
                 for (int i = 0; i < v->n && i < 16; i++) { WareIcon t = g_wicon[i]; g_wicon[i] = tmp[i]; tmp[i] = t; }
                 made_at = g_frames; made_n = v->n; made_w = tw; made_ids = ids; made_still = v->still; made_times++; g_wicon_gen++;
                 have = 1;
@@ -3302,8 +3490,9 @@ void single_compose(void) {
      * wide as the canvas); the port letters the prompt and the copyright line the
      * lower screen carried (the DS's "Touch the screen!" is part of that shot) */
     int title_view = capture && course_is("demo_title") && title_live && !getenv("PH_TITLESTITCH");
+    int fish_view = capture && g_game_ph && course_is("sea_fishing") && !getenv("PH_FISHUNION");   /* (place_fish_view) */
     int view_k = title_view ? 0 : 1;   /* the screen a one-screen view shows */
-    if (g_seam_cam) view_k = g_seam_k;
+    if (g_seam_cam && !fish_view) view_k = g_seam_k;
     /* ONE CAMERA (setting "Two-screen scenes"): a scene the DS splits over both
      * screens (fights, some cutscenes) drawn as one picture from the lower screen's
      * camera, widened to take in what the upper screen showed (gpu3d.c g_3d_union);
@@ -3321,7 +3510,7 @@ void single_compose(void) {
          * halves don't meet cleanly there, so the seam camera, whatever the setting */
         int st_title = !g_game_ph && gs_mode() == GS_STARTUP && oc_env < 0;
         if (st_title) want_one = 2;
-        one_cam = capture && (want_one || env) && !course_is("demo_title") && !course_is("boss_pluck");
+        one_cam = capture && (want_one || env) && !course_is("demo_title") && !course_is("boss_pluck") && !fish_view;
         /* SEAM CAMERA (2): one camera aimed at the line where the two screens meet:
          * the lower screen's camera with its view moved up by cy (in screen heights)
          * and widened by s, drawn from the lower screen's own list only. The game's
@@ -3335,6 +3524,10 @@ void single_compose(void) {
         if (seam_env < 0) { const char *e = getenv("PH_SEAM"); seam_env = e != NULL; if (e) { sscanf(e, "%f,%f", &ss0, &sc0); g_seam_scale = ss0; g_seam_cy = sc0; } }
         float ss = st_title ? ss0 : g_seam_scale, sc = st_title ? sc0 : g_seam_cy;
         g_seam_cam = one_cam && want_one == 2 && !env;
+        /* Spirit Tracks' opening and title draw the upper list (the logo is in it); everything else the lower one.
+         * Set every frame: it was set to 1 outside the title and never back, so any frame before the title that
+         * wasn't the start-up mode (the boot screens) left the title on the lower list, and the logo was missing */
+        g_seam_k = st_title ? 0 : 1;
         { const char *e = getenv("PH_SEAMK"); if (e) g_seam_k = atoi(e); }
         /* Spirit Tracks outside its opening (build 21: no stacked halves in fights or cutscenes): the seam
          * camera on the lower screen's list at scale 2, which takes in exactly what both screens showed, as one
@@ -3342,7 +3535,7 @@ void single_compose(void) {
          * cutscene tried, the upper one leaves Link out (Stagnox, Cragma, Skeldritch). Scenes where only the upper
          * screen's list holds something that matters, with the two screens one tall view, keep the halves
          * (st_halves_scene) */
-        if (!st_title) g_seam_k = 1;   /* (PH too: its lower screen's list has Link; the upper one's view cut him off) */
+        /* (PH too: its lower screen's list has Link; the upper one's view cut him off) */
         if (g_seam_force_k >= 0) g_seam_k = g_seam_force_k;
         if (!g_game_ph && !st_title && g_seam_cam && st_halves_scene()) one_cam = g_seam_cam = 0;
         {   /* halves that aren't one camera (the shop's portrait over its counter): the
@@ -3429,11 +3622,11 @@ void single_compose(void) {
      * a captured, striped copy on both screens, which fell through to the touch screen alone (the
      * stacked look, stripes and all). The last one-camera picture stays, darkened as the field is behind
      * the pause screen elsewhere, with the pause screen's own buttons over it at full height */
-    static u64 oc_seen; static int oc_pause;
+    static u64 oc_seen; static int oc_pause, oc_fish;   /* (oc_fish: the scene was fishing's view, place_fish_view) */
     { int assist_paused(void); int p = g_game_ph && game_mode() == 2 && assist_paused();
       if (!p) oc_pause = 0; else if (!oc_pause && g_frames - oc_seen < 12) oc_pause = 1; }
     if (oc_pause && g_s3d_frame[1] != ~0ull) {
-        g_oc_pause = 1; place_one_camera(touch); g_oc_pause = 0;
+        g_oc_pause = 1; if (oc_fish) place_fish_view(touch); else place_one_camera(touch); g_oc_pause = 0;
         g_ctx_name = "one camera, paused";
         fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 128, 0);   /* the field darkened, as behind the pause elsewhere */
         float bs = (float)g_ch / 192.0f, ox = (g_cw - 256 * bs) * 0.5f;
@@ -3608,7 +3801,9 @@ void single_compose(void) {
              * Ciela adding a newly found island to it, Linebeck's remarks; it stays
              * in the corner) */
         } else g_ctx_name = "field (no map)";
-    } else if (!capture && touch == 1 && a_has_3d && game_ui_mode() == 21 && !getenv("PH_NOYARD")) {
+    } else if (!capture && touch == 1 && a_has_3d && game_ui_mode() == 21 && !course_is("sea") && !getenv("PH_NOYARD")) {
+        /* (the shipyard's Customize: at sea the Collection is mode 21 too, with the sea's 3D on the upper screen, and
+         * was shown as the shipyard's board) */
         place_shipyard(top);
     } else if (!capture && (touch == 1 || coll_sw) && (a_2d_coverage() > 70 || coll_sw) && g_want_menu &&
                job_width(g_job_mb[0]) && job_width(g_job_mb[1]) &&
@@ -3770,6 +3965,8 @@ void single_compose(void) {
             g_touch_ok = 1;
         }
         draw_title_words();
+    } else if (fish_view && ((g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) || (g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[1] < 6))) {
+        place_fish_view(touch); oc_seen = g_frames; oc_fish = 1;   /* (the pause keeps it, as one camera's) */
     } else if (one_view && g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[1] < 6) {
         /* ONE VIEW (the opening at sea before the title): the two screens' cameras
          * don't continue each other there, so a stitched picture shows a seam. The
@@ -3783,7 +3980,7 @@ void single_compose(void) {
         g_touch_place = (Placed){(g_cw - w * s) * 0.5f, (g_ch - 192 * s) * 0.5f, s, w, 192, touch, 1};
         g_touch_ok = 1;
     } else if (one_cam && ((g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) || (g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[1] < 6))) {
-        place_one_camera(touch); oc_seen = g_frames;
+        place_one_camera(touch); oc_seen = g_frames; oc_fish = 0;
     } else if (capture && g_s3d_frame[0] != ~0ull && g_s3d_frame[1] != ~0ull &&
                g_frames - g_s3d_frame[0] < 6 && g_frames - g_s3d_frame[1] < 6) {
         /* ONE TALL VIEW: the top screen continues the bottom one upward. Each half is

@@ -776,24 +776,53 @@ static void obj_layout(int e, int ext) {
          * the rest right, and the opening is filled with the bar's surface below. (Moving
          * pieces one by one tore the item bar apart: its bottle panel's end cap went
          * left, the panel stayed, and the world showed between.) */
+        /* (a seam between two pieces of one palette is inside one panel or button: the sea's
+         * Menu bar early in the game is two panels, green (Save .. Sea Chart, to x 143) and
+         * blue (the Slate, empty slots); cut at 134, inside Sea Chart's label, its last
+         * letters went right with the blue half and the world showed beside them. A seam
+         * with the same palette on both sides costs 1 a pair, a piece cut through 100) */
         int cut = -1;
         if (kind == 3) {
-            int bestc = 128, bestn = 999;
+            int bestc = 128, bestn = 1 << 30;
             for (int k = 0; k <= 64 && bestn; k++)
                 for (int sgn = -1; sgn <= 1; sgn += 2) {
                     int c = 128 + sgn * k, n = 0;
-                    for (int i = 0; i < 128; i++) if (vis[i] && root[i] == r && x0[i] < c && x1[i] > c) n++;
+                    for (int i = 0; i < 128; i++) {
+                        if (!vis[i] || root[i] != r) continue;
+                        if (x0[i] < c && x1[i] > c) { n += 100; continue; }
+                        if (x1[i] < c - 1 || x1[i] > c) continue;
+                        for (int j = 0; j < 128; j++)
+                            if (vis[j] && root[j] == r && j != i && x0[j] >= c && x0[j] <= c + 1 && pal[j] == pal[i] &&
+                                y0[j] < y1[i] && y0[i] < y1[j]) n++;
+                    }
                     if (n < bestn) { bestn = n; bestc = c; }
                     if (!k) break;
                 }
             cut = bestc;
+        }
+        /* two panels meet at the cut (each its own palette: the sea bar's green and blue halves):
+         * the left one's end cap goes right with the other panel, and the opening is filled
+         * with the left panel's surface, so each panel keeps its frame and the left one is
+         * the one widened (filled with the right one's surface, it looked like a third panel) */
+        int lpal = -1;
+        if (cut >= 0) {
+            int pn[2][16] = {{0}};
+            for (int i = 0; i < 128; i++) if (vis[i] && root[i] == r) { if (x1[i] <= cut) pn[0][pal[i]]++; else if (x0[i] >= cut) pn[1][pal[i]]++; }
+            int lp = 0, rp = 0;
+            for (int k = 1; k < 16; k++) { if (pn[0][k] > pn[0][lp]) lp = k; if (pn[1][k] > pn[1][rp]) rp = k; }
+            int adj = 0;   /* (and nothing of the left panel's palette goes on past the cut) */
+            for (int i = 0; i < 128; i++) if (vis[i] && root[i] == r && pal[i] == lp && x0[i] >= cut) adj = 1;
+            if (lp != rp && pn[0][lp] >= 2 && pn[1][rp] >= 2 && !adj) lpal = lp;
         }
         for (int i = 0; i < 128; i++) {
             if (!vis[i] || root[i] != r) continue;
             int dx = 0;
             if (kind == 1) dx = -ext;
             else if (kind == 2) dx = ext;
-            else if (cut >= 0) dx = x0[i] + x1[i] < 2 * cut ? -ext : ext;
+            else if (cut >= 0) {
+                dx = x0[i] + x1[i] < 2 * cut ? -ext : ext;
+                if (lpal >= 0 && pal[i] == lpal && x1[i] >= cut - 2 && x1[i] <= cut) dx = ext;   /* (the left panel's end, with the right one) */
+            }
             else if (bg_piece[i]) dx = x1[i] <= 128 ? -ext : x0[i] >= 128 ? ext : 0;
             else {
                 int g = uf_find(sub, i), gx0 = 999, gx1 = -999;
@@ -818,7 +847,7 @@ static void obj_layout(int e, int ext) {
         for (int pass = 0; pass < 16; pass++) {
             int best = -1, bestn = 1;
             for (int i = 0; i < 128; i++) {
-                if (!vis[i] || root[i] != r) continue;
+                if (!vis[i] || root[i] != r || (lpal >= 0 && pal[i] != lpal)) continue;
                 int seen = 0;
                 for (int k = 0; k < ndone; k++) if (done_y[k] == y0[i] * 256 + (y1[i] - y0[i]) && done_t[k] == rd16v((u8 *)&oam[i * 8 + 4])) seen = 1;
                 if (seen) continue;
@@ -836,7 +865,7 @@ static void obj_layout(int e, int ext) {
              * bar (the Menu bar's body and top edge). A few repeated things on a row
              * (the item bar's bottles, an item's backing, digits) are not surface and
              * copies of them would be stamped into the gaps. */
-            if (bestn * pw * 100 < 40 * (cx1[r] - cx0[r])) continue;
+            if (bestn * pw * 100 < 40 * (lpal >= 0 ? cut - cx0[r] : cx1[r] - cx0[r])) continue;   /* (two panels: the left one's width) */
             {   /* copies go at the piece's own spacing (the item bar's body pieces are
                  * 32 wide but repeat every 25: stamped at 32, the world showed between) */
                 int xs[128], nx = 0, bt = rd16v((u8 *)&oam[best * 8 + 4]);
@@ -866,8 +895,12 @@ static void obj_layout(int e, int ext) {
             }
             for (int x = lo < 0 ? 0 : lo; x < hi && x < WMAX && g_nextra < 64; x++) {
                 if (cover[x]) continue;
+                /* (a copy overlaps the one before as the game's own pieces do: a piece's edge
+                 * column (the sea bar's green body has one) is then under its neighbour, as on
+                 * the DS, where the first-listed piece covers the next one's edge) */
+                int ov = (x1[best] - x0[best]) - pw;
                 g_extra[g_nextra++] = (ExtraObj){rd16v((u8 *)&oam[best * 8]), rd16v((u8 *)&oam[best * 8 + 2]),
-                                                 rd16v((u8 *)&oam[best * 8 + 4]), (s16)x};
+                                                 rd16v((u8 *)&oam[best * 8 + 4]), (s16)(x - (ov > 0 ? ov : 0))};
                 for (int k = x; k < x + pw && k < WMAX; k++) cover[k] = 1;
             }
         }

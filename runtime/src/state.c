@@ -129,6 +129,15 @@ static int check(void) {
     snprintf(g_build, sizeof g_build, "%llx %llx %llx %llx %zx %zx %llx", (unsigned long long)(uintptr_t)snap_data_begin,
              (unsigned long long)(uintptr_t)snap_bss_end, (unsigned long long)(uintptr_t)&rt_call, (unsigned long long)(uintptr_t)&capture,
              g_total, sizeof(Fiber), (unsigned long long)arena_lo());
+#ifndef _WIN32
+    {   /* (Linux: the core's merged constants, strings and floats, sit in one block that the button layer's own once
+         * joined (link_order.mk), so where they are is part of the line: a state from a build whose constants sit
+         * elsewhere is refused with the message, not loaded into a crash. Windows has no such block.) */
+        extern const u8 g_a7code[];
+        size_t L = strlen(g_build);
+        snprintf(g_build + L, sizeof g_build - L, " %llx %llx", (unsigned long long)(uintptr_t)g_a7code, (unsigned long long)(uintptr_t)"PHST constants");
+    }
+#endif
     snprintf(g_strict, sizeof g_strict, "%llx", (unsigned long long)(uintptr_t)&state_movable_text_end);
     LOG(1, "states: %d pieces, %.1f MiB of runtime memory per state; build %s (%s)\n", g_npiece, g_total / 1048576.0, g_build, g_strict);
     g_ok = 1;

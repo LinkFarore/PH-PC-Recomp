@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.9.8
+
+**New**
+- The Cyclone Slate without drawing: opening the Slate at sea shows the whole sea chart with the six Golden
+  Frogs, each marked with its symbol and the island it is by (frogs you haven't found yet are grey). Choose one
+  with the stick, arrow keys or the mouse and press Action: the port draws its symbol on the stone and the
+  cyclone takes you there. "Draw it yourself" (the item button) still lets you draw a symbol with the pen or the
+  mouse.
+
+**Fixed**
+- The Menu bar at sea early in the game (before the Salvage Arm and the fishing rod): no button could be chosen,
+  no selection ring was drawn and the stick steered the ship instead. The ring now shows on Save, Collection, Sea
+  Chart and the Slate (Collection and Sea Chart had also been one button), and the stick moves it.
+- The Cyclone Slate showed only the bare stone early in the game (it wasn't recognised before the sea items
+  later in the game were found); the frog chart now comes up whenever the Slate is open.
+- Going into dungeon stairs and doors, and spotting an uncharted island (the spyglass circle round it),
+  the closing circle is now clean from its first frame: before, the first frames showed black bands at
+  the DS screen's edges with the scene still visible beside them (and the hearts and map labels), until
+  the circle had shrunk inside the screen.
+- Beedle's shop showed no item pictures: one ware (the treasure necklace, a ring of beads with nothing
+  in its middle) was never found on the counter, and the pictures were kept only when every ware was
+  found. The necklace is now found, and a ware that still can't be cut out is shown as a framed piece of
+  the counter view instead of leaving every row empty.
+- Fishing: the strain gauge (with its Danger mark) and the distance in yards weren't shown; they are now, the
+  gauge at the left edge and the distance over the line. The controls reminder moved to the top right.
+- Catching a fish: the camera looked up into a stretched sky with Link small at the bottom; it now shows Link
+  holding the fish up on the deck, as the DS does.
+- Pausing while fishing left a gold selection frame where Continue had been after going back to the game.
+- The Collection opened from the Menu bar at sea showed the shipwright's "Customize your ship" board.
+- The Fish button on the sea Menu bar (once you have the rod) can be chosen with the stick.
+- The sea Menu bar early in the game, in widescreen: the green half ended in the middle of Sea Chart's label,
+  and a light blue strip with a stray letter filled the gap. Now the green half runs on to the blue half at the
+  right edge, each with its own frame.
+- The Massive Eye, the fight on the way to Goron Island: the cannon aimed through the sailing camera, but this
+  fight has a camera of its own, so Action's shots went beside the eyes. Action now aims at the eyes through the
+  fight's camera, a little ahead of where a moving eye will be, skips eyes already closed and cannonballs in
+  flight, and never taps the Menu button (a shot there opened the Menu bar mid-fight, and the next one the
+  Collection). The controls reminder shows only the cannon during the fight. In testing, the fight is won with
+  Action alone and the ship docks at Goron Island afterwards.
+- Pressing Action on a sign or a pot while still holding the stick after a run (with Direct movement)
+  sometimes did nothing: Link ran on past it (off a ledge into the sea, on the Isle of Ember). Now he
+  stops for a moment, goes to the thing and acts, and the stick waits until you let go of it or he has
+  acted.
+
+Save states: states made by 0.9.7 or earlier don't load in this version (the Menu bar's widescreen fix is in the
+program's core; on Linux the core's constants also had to move so that future updates can't move them again).
+The game says the state was made by another version; your in-game saves are unaffected.
+
 ## 0.9.7
 
 **New**
