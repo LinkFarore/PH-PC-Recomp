@@ -2248,12 +2248,68 @@ static const char *g_hint;
 static int g_frames_nav;
 static u16 g_pkeys = 0x3FF;
 
+/* Widescreen: the camera's side planes (twin-notes 112). The camera decides which actors are drawn (people, grass, signs,
+ * trees) by testing each one's sphere against four planes it builds from its field of view
+ * (func_ov000_020764c0, Rev 0 020764a0, Rev 1 020764d4; the test is itcm:01ffd640). The side pair is the top / bottom
+ * pair widened by 1 / k, where k is a 4.12 value the function writes once into a table (0xC00 = 3/4 = 192 / 256, the
+ * DS's shape) with its square, each guarded by a "done" bit; the table's and the bits' places are the words at +0x1CC
+ * and +0x1C8 of the function (its literal pool). So in widescreen things outside the DS's 4:3 were left out of the
+ * wide picture (they popped in at its sides). Each frame, before the camera runs, k is set to the drawn 3D picture's
+ * own 192 / width and the bits are set, so the game's sums cover the whole picture; with widescreen off, the DS's
+ * own 3/4. (The value and the place were first found by the phantom-tracks port; checked here against the code.) */
+static void st_camera_planes(void) {
+    u32 fn = g_gen_rom_version == 1 ? 0x020764D4u : 0x020764A0u;
+    if (rd32(fn) != 0xE92D4FF8u || rd32(fn + 4) != 0xE1A04000u || rd32(fn + 8) != 0xE59410ACu) return;   /* (not loaded) */
+    u32 guards = rd32(fn + 0x1C8), table = rd32(fn + 0x1CC);
+    if (guards - 0x02000000u >= 0x400000u || table - 0x02000000u >= 0x400000u) return;
+    int wide3d_ext(void); int e = wide3d_ext(); if (e < 0) e = 0;
+    u32 w = 256u + 2u * (u32)e, k = (4096u * 192u + w / 2) / w;
+    if (rd32(table + 4) != k || !(rd32(guards + 12) & 1) || !(rd32(guards + 8) & 1)) {
+        wr32(table + 4, k); wr32(table, (k * k + 0x800u) >> 12);
+        wr32(guards + 12, rd32(guards + 12) | 1u); wr32(guards + 8, rd32(guards + 8) | 1u);
+    }
+}
+
+/* Train speed (Settings > Gameplay, an enhancement, off by default; the PH port has Sailing speed). The train takes its
+ * target speed and acceleration for each lever notch from a speed preset, a table of six (TrainSpeedPreset in the
+ * decomp: reverse, stop, slow, fast, each {speed, acceleration}, then +0x24 the slow-down), handed out by
+ * func_ov026_02102924 (Rev 0 02102904, Rev 1 02102a24; three instructions and the table's address as their literal).
+ * The game reads the preset it holds every frame, so the Default preset (the overworld's; index 0) is scaled in the
+ * table while ov026 is loaded: reverse, slow and fast and their accelerations, and the slow-down, by the setting.
+ * The Dark Realm's and the demon train fight's presets are left alone (their timing is the game's puzzle). Values
+ * are written only over the DS's own (or this setting's last), so anything unexpected is left as it is. */
+int g_train_speed = 100;
+static void st_train_speed(void) {
+    static const s32 k_ds[10] = {-143, 50, 0, 0, 115, 50, 193, 20, 0, 12};   /* the Default preset as the game has it */
+    static const u8 k_scaled[10] = {1, 1, 0, 0, 1, 1, 1, 1, 0, 1};
+    static int last = 100;
+    u32 fn = g_gen_rom_version == 1 ? 0x02102A24u : 0x02102904u;
+    if (rd32(fn) != 0xE59F1004u || rd32(fn + 4) != 0xE0810300u || rd32(fn + 8) != 0xE12FFF1Eu) return;   /* (ov026 not loaded) */
+    u32 t = rd32(fn + 12);
+    if (t - 0x02000000u >= 0x400000u) return;
+    int want = g_train_speed < 100 ? 100 : g_train_speed > 300 ? 300 : g_train_speed;
+    int ds = 1, ours = 1, same = 1;
+    for (int i = 0; i < 10; i++) {
+        s32 v = (s32)rd32(t + 4 * (u32)i);
+        s32 o = k_scaled[i] ? (s32)((int64_t)k_ds[i] * last / 100) : k_ds[i];
+        s32 w = k_scaled[i] ? (s32)((int64_t)k_ds[i] * want / 100) : k_ds[i];
+        if (v != k_ds[i]) ds = 0;
+        if (v != o) ours = 0;
+        if (v != w) same = 0;
+    }
+    if (same || !(ds || ours)) return;
+    for (int i = 0; i < 10; i++) if (k_scaled[i]) wr32(t + 4 * (u32)i, (u32)(s32)((int64_t)k_ds[i] * want / 100));
+    last = want;
+}
+
 void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     {   /* sprites the port hides this frame: Zelda's remark box once the port shows her line (assist.c) */
         extern u32 g_obj_hide[2][4]; void assist_remark_box_hide(void);
         memset(g_obj_hide, 0, sizeof g_obj_hide);
         assist_remark_box_hide();
     }
+    if (!getenv("PH_NOPLANES")) st_camera_planes();
+    st_train_speed();
     AssistInput in = g_assist, prev = g_prev;
     { extern int g_assist_mic; g_assist_mic = in.blow ? 1 : 0; }   /* Blow (L3 / B key): blowing into the microphone */
     g_prev = in;

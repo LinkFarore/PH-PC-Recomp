@@ -15,6 +15,7 @@ cp "$HERE/docs/CONTROLS.txt" "$STAGE/"
 cp "$HERE/LICENSE" "$STAGE/LICENSE.txt"
 cp "$HERE/THIRD-PARTY.md" "$STAGE/licenses/THIRD-PARTY.md"
 cp "$HERE/runtime/third_party/hqx/COPYING" "$STAGE/licenses/hqx-LGPL-2.1.txt"
+cp "$HERE/runtime/data/fonts/OFL-RocknRollOne.txt" "$STAGE/licenses/RocknRollOne-OFL-1.1.txt"
 SDLL=$(ls "$HERE"/third_party/win/sdl/SDL2-*/LICENSE.txt 2>/dev/null | head -1); [ -n "$SDLL" ] && cp "$SDLL" "$STAGE/licenses/SDL2-LICENSE.txt"
 printf '@echo off\r\nrem Plays the game for a minute on a copy of your save and writes selftest\\report.html\r\nstart "" "%%~dp0ph-native.exe" --selftest\r\n' > "$STAGE/Run self-test.bat"
 cat > "$STAGE/README.txt" <<TXT
@@ -61,6 +62,7 @@ cp "$HERE/docs/CONTROLS.txt" "$LSTAGE/"
 cp "$HERE/LICENSE" "$LSTAGE/LICENSE.txt"
 cp "$HERE/THIRD-PARTY.md" "$LSTAGE/licenses/THIRD-PARTY.md"
 cp "$HERE/runtime/third_party/hqx/COPYING" "$LSTAGE/licenses/hqx-LGPL-2.1.txt"
+cp "$HERE/runtime/data/fonts/OFL-RocknRollOne.txt" "$LSTAGE/licenses/RocknRollOne-OFL-1.1.txt"
 printf '#!/bin/sh\n# Plays the game for a minute on a copy of your save and writes selftest/report.html\ncd "$(dirname "$0")" && exec ./ph-native --selftest\n' > "$LSTAGE/run-self-test.sh"; chmod 755 "$LSTAGE/run-self-test.sh"
 cat > "$LSTAGE/README.txt" <<TXT
 Phantom Hourglass PC Recomp $VER (Linux, 64-bit)

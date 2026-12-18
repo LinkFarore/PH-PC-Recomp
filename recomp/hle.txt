@@ -32,6 +32,7 @@ main:0203b220 wrap hle_msg_step
 # the camera (+0x260), its look-at point (+0x26c) and its matrix (+0x1c); on land the
 # result is turned round the look-at point, raised / lowered and moved in / out
 ov000:02087040 wrap hle_camera_update
+ov000:02087070 wrap hle_camera_planes
 # the stick's walking pen is no stylus: the sword's touch decision (PlayerControl func_ov00_020b0b0c)
 # and the roll's edge check (func_ov00_020b12d0) ignore it (assist.c, GitHub issue 6 on 0.9.5)
 ov000:020b0aac wrap hle_sword_touch
@@ -39,3 +40,6 @@ ov000:020b1270 wrap hle_roll_touch
 # direct movement (setting): Link's move state's speed and angle from the stick when no stylus is down
 ov000:020b02c8 wrap hle_touch_angle
 ov000:020b02ec wrap hle_touch_speed
+# text font (setting): every letter the game draws into a text canvas (NNS_G2dCharCanvasDrawChar: r0 canvas,
+# r1 font, r2 x, r3 y, [sp] colour, [sp+4] character) is noted, so the port can draw it again in another font
+main:020296e0 wrap hle_canvas_draw_char

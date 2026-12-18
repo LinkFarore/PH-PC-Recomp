@@ -35,3 +35,6 @@ ov093:0216b040 wrap hle_st_zelda_step
 # func_ov093_021691e0 at 021691c0): not drawn while the port fills her path from the stick (assist_st.c)
 ov093:0216b5ec wrap hle_st_zelda_pathdraw
 ov093:021691c0 wrap hle_st_zelda_pathmark
+# NNS_G2dCharCanvasDrawChar (main 02008a0c, Rev 0 = Rev 1): every letter the game writes into a text canvas; the
+# Text font setting draws its own font where the game's letters are (runtime/src/textfont.c, as in Phantom Hourglass)
+main:02008a0c wrap hle_canvas_draw_char

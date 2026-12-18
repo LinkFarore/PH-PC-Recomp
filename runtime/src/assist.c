@@ -23,6 +23,7 @@
 #include "rt.h"
 #include "gamestate.h"
 #include "assist.h"
+#include "itemicons.h"
 #include "dialogue.h"
 #include "romfs.h"
 #include "single.h"
@@ -373,6 +374,7 @@ typedef struct {
     float x, y, z;       /* world position */
     float head;          /* prompt height above y */
     float front_x, front_z, has_front;   /* signs: the side they're read from */
+    int mt;              /* map objects: the type (0 for actors) */
 } Cand;
 static Cand g_tgt;       /* the current target (verb V_NONE: none) */
 static int g_tgt_frames;
@@ -389,6 +391,8 @@ static int map_verb(int type) {
                                                               * while closed, 8 once opened */
     case 115: return V_READ;                                 /* a book open on a desk (houses: always beside its desk,
                                                               * type 51; Isle of Gust, Mercay, Molida, Bannan...) */
+    case 71: return V_GRAB;                                  /* a pull handle on a wall (the Temple of the Ocean King B2:
+                                                              * taken hold of, the game shows an arrow button to pull) */
     default: return V_NONE;
     }
 }
@@ -473,8 +477,10 @@ static void choose_target(void) {
                                                                                   on it picks the bomb, as on the DS (issue 5: Action
                                                                                   swung the sword beside the Isle of Gust's flowers) */
             if (mt == 91 && rd32(o + 8) != 3) v = V_NONE;                     /* (still rising, or opened) */
+            if (mt == 10 && rd32(o + 8) == 8) v = V_NONE;                     /* a chest already opened (state 8; 3 while closed):
+                                                                                  "Open" stayed over Molida's hideaway chest */
             if (!v) continue;
-            Cand c = {0}; c.ref = o; c.verb = v;
+            Cand c = {0}; c.ref = o; c.verb = v; c.mt = mt;
             c.x = q12(rd32(o + 0x18)); c.y = q12(rd32(o + 0x1C)); c.z = q12(rd32(o + 0x20));
             if (fabsf(c.y - py) > 2.0f) continue;
             /* a sign is read standing beside it: one below a ledge Link is up on (or above
@@ -483,7 +489,19 @@ static void choose_target(void) {
             if (v == V_READ && mt != 115 && fabsf(c.y - py) > 0.6f) continue;
             if (mt == 115 && (c.y - py < -0.3f || c.y - py > 1.4f)) continue;   /* (a book lies on its desk, above the floor) */
             c.head = v == V_READ ? 1.3f : v == V_OPEN ? 1.1f : v == V_BLOW ? 1.9f : 0.9f;
+            if (mt == 115) {   /* the book is drawn on its desk (type 51), not where the object stands (beside the desk, by its
+                                * stool): Molida's hideaway took the tap on the stool, nothing opened, and the prompt floated
+                                * over Link; the tap and the prompt go to the desk's top, where the DS's tap reads it */
+                float bd = 1.8f;
+                for (u32 j = 0; j < n && j < 512; j++) {
+                    u32 d = rd32(arr + 4 * j);
+                    if (!in_ram(d) || mapobj_type(d) != 51) continue;
+                    float ex = q12(rd32(d + 0x18)), ez = q12(rd32(d + 0x20)), dd = sqrtf((ex - c.x) * (ex - c.x) + (ez - c.z) * (ez - c.z));
+                    if (dd < bd) { bd = dd; c.x = ex; c.z = ez; c.y = q12(rd32(d + 0x1C)) + 0.3f; c.head = 0.7f; }   /* (the tap, 0.35 up, lands on the book's pages) */
+                }
+            }
             if (mt == 91) c.head = 1.6f;   /* (twice a chest's size) */
+            if (mt == 71) { c.y += 0.55f; c.head = 0.6f; }   /* (the handle is a unit up the wall: the tap goes on it) */
             if (v == V_READ && mt != 115) {   /* read from the front: MPOB angle (sixteenths of a turn, 0 = facing +z) */
                 float a = (float)(rd8(o + 0x2E) & 15) * (6.2831853f / 16.0f);
                 c.front_x = sinf(a); c.front_z = cosf(a); c.has_front = 1;
@@ -731,6 +749,7 @@ static void spin(void) {
     }
     gesture_end();
 }
+static int touch_obj_at(float x, float y, int m);
 static void roll(float dx, float dy) {
     /* the game rolls Link when the pen, held down, goes back into the same screen
      * edge band (8 px) it just left, within a few frames, moving fast: a scribble at
@@ -749,6 +768,15 @@ static void roll(float dx, float dy) {
     if (t > 1e8f || t < 0) t = 0;
     float px = g_lsx + dx * t, py = g_lsy + dy * t;
     float qx = fminf(fmaxf(px - dx * 16, 14), 241), qy = fminf(fmaxf(py - dy * 16, 14), 177);
+    /* the edge point on one of the touch screen's buttons (running down and right put it on Items in
+     * the bottom right corner: the scribble opened the Items bar and Link didn't roll; Menu the same
+     * down and left): slid along its edge toward the middle until the scribble is clear of every
+     * sprite there (the roll then leans a little toward the middle) */
+    for (int k = 0; k < 40 && (touch_obj_at(px, py, 3) || touch_obj_at(qx, qy, 3)); k++) {
+        int horiz = py <= 5 || py >= 186;   /* (on the top or bottom edge: slide along x) */
+        if (horiz) px += px > 128 ? -4 : 4; else py += py > 96 ? -4 : 4;
+        qx = fminf(fmaxf(px - dx * 16, 14), 241); qy = fminf(fmaxf(py - dy * 16, 14), 177);
+    }
     /* the game samples the pen every other frame: each point is held for 3 */
     for (int k = 0; k < 4; k++) {
         for (int i = 0; i < 3; i++) add(px, py, 1, k ? STEP_STOP_IF_ROLLING : 0);
@@ -1459,6 +1487,26 @@ static int draw_scene_now(int field, int talking) {
     if (m == 54) return 2;
     return 0;
 }
+/* a crested door (map object 145, the Temple of the Ocean King) taken up close: its state +8 is 2 idle, 10 while the
+ * camera is on it and it waits for the crest to be drawn on the touch screen in one stroke, 11 reading it. The game
+ * holds the field meanwhile (halted), so the map's pen never came up and Action only tapped the door (reported) */
+static int msg_waiting(void);
+static int crest_door(void) {
+    if (!g_single || !course_is("dngn_main")) return 0;
+    u32 mgr = rd32(0x027E0F68u);
+    if (!in_ram(mgr)) return 0;
+    float px, pz; player_pos(&px, &pz);
+    u32 arr = rd32(mgr + 0xC), n = rd32(mgr + 0x10);
+    for (u32 i = 0; in_ram(arr) && i < n && i < 512; i++) {
+        u32 o = rd32(arr + 4 * i);
+        if (!in_ram(o) || rd32(o + 8) != 11 || mapobj_type(o) != 145) continue;
+        float dx = q12(rd32(o + 0x18)) - px, dz = q12(rd32(o + 0x20)) - pz;
+        if (dx * dx + dz * dz > 16) continue;
+        u32 mp = msg_proc();
+        return !(mp && msg_waiting());   /* (not while its message is up: Action turns that page) */
+    }
+    return 0;
+}
 static int map_screen(void) { return g_single && !strcmp(single_context(), "map"); }
 /* the map's tool buttons: the two topmost things in its left column */
 static void toggle_tool(void) {
@@ -1680,6 +1728,8 @@ static int map_pen(u16 *keys, int *touch, int *tx, int *ty, AssistInput *in, Ass
     }
     if (in->roll && !prev->roll) {
         if (g_pen.line) g_pen.line = 0;
+        else if (g_draw_kind == 4) tap(g_pen.x, g_pen.y);   /* (a crested door: any touch is read as the try; a dot
+                                                            * fails, the game says so and hands Link back) */
         else map_back_tap();
         return 0;
     }
@@ -1969,7 +2019,8 @@ static void grab_start(float x, float y);
 static void tap_cand(const Cand *c) {
     float sx, sy;
     world_screen(c->x, c->y + (c->verb == V_SPEAK || c->verb == V_CHECK ? 0.6f : 0.35f), c->z, &sx, &sy);
-    if (c->verb == V_GRAB) { pen_up_first(); grab_start(sx, sy); return; }
+    if (c->verb == V_GRAB && c->mt != 71) { pen_up_first(); grab_start(sx, sy); return; }   /* (a pull handle is taken hold of by
+                                                                                              * a tap: held, the pen kept Link from it) */
     tap(sx, sy);
 }
 
@@ -2006,10 +2057,28 @@ static int act_holding(const AssistInput *in, int talking) {   /* does the stick
  * the stylus stays on the thing and slides the way it should go; lifting it lets go.
  * Here the pen stays down from the moment Link grabs; the stick slides it from the
  * grab point (slowly: a fast pen is a sword stroke), Action or Roll lets go. */
-static struct { int on, frames, away; float ax, ay, px, py; } g_grab;
+static struct { int on, frames, away, pull, leave, seen; float ax, ay, px, py; } g_grab;
+/* A pull handle (map object 71), once Link holds it, shows an arrow button on the touch screen (a 32 x 32 frame of
+ * tile 297, palette 10, priority 3, round the arrow, tile 293); each touch on it pulls the handle further out (held,
+ * it keeps pulling) and the door it works opens. The port held the pen on the handle instead, so Link stood holding
+ * it and nothing happened, with a Phantom on the way (reported, ToOK B2). Its middle, or 0. */
+static int pull_arrow(float *x, float *y) {
+    int e = gpu_a_on_top() ? 1 : 0, n = 0, x0 = 999, y0 = 999, x1 = -999, y1 = -999;
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        if ((o[1] & 3) == 2 || (((o[4] | o[5] << 8) & 0x3FF) != 297) || ((o[5] >> 4) != 10)) continue;
+        int sx = (o[2] | o[3] << 8) & 0x1FF, sy = o[0];
+        if (sx >= 256) sx -= 512;
+        if (sy >= 192) sy -= 256;
+        n++; if (sx < x0) x0 = sx; if (sy < y0) y0 = sy; if (sx + 16 > x1) x1 = sx + 16; if (sy + 8 > y1) y1 = sy + 8;
+    }
+    if (n < 2 || x1 - x0 > 48 || y1 - y0 > 48) return 0;
+    *x = (x0 + x1) * 0.5f; *y = (y0 + y1) * 0.5f;
+    return 1;
+}
 static void grab_start(float x, float y) {
     script_clear();   /* holding takes over the pen */
-    g_grab.on = 1; g_grab.frames = 0; g_grab.away = 0;
+    g_grab.on = 1; g_grab.frames = 0; g_grab.away = 0; g_grab.pull = 0; g_grab.leave = 0; g_grab.seen = 0;
     g_grab.ax = g_grab.px = x; g_grab.ay = g_grab.py = y;
 }
 
@@ -2208,6 +2277,31 @@ int g_free_cam;
 static float g_fc_yaw, g_fc_h, g_fc_w;   /* orbit (radians), lower-closer -1 .. higher-farther 1, weight */
 static int g_fc_ctrl = -1;               /* the camera's controller in play (+0x160) */
 void f_ov000_02087040_orig(Cpu *c);
+/* WIDESCREEN CULLING: actors ask whether they are in view before drawing (and some
+ * before moving): ov000 0207a168 -> 02088014, a sphere (Actor +0xa4: centre, radius)
+ * against the camera's four side planes, kept in camera space at +0x10c as {nx, ny, nz,
+ * d} x 4 (top, bottom, then the two sides; d 0, the planes pass through the eye). The
+ * camera rebuilds them from the DS's 4:3 view each game frame (02087070, called through its
+ * vtable right after its update, 0208dea4), so things in the widescreen picture's sides
+ * counted as off screen and were skipped or popped in. After that the two side planes are
+ * turned out to the wide picture's edges (tan of the half angle times its width / 256); top
+ * and bottom stay. PH_NOWIDECULL=1 leaves the DS's. */
+void f_ov000_02087070_orig(Cpu *c);
+void hle_camera_planes(Cpu *c) {   /* (ov000 02087070, the camera's vfunc +0x20, run right after its update: recomp/hle.txt) */
+    u32 cam = c->r[0];
+    f_ov000_02087070_orig(c);
+    static int off = -1; if (off < 0) off = getenv("PH_NOWIDECULL") != NULL;
+    int wide3d_ext(void); int ext = wide3d_ext();
+    if (off || !g_game_ph || ext <= 0 || !in_ram(cam)) return;
+    float k = (256.0f + 2.0f * ext) / 256.0f;
+    for (int p = 0; p < 2; p++) {
+        u32 a = cam + 0x10C + 16 * (2 + p);
+        s32 nx = (s32)rd32(a), ny = (s32)rd32(a + 4), nz = (s32)rd32(a + 8);
+        if (ny != 0 || nz >= 0 || nx == 0) return;   /* (not the layout known) */
+        float t = (float)-nz / (float)abs(nx) * k, cs = 4096.0f / sqrtf(1.0f + t * t);
+        wr32(a, (u32)(s32)lroundf(nx > 0 ? cs : -cs)); wr32(a + 8, (u32)(s32)lroundf(-t * cs));
+    }
+}
 void hle_camera_update(Cpu *c) {
     u32 cam = c->r[0];
     f_ov000_02087040_orig(c);
@@ -2392,6 +2486,7 @@ static void sea_cannon(float px, float pz, int targets_only) {
     if (bx > 220 && by > 74 && by < 140) bx = 219;
     if (best < 1e9f) tap(fminf(fmaxf(bx, 4), 251), fminf(fmaxf(by, 4), 170));
 }
+static int g_sea_lock;   /* the camera is on a sea creature (sea_frame) */
 static void sea_frame(const AssistInput *in, const AssistInput *prev, u32 ship) {
     float px = q12(rd32(ship + 0x14)), pz = q12(rd32(ship + 0x1C));
     /* camera: the right stick turns it round the ship; once let go it drifts back
@@ -2402,11 +2497,27 @@ static void sea_frame(const AssistInput *in, const AssistInput *prev, u32 ship) 
     else if (++g_sea.idle > 90 && q12(rd32(ship + 0x78)) > 0.01f) g_sea_yaw *= 0.97f;
     {   /* the camera follows behind the ship (see hle_sea_camera) */
         float want = (float)rd16(ship + 0x8C) * (6.2831853f / 65536.0f) + 3.14159265f;
+        /* a sea creature the ship has to sail round (the one off Molida that comes with the Sun Key, actor LOND: its
+         * body is the one up out of the water): the camera looks past the ship at it, so the stick's left and right
+         * circle it and the cannon has it in front. Following the ship's heading kept turning the view away from it
+         * while sailing round it ("like I was fighting the camera", a playtest) */
+        {   u32 am = rd32(G_ACTOR_MGR); float best = 900.0f, bx = 0, bz = 0; int got = 0;
+            int n = in_ram(am) ? rd16(am) : 0; u32 tab = n ? rd32(am + 0x10) : 0;
+            for (int i = 0; i < n && i < 512 && in_ram(tab); i++) {
+                u32 a = rd32(tab + 4 * i);
+                if (!in_ram(a) || !rd8(a + 0x118) || !rd8(a + 0x11A) || rd32(a + 4) != 0x4C4F4E44u) continue;   /* 'LOND' */
+                if (q12(rd32(a + 0x4C)) < 0.8f) continue;   /* (the body stands up out of the sea) */
+                float dx = q12(rd32(a + 0x48)) - px, dz = q12(rd32(a + 0x50)) - pz, d2 = dx * dx + dz * dz;
+                if (d2 < best) { best = d2; bx = dx; bz = dz; got = 1; }
+            }
+            if (got && best > 1.0f) want = atan2f(bx, bz) + 3.14159265f;
+            g_sea_lock = got;
+        }
         if (!g_sea_follow_on) { g_sea_follow = want; g_sea_follow_on = 1; }
         float d = want - g_sea_follow;
         while (d > 3.14159265f) d -= 6.2831853f;
         while (d < -3.14159265f) d += 6.2831853f;
-        g_sea_follow += d * 0.06f;
+        g_sea_follow += d * (g_sea_lock ? 0.12f : 0.06f);
         while (g_sea_follow > 6.2831853f) g_sea_follow -= 6.2831853f;
         while (g_sea_follow < 0) g_sea_follow += 6.2831853f;
     }
@@ -2613,6 +2724,17 @@ static void gimmick_frame(AssistInput *in, int talking, int touch_2d) {
     }
     if (m >= 0 && dialogue_rule_mentions(f, m, "lid")) g_lid_hint = 3600;
     if (g_lid_hint > 0) g_lid_hint--;
+    {   /* the sun crest on the Temple of the Ocean King's tablet (B8, map object 143): touched, the tablet's close-up
+         * (touch mode 55) offers the Sea Chart; with the Southwestern chart open (modes 44, then 4) closing the lid
+         * presses the crest onto it. Ciela's hint (kaitei 107, with the lid rule) may never have come up, so nothing
+         * said that the lid keys do it (reported): from the close-up until the chart is put away the prompt shows */
+        static int tablet, field_n;
+        u32 ui = rd32(0x027E077C);
+        if (ui == 55 && course_is("dngn_main")) tablet = 1;
+        field_n = ui == 1 ? field_n + 1 : 0;   /* (the chart opens through modes 44, 45, 3, 4: back in the field for a while ends it) */
+        if (field_n > 30 || !course_is("dngn_main")) tablet = 0;
+        if (tablet && (ui == 55 || ui == 44 || ui == 4) && g_lid_hint < 2) g_lid_hint = 2;
+    }
     (void)touch_2d;   /* the prompt shows only with the map up (single.c) */
     int a = in->action;
     if (g_mic.frames > 0 && !(talking && msg_waiting())) {
@@ -2868,8 +2990,101 @@ void assist_remark_box_hide(void) {
     else for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
 }
 
+/* Sun shadows (gl3d.c, Settings > Display > Sun shadows): at sea PH steers the sun. A fixed direction in the world (from the
+ * left and a little from behind the camera, high: shadows fall to the right and a little away; PH_SUNW=x,y,z) is
+ * turned into the camera's space with the game's camera (+0x1C rotation) and then into clip space with its lens
+ * (+4 half field of view, +8 aspect): x / (aspect tan), y / tan, w = -z. So shadows stay put in the world when the
+ * camera turns (at sea, the free camera). Their reach is 1.7 times the camera's distance to the point it looks at. */
+static void sun_frame(void) {
+    extern float g_sun_clip[3], g_sun_reach; extern int g_sun_game;
+    /* (on land Spirit Tracks' own sun, gl3d.c's default, chosen after comparing the two; at sea this one) */
+    int sea = g_game_ph && (course_sea() || course_is("sea_salvage") || course_is("sea_fishing") || course_is("sea_minigame"));
+    u32 cam = sea ? camera() : 0;
+    if (!cam) { g_sun_game = 0; return; }
+    static float w[3] = {2, 0, 0};
+    if (w[0] > 1) { const char *e = getenv("PH_SUNW"); float a = 0.72f, b = -1.0f, c = -0.22f;
+                    if (e) sscanf(e, "%f,%f,%f", &a, &b, &c);
+                    float n = sqrtf(a * a + b * b + c * c); w[0] = a / n; w[1] = b / n; w[2] = c / n; }
+    float v[3];
+    for (int j = 0; j < 3; j++) {
+        v[j] = 0;
+        for (int i = 0; i < 3; i++) v[j] += q12(rd32(cam + 0x1C + 12 * i + 4 * j)) * w[i];
+    }
+    float t = tanf((float)(s16)rd16(cam + 4) * (6.2831853f / 65536.0f)), asp = q12(rd32(cam + 8));
+    if (t <= 0.01f || asp <= 0.01f) { g_sun_game = 0; return; }
+    g_sun_clip[0] = v[0] / (asp * t); g_sun_clip[1] = v[1] / t; g_sun_clip[2] = -v[2];
+    float d = 0;
+    for (int i = 0; i < 3; i++) { float k = q12(rd32(cam + 0x26C + 4 * i)) - q12(rd32(cam + 0x260 + 4 * i)); d += k * k; }
+    d = sqrtf(d);
+    g_sun_reach = d > 1 && d < 500 ? d * 1.7f : 0;
+    g_sun_game = 1;
+}
+
+/* Item icons from the game's 3D models (itemicons.c, Settings > Display > Item icons): the DS's own item pictures
+ * on the touch screen (the Items bar, the item button) are found by what they look like (a hash of the sprite's
+ * picture: each item's icon is one sprite), hidden, and single.c draws the model's picture in their place. The
+ * table pairs each picture with its item's model and the turn that poses the model like the DS's drawing. */
+typedef struct { u64 hash; const char *model; float yaw, pitch, roll, fit; } IconPose;
+static const IconPose k_icon_poses[] = {
+#include "itemicons_ph.inc"
+};
+IconHit g_icon_hits[ICON_HITS_MAX]; int g_icon_nhits; IconHit g_icon_over[ICON_HITS_MAX]; int g_icon_nover;
+static void icons_frame(void) {
+    extern int g_item_icons; extern u32 g_obj_hide[2][4];
+    static int dump = -1; if (dump < 0) dump = getenv("PH_ICONDUMP") != NULL;
+    { static int e = -2; if (e == -2) { const char *v = getenv("PH_ITEMICONS"); e = v ? atoi(v) : -1; if (e >= 0) g_item_icons = e; } }
+    g_icon_nhits = 0; g_icon_nover = 0;
+    if (!g_game_ph || (!g_item_icons && !dump)) return;
+    int e = gpu_a_on_top() ? 1 : 0;
+    int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
+    static u32 img[64 * 64];
+    for (int i = 0; i < 128 && g_icon_nhits < ICON_HITS_MAX; i++) {
+        int x0, y0, x1, y1;
+        if (!gpu2d_obj_tight(e, i, &x0, &y0, &x1, &y1)) continue;
+        int tw = x1 - x0, th = y1 - y0;
+        if (tw < 8 || th < 8 || tw > 32 || th > 32) continue;
+        int w, h;
+        if (!gpu2d_obj_image(e, i, img, 64, 64, &w, &h)) continue;
+        u64 hh = 1469598103934665603ull;
+        for (int k = 0; k < w * h; k++) { u32 c = img[k] >> 24 ? img[k] : 0; hh = (hh ^ c) * 1099511628211ull; }
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x = (o[2] | (o[3] & 1) << 8); if (x >= 256) x -= 512;
+        int y = o[0]; if (y >= 192) y -= 256;
+        if (dump && g_frames % 30 == 0) fprintf(stderr, "[iconhash] 0x%016llxull obj %d at %d,%d tight %d,%d-%d,%d (%dx%d) f%llu\n", (unsigned long long)hh, i, x, y, x0, y0, x1, y1, w, h, (unsigned long long)g_frames);
+        if (!g_item_icons) continue;
+        for (size_t k = 0; k < sizeof k_icon_poses / sizeof k_icon_poses[0]; k++) {
+            if (k_icon_poses[k].hash != hh) continue;
+            IconHit *t = &g_icon_hits[g_icon_nhits++];
+            t->engine = e; t->obj = i; t->x = x + x0; t->y = y + y0; t->w = tw; t->h = th; t->pose = (int)k;
+            t->model = k_icon_poses[k].model; t->yaw = k_icon_poses[k].yaw; t->pitch = k_icon_poses[k].pitch; t->roll = k_icon_poses[k].roll; t->fit = k_icon_poses[k].fit;
+            g_obj_hide[e][i >> 5] |= 1u << (i & 31);
+            break;
+        }
+    }
+    /* what the DS draws over an item's picture (the count of bombs and arrows): drawn again over the model */
+    g_icon_nover = 0;
+    for (int i = 0; i < 128 && g_icon_nhits && g_icon_nover < ICON_HITS_MAX; i++) {
+        int x0, y0, x1, y1, hit = 0;
+        for (int k = 0; k < g_icon_nhits; k++) if (g_icon_hits[k].obj == i) hit = 1;
+        if (hit || !gpu2d_obj_tight(e, i, &x0, &y0, &x1, &y1) || x1 - x0 > 16 || y1 - y0 > 16) continue;
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        int x = (o[2] | (o[3] & 1) << 8); if (x >= 256) x -= 512;
+        int y = o[0]; if (y >= 192) y -= 256;
+        for (int k = 0; k < g_icon_nhits; k++) {
+            const IconHit *t = &g_icon_hits[k];
+            if (x + x1 <= t->x || x + x0 >= t->x + t->w || y + y1 <= t->y || y + y0 >= t->y + t->h) continue;
+            if (i > t->obj) continue;   /* (a later sprite is drawn under it on the DS: the slot behind it) */
+            IconHit *v = &g_icon_over[g_icon_nover++];
+            memset(v, 0, sizeof *v); v->engine = e; v->obj = i; v->x = x; v->y = y;
+            g_obj_hide[e][i >> 5] |= 1u << (i & 31);
+            break;
+        }
+    }
+}
+
 static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     (void)ext;
+    sun_frame();
     mapobj_frame();
     locate_link();
     if (*touch) { g_ring = 0; g_prompt_on = 0; g_appr.on = 0; g_act.on = 0; }   /* the mouse / pointer: no focus ring, no prompts */
@@ -2973,6 +3188,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
             }
             if (any && *touch && *tx >= 104 && *tx < 152 && *ty >= 164) *touch = 0;
         }
+        icons_frame();
         assist_remark_box_hide();
         /* a dungeon's small keys: the DS shows them at the bottom right of the map screen
          * (a small one per key, and for a while after one is picked up a large one, all one
@@ -3145,7 +3361,8 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         float sx, sy;
         if (g_grab.on) {
             float px, pz; player_pos(&px, &pz);
-            if (link_state() == 2 && world_screen(px, q12(rd32(G_PLAYER_POS + 4)) + 2.1f, pz, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = "Let go"; }
+            float ax, ay; int arrow = pull_arrow(&ax, &ay);
+            if ((link_state() == 2 || (arrow && link_state() == 3)) && world_screen(px, q12(rd32(G_PLAYER_POS + 4)) + 2.1f, pz, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = arrow ? "Pull|Let go" : "Let go"; }
         } else if (carrying()) {
             float px, pz, gx, gy, gz; player_pos(&px, &pz);
             if (gem_pedestal(&gx, &gy, &gz)) { if (world_screen(gx, gy + 1.3f, gz, &sx, &sy)) { g_prompt_x = sx; g_prompt_y = sy; g_prompt_verb = "Place"; } }
@@ -3180,18 +3397,31 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     if (field && !talking && !g_grab.on && !letting_go && g_nscript && g_prev_touch && !*touch && link_state() == 2 && !carrying() && !g_hg_phase) {   /* (not the hourglass's eight) */
         script_clear(); grab_start((float)g_prev_tx, (float)g_prev_ty);
     }
+    {   /* holding a pull handle (its arrow is up): its own hold, whichever tap took it */
+        float ax, ay;
+        if (field && !talking && !g_grab.on && !letting_go && !*touch && (link_state() == 2 || link_state() == 3) && pull_arrow(&ax, &ay)) { script_clear(); grab_start(ax, ay); }
+    }
     if (g_grab.on) {
         int st = link_state();
         g_grab.frames++;
         if (st == 2 || st == 3) g_grab.away = 0; else g_grab.away++;
+        float arx = 0, ary = 0; int arrow = !*touch && field && pull_arrow(&arx, &ary);
+        float sm = sqrtf(in.walk_x * in.walk_x + in.walk_y * in.walk_y), toward = 0;
+        if (arrow && sm > 0.3f) {
+            float ux = arx - g_lsx, uy = ary - g_lsy, ul = sqrtf(ux * ux + uy * uy);
+            if (ul > 1) toward = (in.walk_x * ux + in.walk_y * uy) / (sm * ul);
+        }
+        /* a pull handle: the stick pushed well away from the arrow for a moment lets go too (the way out) */
+        if (arrow && sm > 0.6f && toward < 0.3f) g_grab.leave++; else g_grab.leave = 0;
         int let_go = *touch || !field || talking || carrying() ||
-                     (in.action && !prev.action && g_grab.frames > 8) || (in.roll && !prev.roll) ||
+                     (in.action && !prev.action && g_grab.frames > 8 && !arrow) || (in.roll && !prev.roll) ||
+                     g_grab.leave > 6 ||
                      (g_grab.frames > 45 && g_grab.away > 8);
         if (let_go) {
             g_grab.on = 0;
             /* lifting the pen isn't enough: the game lets go on a fresh touch
              * somewhere else, so tap a spot just behind Link, to one side */
-            if (!*touch && field && !talking && st == 2 && !carrying()) {
+            if (!*touch && field && !talking && (st == 2 || (g_grab.seen && st == 3)) && !carrying()) {
                 float dx = g_lsx - g_grab.ax, dy = g_lsy - g_grab.ay, d = sqrtf(dx * dx + dy * dy);
                 if (d < 1) { dx = 0; dy = 1; d = 1; }
                 /* to the side (a tap behind him is read as a pull), well clear of both */
@@ -3208,6 +3438,27 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
             if (!*touch) { g_prev_touch = 0; }
             g_assist_mic = mic_value(&in);
             return;   /* the pen comes up this frame */
+        }
+        if (arrow) g_grab.seen = 1;
+        if (!arrow && g_grab.seen) {   /* (a pull handle: between its arrows, or let go by the game: the pen stays up) */
+            if (g_grab.away > 8) g_grab.on = 0;
+            *touch = 0;
+            g_assist_mic = mic_value(&in);
+            prev = in;
+            g_prev_touch = 0;
+            return;
+        }
+        if (arrow) {   /* a pull handle held: Action (or the stick the arrow's way) touches the arrow; otherwise the pen is up */
+            int want = in.action || toward > 0.6f;
+            if (want && g_grab.pull == 0) g_grab.pull = 3;   /* (a lift first: a new touch, not a drag from the handle) */
+            if (!want) g_grab.pull = 0;
+            int down = want && g_grab.pull < 0;
+            if (want && g_grab.pull > 0 && --g_grab.pull == 0) g_grab.pull = -1;
+            *touch = down; *tx = (int)lroundf(arx); *ty = (int)lroundf(ary);
+            g_assist_mic = mic_value(&in);
+            prev = in;
+            g_prev_touch = *touch; g_prev_tx = *tx; g_prev_ty = *ty;
+            return;
         }
         /* the stick slides the pen from the grab point, at most 3 px a frame */
         float wx = in.walk_x, wy = in.walk_y, m = sqrtf(wx * wx + wy * wy);
@@ -3490,8 +3741,9 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
             return;
         }
     }
-    g_draw_kind = draw_scene_now(field, talking);
-    int pen_on = field && !talking && (map_screen() || g_draw_kind);
+    int door = field && crest_door();
+    g_draw_kind = door ? 4 : draw_scene_now(field, talking);   /* (4: a crested door; it has no Back of its own) */
+    int pen_on = field && (door || (!talking && (map_screen() || g_draw_kind)));
     if (*touch) g_pen.on = 0;   /* the mouse draws itself */
     else if (!pen_on) { g_pen.on = 0; g_pen.line = 0; }
     if (!*touch && pen_on) {
@@ -3620,7 +3872,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                             g_appr.wx = c.x + sgn * qx * 1.3f + c.front_x * 0.4f; g_appr.wz = c.z + sgn * qz * 1.3f + c.front_z * 0.4f;
                         }
                     } else act_tap(&c);
-                } else if (c.verb == V_GRAB) {
+                } else if (c.verb == V_GRAB && c.mt != 71) {   /* (a pull handle: a tap, the game walks Link to it) */
                     /* blocks are held from the middle of a face: line up first */
                     float rx = px - c.x, rz = pz - c.z;
                     float fx = fabsf(rx) > fabsf(rz) ? (rx > 0 ? 1.0f : -1.0f) : 0, fz = fx ? 0 : (rz > 0 ? 1.0f : -1.0f);
@@ -3824,8 +4076,8 @@ int assist_target_text(char *out, int n) {
             u32 o = rd32(arr + 4 * i);
             if (!in_ram(o)) continue;
             float x = q12(rd32(o + 0x18)), z = q12(rd32(o + 0x20));
-            if (fabsf(x - px) + fabsf(z - pz) < 4) k += snprintf(out + k, (size_t)(n - k), " [T%d %.1f,%.1f]", mapobj_type(o), x, z);
-            else if (getenv("PH_OBJALL")) k += snprintf(out + k, (size_t)(n - k), " [T%d %.1f,%.1f]", mapobj_type(o), x, z);   /* (tests: every object) */
+            if (fabsf(x - px) + fabsf(z - pz) < 4) k += snprintf(out + k, (size_t)(n - k), getenv("PH_OBJALL") ? " [T%d %.1f,%.1f s%u]" : " [T%d %.1f,%.1f]", mapobj_type(o), x, z, rd32(o + 8));
+            else if (getenv("PH_OBJALL")) k += snprintf(out + k, (size_t)(n - k), " [T%d s%u %.1f,%.1f]", mapobj_type(o), rd32(o + 8), x, z);   /* (tests: every object, its state) */
             else if (getenv("PH_TGTALL")) {   /* (tests: every readable object on the map, with its facing) */
                 int t = mapobj_type(o);
                 if (t == 31 || t == 35 || t == 148) k += snprintf(out + k, (size_t)(n - k), " [T%d %.2f,%.2f,%.2f a%d %08x]", t, x, q12(rd32(o + 0x1C)), z, rd8(o + 0x2E) & 15, o);

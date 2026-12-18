@@ -196,6 +196,14 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern u32 g_3d_serial; reply("ok %u %llu", g_3d_serial, (unsigned long long)g_frames);
         } else if (!strcmp(cmd, "framerate")) {   /* framerate N: Settings > Display > Frame rate (interp3d.h; 0 off, 1 = 60, 2 = 120 ...) */
             extern int g_frame_rate; g_frame_rate = atoi(a1); reply("ok %d", g_frame_rate);
+        } else if (!strcmp(cmd, "sun")) {   /* sun 0|1: Settings > Display > Sun shadows */
+            extern int g_sun_shadows; g_sun_shadows = atoi(a1); reply("ok %d", g_sun_shadows);
+        } else if (!strcmp(cmd, "hd2dstyle")) {   /* hd2dstyle 0|1|2|3: the 2D filter's scaler (HD, xBR 4x, HQ4x, Crisp) */
+            extern int g_hd2d_style; g_hd2d_style = atoi(a1); reply("ok %d", g_hd2d_style);
+        } else if (!strcmp(cmd, "hd2d")) {   /* hd2d 0|1|2: Settings > Display > 2D filter (off, all, all but the HUD) */
+            extern int g_hd2d; g_hd2d = atoi(a1); reply("ok %d", g_hd2d);
+        } else if (!strcmp(cmd, "tfwait")) {   /* tfwait: texture filter jobs still in the background (tests run frames until 0) */
+            extern int texfilter_waiting(void); reply("ok %d", texfilter_waiting());
         } else if (!strcmp(cmd, "texfilter")) {   /* texfilter N: Settings > Display > Texture filter (texfilter.h TF_*) */
             extern int g_tex_filter; g_tex_filter = atoi(a1); extern const char *gl3d_info(void); reply("ok %d %s", g_tex_filter, gl3d_info());
         } else if (!strcmp(cmd, "watch")) {   /* watch HEX [LOG]: log ARM9 writes to that main-RAM word (mem9.c), and the log level */
@@ -410,6 +418,8 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern int g_tok_timer_hud; g_tok_timer_hud = atoi(a1); reply("ok");
         } else if (!strcmp(cmd, "sailspeed")) {   /* sailspeed PERCENT: the settings menu's sailing speed */
             extern int g_sail_speed; g_sail_speed = atoi(a1); reply("ok");
+        } else if (!strcmp(cmd, "trainspeed")) {   /* trainspeed N: Gameplay > Train speed, percent (100 / 150 / 200) */
+            extern int g_train_speed; g_train_speed = atoi(a1); reply("ok");
         } else if (!strcmp(cmd, "freecam")) {   /* freecam 0|1: the free camera setting (test) */
             extern int g_free_cam; g_free_cam = atoi(a1) ? 1 : 0;
             reply("ok freecam %d", g_free_cam);

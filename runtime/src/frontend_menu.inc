@@ -85,6 +85,7 @@ static void settings_apply(void) {
     g_sea_cam_speed = setting_int("sea_camera_speed", 100);
     g_keep_chart = setting_int("route_chart_on_leaving_port", 0);
     g_sail_speed = clampi(setting_int("sailing_speed", 100), 100, 200);
+    { extern int g_train_speed; g_train_speed = clampi(setting_int("train_speed", 100), 100, 200); }
     g_free_cam = setting_int("free_camera", 0) ? 1 : 0;
     g_tok_timer_hud = setting_int("ocean_king_timer_hud", 0);
     g_text_speed = clampi(setting_int("text_speed", 0), 0, 2);
@@ -92,6 +93,12 @@ static void settings_apply(void) {
     g_gl3d = setting_int("renderer_gpu", 1);
     g_hd_scale = clampi(setting_int("3d_resolution", 2), 1, hd_max());
     { extern int g_tex_filter; g_tex_filter = clampi(setting_int("texture_filter", 0), 0, TF_COUNT - 1); }
+    { extern int g_hd2d; g_hd2d = clampi(setting_int("filter_2d", 0), 0, 2); }
+    { extern int g_hd2d_style; g_hd2d_style = clampi(setting_int("filter_2d_style", 0), 0, 3); }
+    { extern int g_sun_shadows; g_sun_shadows = setting_int("sun_shadows", 0) != 0; }
+    { extern int g_glow; g_glow = clampi(setting_int("glow", 0), 0, 2); }
+    { extern int g_item_icons; g_item_icons = setting_int("item_icons", 0) != 0; }
+    { extern int g_text_font; g_text_font = setting_int("text_font", 0) != 0; }
     g_frame_rate = clampi(setting_int("frame_rate", 0), 0, FR_COUNT - 1);
     g_tex_packs = setting_int("texture_pack", 1);
     g_tex_dump = setting_int("dump_textures", 0);
@@ -132,12 +139,19 @@ static void settings_store(void) {
     setting_set_int("sea_camera_speed", g_sea_cam_speed);
     setting_set_int("route_chart_on_leaving_port", g_keep_chart);
     setting_set_int("sailing_speed", g_sail_speed);
+    { extern int g_train_speed; setting_set_int("train_speed", g_train_speed); }
     setting_set_int("free_camera", g_free_cam);
     setting_set_int("ocean_king_timer_hud", g_tok_timer_hud);
     setting_set_int("text_speed", g_text_speed);
     { extern int g_zelda_drawn; setting_set_int("zelda_movement", g_zelda_drawn); }
     setting_set_int("3d_resolution", g_hd_scale);
     { extern int g_tex_filter; setting_set_int("texture_filter", g_tex_filter); }
+    { extern int g_hd2d; setting_set_int("filter_2d", g_hd2d); }
+    { extern int g_hd2d_style; setting_set_int("filter_2d_style", g_hd2d_style); }
+    { extern int g_sun_shadows; setting_set_int("sun_shadows", g_sun_shadows); }
+    { extern int g_glow; setting_set_int("glow", g_glow); }
+    { extern int g_item_icons; setting_set_int("item_icons", g_item_icons); }
+    { extern int g_text_font; setting_set_int("text_font", g_text_font); }
     setting_set_int("frame_rate", g_frame_rate);
     setting_set_int("renderer_gpu", g_gl3d);
     setting_set_int("texture_pack", g_tex_packs);
@@ -191,11 +205,11 @@ static int tab_shown(int id) { tabs_build(); for (int i = 0; i < g_ntab_ids; i++
 enum { ACT_NONE, ACT_RESUME, ACT_QUIT };
 enum {
     R_NONE,
-    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
+    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_GLOW, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
     R_VOLUME, R_MUSIC, R_SFX, R_MUTE, R_MUTEBG, R_MIC, R_MICDEV, R_MICGAIN,
     R_PAGE, R_BIND, R_RESETBINDS,
     R_PROMPTS, R_NSLAYOUT, R_DEADZONE, R_MOVEMENT, R_SEACAM, R_SEACAMSPD, R_KEYS, R_PADS, R_RUMBLE,
-    R_TEXTSPD, R_PORT, R_SAILSPD, R_TOKTIMER, R_FREECAM, R_ZELDAMOVE,
+    R_TEXTSPD, R_PORT, R_SAILSPD, R_TRAINSPD, R_TOKTIMER, R_FREECAM, R_ZELDAMOVE,
     R_BACK, R_RESUMEQ, R_SLOT, R_SAVESTATE, R_LOADSTATE, R_PROFILE, R_IMPORT, R_DEVTOOLS, R_UPDATES, R_AUTOUPDATE, R_QUIT,
     R_GOTO, R_GIVE, R_REFILL, R_EQUIP,
 };
@@ -217,8 +231,26 @@ static void menu_rows(MenuView *v) {
         ROW(R_GL3D, "3D drawn by", "The graphics card (OpenGL) is fast at high resolutions; the processor is the exact reference. If the card can't, the processor takes over.", 1, "%s",
             !g_gl3d ? "Processor" : gl3d_available() == 0 ? "Processor (no OpenGL 3.3)" : "Graphics card");
         { extern int g_tex_filter;
-          ROW(R_TEXFILTER, "Texture filter", "Smooths the 3D world's textures. xBR and HQ redraw each one 2 to 4 times larger with rounded edges. Needs the graphics card.", 1, "%s",
+          ROW(R_TEXFILTER, "Texture filter", "Smooths the 3D world's textures. xBR and HQ redraw each one 2 to 4 times larger with rounded edges; HD 4x and 6x turn its areas into smooth painted shapes. Needs the graphics card.", 1, "%s",
               k_tex_filter_names[g_tex_filter % TF_COUNT]); }
+        { extern int g_hd2d; static const char *const k_hd2d_names[3] = { "Off (as the DS)", "All", "All but the HUD" };
+          ROW(R_HD2D, "2D filter", "Redraws the 2D pictures (text boxes, menus, maps, the HUD) with the HD filter's smooth shapes. All but the HUD keeps the hearts, buttons and minimap as the DS's pixel art.", 1, "%s",
+              k_hd2d_names[g_hd2d % 3]); }
+        { extern int g_hd2d_style; static const char *const k_hd2d_styles[4] = { "HD", "xBR 4x", "HQ4x", "Crisp" };
+          ROW(R_HD2DSTYLE, "2D filter style", "How the 2D filter redraws: HD makes smooth painted shapes (as the HD texture filter); xBR rounds edges and keeps details; HQ softens edges least; Crisp gives text and outlines clean smooth edges, like the remasters.", 1, "%s",
+              k_hd2d_styles[g_hd2d_style % 4]); }
+        { extern int g_text_font;
+          ROW(R_TEXTFONT, "Text font", "The game's text (talk, signs, menus) drawn in RocknRoll One, a smooth font, at the picture's full resolution instead of the DS's small pixel font. Letters stay where the DS puts them. Text already on screen changes with the next line.", 1, "%s",
+              g_text_font ? "RocknRoll One" : "Game (DS)"); }
+        { extern int g_sun_shadows;
+          ROW(R_SUN, "Sun shadows", "A sun above and to the left casts soft shadows from everything solid (in place of the DS's round shadows under characters). Needs the graphics card.", 1, "%s",
+              g_sun_shadows ? "On" : "Off"); }
+        { extern int g_glow;
+          ROW(R_GLOW, "Glow", "Light glows: fairies, sparkles, flames, orbs and magic softly light up what is around them. Needs the graphics card.", 1, "%s",
+              g_glow == 2 ? "Strong" : g_glow ? "Soft" : "Off"); }
+        if (ph) { extern int g_item_icons;
+          ROW(R_ITEMICONS, "Item icons", "The items on the Items bar and the item button drawn from the game's own 3D models of them (shaded, outlined) instead of the DS's small pictures.", 1, "%s",
+              g_item_icons ? "3D models" : "DS pictures"); }
         ROW(R_FRAMERATE, "Frame rate", "The game draws its 3D 30 times a second; more adds pictures in between (shown 1/30 s later). With V-sync on, choose your monitor's rate.", 1, "%s",
             k_frame_rate_names[g_frame_rate % FR_COUNT]);
         ROW(R_SMOOTH, "Scaling", "Sharp keeps the DS pixels crisp in the two-screen layouts; smooth blends them.", 1, "%s", g_smooth ? "Smooth" : "Sharp");
@@ -301,7 +333,10 @@ static void menu_rows(MenuView *v) {
         ROW(R_TEXTSPD, "Text speed", "How fast messages are written out. The action button still finishes a line at once.", 1, "%s", k_text_speeds[g_text_speed % 3]);
         if (!ph) { extern int g_zelda_drawn;
             ROW(R_ZELDAMOVE, "Phantom Zelda", g_zelda_drawn ? "Default move: press the Zelda key, then steer to draw her path, as on the DS (or hold the key and steer). Let go of the stick and she walks it while you move Link." :
-                "Free move: a press of the Zelda key gives her the stick and another gives it back. For puzzles where both must move at once, use Default move.", 1, "%s", g_zelda_drawn ? "Default move" : "Free move"); }
+                "Free move: a press of the Zelda key gives her the stick and another gives it back. For puzzles where both must move at once, use Default move.", 1, "%s", g_zelda_drawn ? "Default move" : "Free move");
+            { extern int g_train_speed;
+              ROW(R_TRAINSPD, "Train speed", "How fast the Spirit Train runs in each gear on the realms' tracks (the Dark Realm and train fights keep the DS speed). Normal is the DS speed.", 1, "%s",
+                  g_train_speed >= 200 ? "Faster (2x)" : g_train_speed >= 150 ? "Fast (1.5x)" : "Normal"); } }
         if (ph) {
             ROW(R_PORT, "Leaving port", "Sail straight off (steer with the stick), or draw a route on the chart first as on the DS.", 1, "%s", g_keep_chart ? "Show the route chart" : "Sail straight off");
             ROW(R_SAILSPD, "Sailing speed", "How fast the ship crosses the sea when you sail it. Normal is the DS speed.", 1, "%s",
@@ -389,6 +424,12 @@ static int menu_change(MenuView *v, int dir) {
     case R_HDSCALE: { int m = hd_max(); g_hd_scale = (g_hd_scale - 1 + step + m) % m + 1; break; }
     case R_FRAMERATE: g_frame_rate = (g_frame_rate + step + FR_COUNT) % FR_COUNT; break;
     case R_TEXFILTER: { extern int g_tex_filter; g_tex_filter = (g_tex_filter + step + TF_COUNT) % TF_COUNT; break; }
+    case R_HD2D: { extern int g_hd2d; g_hd2d = (g_hd2d + step + 3) % 3; break; }
+    case R_HD2DSTYLE: { extern int g_hd2d_style; g_hd2d_style = (g_hd2d_style + step + 4) % 4; break; }
+    case R_SUN: { extern int g_sun_shadows; g_sun_shadows ^= 1; break; }
+    case R_GLOW: { extern int g_glow; g_glow = (g_glow + step + 3) % 3; break; }
+    case R_ITEMICONS: { extern int g_item_icons; g_item_icons ^= 1; break; }
+    case R_TEXTFONT: { extern int g_text_font; g_text_font ^= 1; break; }
     case R_GL3D: g_gl3d ^= 1; if (g_hd_scale > hd_max()) g_hd_scale = hd_max(); break;
     case R_SMOOTH: g_smooth ^= 1; break;
     case R_MINIMAP: single_set_minimap_hidden(!single_minimap_hidden()); break;
@@ -450,6 +491,7 @@ static int menu_change(MenuView *v, int dir) {
     case R_TEXTSPD: g_text_speed = (g_text_speed + step + 3) % 3; break;
     case R_PORT: g_keep_chart ^= 1; break;
     case R_SAILSPD: { int k = g_sail_speed >= 200 ? 2 : g_sail_speed >= 150 ? 1 : 0; k = (k + step + 3) % 3; g_sail_speed = k == 2 ? 200 : k == 1 ? 150 : 100; break; }
+    case R_TRAINSPD: { extern int g_train_speed; int k = g_train_speed >= 200 ? 2 : g_train_speed >= 150 ? 1 : 0; k = (k + step + 3) % 3; g_train_speed = k == 2 ? 200 : k == 1 ? 150 : 100; break; }
     case R_TOKTIMER: g_tok_timer_hud ^= 1; break;
     case R_FREECAM: g_free_cam ^= 1; break;
     case R_ZELDAMOVE: { extern int g_zelda_drawn; g_zelda_drawn ^= 1; break; }

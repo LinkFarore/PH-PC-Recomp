@@ -740,6 +740,100 @@ and the sea legend shows only the cannon. Harness: won with Action alone in abou
 camera's update stops (`g_sea_cam` stale), the stick's directions come from
 `camera()` instead.
 
+## Widescreen culling
+
+Actors ask whether they are in view before drawing, and some before moving: `ov000:0207a168` (the actor's
+`+0xa4` sphere, centre and radius) calls `02088014`, which tests the sphere against the camera's four side planes,
+kept in camera space at camera `+0x10c` as `{nx, ny, nz, d}` x 4 (top, bottom, then the two sides; `d` 0). The
+camera rebuilds them from the DS's 4:3 view on every game frame in `02087070` (its vtable `+0x20`, called by
+`0208dea4` right after the update, `+0x18`). `recomp/hle.txt` wraps it (`hle_camera_planes`, assist.c) and turns the
+two side planes out to the wide picture's edges: the half angle's tangent times `(256 + 2 * ext) / 256`. The map's
+own tile bounds were already widened (`hle_map_view_bounds`, hle_wide.c). `PH_NOWIDECULL=1` keeps the DS's planes.
+A test in Mercay: Linebeck just past the left edge counts as in view with it, off without.
+
+## Pull handles, crested doors, the sun crest tablet
+
+- Pull handle: map object 71 on a wall (ToOK B2). A tap takes hold (Link's state 3); the game then shows a 32x32
+  arrow button (frame tiles 297 palette 10, priority 3; arrow tile 293); each touch on it pulls (held, it keeps
+  pulling). assist.c `pull_arrow()`, the grab block: Action or the stick toward the arrow touches it, Roll or the
+  stick sideways lets go (a tap beside Link).
+- Crested door: map object 145; state `+8` 2 idle, 10 its message, 11 waiting for the crest (drawn on the touch
+  screen in one stroke over the door's close-up), then 19 / 14 / 16 reading and answering. While 11 the map's pen
+  is up (draw kind 4: Roll taps once, which the door reads as a try).
+- Sun crest tablet: map object 143 (B8). A tap opens its close-up (touch mode 55, buttons Back and Sea Chart);
+  the chart goes through modes 44 (the four seas), 45, 3 and 4 (one sea); closing the lid there presses the crest
+  onto the chart. The lid prompt shows from mode 55 until the field is back for half a second.
+
+## The Salvage Arm's dive
+
+The dive draws 3D on both screens in turn: the upper screen watches the ship from the surface, the lower one is
+the arm's view. A frame the game ran late swapped the screens without a new list, and single.c filed that picture
+under the other screen, so each screen's view flashed the other's. A picture is now filed only under the screen
+it was drawn for (`single_pre`). The salvage layout (`salv_view`) shows the lower view, its sides (the game builds
+the sea only as wide as the DS screen) in the deep sea's colour, the lower screen's sprites through `draw_hud`.
+
+## Sun shadows, the 2D filter and the HD texture filter (enhancements, shared with Spirit Tracks)
+
+Built in the Spirit Tracks port (its notes: `claude/twin-notes.md`), shared code: `gl3d.c` (sun shadows: a depth map
+along the sun, worked out in the polygons' clip coordinates x, y, w, which the game's camera and lens map linearly
+from the world, so parallel rays stay parallel; flat-lens polygons neither cast nor receive), `texfilter_hd.c` (the HD
+enlargement: each new pixel by a vote of the 4 x 4 texels around it), `single.c` (the 2D filter on the pictures it
+places, by role: UI or HUD) and `gl3d.c` / `single_hd2d()` for the main picture's 2D.
+
+At sea PH steers the sun (`assist.c sun_frame()`; on land the shared default is kept, chosen after a
+side-by-side comparison): a fixed world direction (`PH_SUNW=x,y,z`) through the game's camera
+rotation (+0x1C) and lens (+4 half field of view, +8 aspect) into clip space (`g_sun_clip`), so shadows stay put when
+the camera turns; and a reach (`g_sun_reach`, 1.7 times the camera's distance to its look-at point, in clip w): the
+sun's view is fitted to what lies within it, only polygons within it cast, and pixels beyond it are left lit. Fitted
+to everything, the sun's view at sea took in the sky (dark wedges across it) and the map was coarse. Tests:
+`PH_SUN=1`, `PH_HD2D=0..2`, `PH_TEXFILTER`.
+
+## Glow, item icons from the 3D models, and the Crisp 2D style (PH, shared files)
+
+**Glow** (`g_glow`, key `glow`: 0 off, 1 soft, 2 strong; graphics card only). The polygon shader has a third output
+(`g_t2`, an RGBA8 multisample attachment): in the attribute pass a polygon writes its colour weighted by
+`smoothstep(0.42, 1, luminance) * (alpha / 31)^2` with GL_MAX blending; the opaque pass writes 0 there so solid
+things in front hide a light. Only polygons whose screen box is at most 40 x 40 DS pixels and 1200 in area glow
+(sparkles, Ciela, warp lights, flames), so the sky and light shafts don't wash out. After the post pass: a
+quarter-size copy of that buffer, two separable gaussian blurs (wide, then narrow), and a pass that screen-blends
+the result onto the picture (strength 1.0, strong x1.8; `PH_GLOW`, `PH_GLOWK`).
+
+**Item icons** (`itemicons.c`, `itemicons_ph.inc`; `g_item_icons`, key `item_icons`). The item-get models
+(`Player/get/gd_*.nsbmd` / `.nsbtx`) are read from the player's ROM: NNS dictionaries, MDL0 nodes and the SBC
+program (matrix stack), materials, shapes and their display lists, TEX0 (all seven texture formats). A small
+software renderer draws a model at 3x and shrinks it: z-buffer, one light and a highlight, textures, translucent
+polygons in a second pass, a dark outline. 48 renders are cached (sizes in steps of 16). `assist.c icons_frame()`
+hashes each touch-screen sprite's picture (`gpu2d_obj_image`); a known hash (the table in `itemicons_ph.inc`:
+model and pose) hides the sprite (`g_obj_hide`) and records where it was; `single.c draw_item_icons()` draws the
+model there (1.3 x the sprite's size). Smaller sprites over an icon with a lower OAM index (the count digits) are
+hidden too and drawn again on top. Each potion has its own picture (red, purple, yellow: the bottles' contents are
+ItemManager +0xBC, u8 x2, Potion_None / Red / Purple / Yellow; ItemManager is `*0x027E0FB4`, its ammo `*(+0xB0)` u16 x11
+by equip slot: bombs 4, arrows 5, Bombchus 7; bag sizes +0xB4 / +0xB6 / +0xB8). `PH_ICONDUMP=1` prints the hashes of the touch screen's 8-32 px sprites
+(how new items are added); `PH_ICONLOG=1` logs each render's time (3-4 ms at 80 px).
+
+**Text font** (`textfont.c`; `g_text_font`, key `text_font`, `PH_TEXTFONT=1`). Every letter the game writes goes
+through NNS_G2dCharCanvasDrawChar (main 020296e0: r0 the canvas, r1 the font, r2 / r3 the place in the canvas,
+[sp] the colour, [sp+4] the character; wrapped as `hle_canvas_draw_char`, the game still draws it). The port notes
+each letter by canvas; a letter drawn over another of its canvas replaces it. A canvas is tiles (sprites in an
+OBJ 1D block, or a background) that the game shows somewhere; where, the port finds in the picture being enlarged
+(`single.c hd2d_get`, the field's main picture and the placed text boxes and menus): the letter's own pixels, read
+from the game's font in its memory (NNSG2dFont: CMAP / CWDH / CGLP, already pointers), must all be one colour
+there and most of its clear pixels another; the place where every recent letter of the canvas fits is kept and
+checked again each frame (a canvas not found is looked for again after 20 frames or new letters, and forgotten
+after 30 s). There the DS's letters are painted out of a copy of the picture (each pixel from the nearest clear
+pixels in its row), the copy is enlarged (the 2D filter's style, or kept as pixels when the filter is off), and
+RocknRoll One's letters are drawn over it, each centred on its DS letter with the DS's baseline, in the letter's
+colour (`PH_TFEM` the size in DS pixels, 12.6; `PH_TFBASE` a baseline shift). The port's own text (`draw_text`)
+draws the same letters at the game font's places. The font is RocknRoll One cut to Latin with fontTools
+(`runtime/data/fonts`), built in as `textfont_data.inc` (`tools/embed_font.py`) and drawn with stb_truetype
+(`STBTT_sqrt` mapped to `sqrtf`: a new import would move the save states' memory). `PH_TFLOG=1` logs each letter.
+
+**Crisp** (2D filter style 3, `texcrisp_scale_rect` in `texfilter_hd.c`). For each new pixel, a cubic estimate
+(half Catmull-Rom, half B-spline) of where it lies between the darkest and lightest of the 3 x 3 nearest texels;
+at an edge that goes through a smoothstep (0.3-0.7), so strokes stay sharp and even at any scale, as the
+remaster's text does; alpha the same way, see-through texels bled first. With the 2D filter on, the port's own
+font (`glyph_mask`) also sharpens its coverage at 1.75x and above and isn't snapped to whole pixels.
+
 ## The composed picture as layers
 
 In the SDL frontend the main picture (the HD field view, or the touch screen) is a

@@ -7,6 +7,8 @@
  *                     notice below): edges are found by the brightness differences around each
  *                     texel and the corners are filled along the edge's direction.
  *   HQ2x / 3x / 4x    Maxim Stepin's hqx, from runtime/third_party/hqx (LGPL 2.1 or later).
+ *   HD 4x / 6x        the port's own (texfilter_hd.c): areas become rounded shapes with clean
+ *                     edges, as in the "remastered" looks people make for these games.
  * Both see a texel's transparency as part of its colour, so the outline of a see-through
  * texture (leaves, fences, hair) is smoothed like any other edge. Before enlarging, the
  * colour of each fully see-through texel is taken from its visible neighbours: the filters
@@ -43,14 +45,15 @@
 #include "../third_party/hqx/hqx.h"
 
 const char *const k_tex_filter_names[TF_COUNT] = {
-    "Off (as the DS)", "Smooth", "xBR 2x", "xBR 3x", "xBR 4x", "HQ2x", "HQ3x", "HQ4x"
+    "Off (as the DS)", "Smooth", "xBR 2x", "xBR 3x", "xBR 4x", "HQ2x", "HQ3x", "HQ4x", "HD 4x", "HD 6x"
 };
 
 int texfilter_scale(int mode) {
     switch (mode) {
     case TF_XBR2: case TF_HQ2: return 2;
     case TF_XBR3: case TF_HQ3: return 3;
-    case TF_XBR4: case TF_HQ4: return 4;
+    case TF_XBR4: case TF_HQ4: case TF_HD4: return 4;
+    case TF_HD6: return 6;
     default: return 1;
     }
 }
@@ -216,13 +219,16 @@ static void bleed(uint32_t *p, int w, int h) {
     free(known); free(next);
 }
 
-int texfilter_run(int mode, const uint8_t *in5, int w, int h, int hard_alpha, uint8_t **out5, int *ow, int *oh) {
+typedef struct { uint32_t *src, *dst; size_t srccap, dstcap; uint8_t *res; size_t rescap; } TfBufs;   /* one set per thread */
+static int run_into(TfBufs *B, int mode, const uint8_t *in5, int w, int h, int hard_alpha, int wrap, uint8_t **out5, int *ow, int *oh) {
     int k = texfilter_scale(mode);
     if (k < 2 || w <= 0 || h <= 0) return 0;
-    static uint32_t *src, *dst; static size_t srccap, dstcap;
+    if (mode == TF_HD4 || mode == TF_HD6)   /* (big textures less, to 1024 a side: the time it takes, and the card's memory) */
+        while (k > 2 && (w > h ? w : h) * k > 1024) k--;
     size_t n = (size_t)w * h, m = n * k * k;
-    if (n > srccap) { free(src); src = malloc(n * 4); srccap = src ? n : 0; if (!src) return 0; }
-    if (m > dstcap) { free(dst); dst = malloc(m * 4); dstcap = dst ? m : 0; if (!dst) return 0; }
+    if (n > B->srccap) { free(B->src); B->src = malloc(n * 4); B->srccap = B->src ? n : 0; if (!B->src) return 0; }
+    if (m > B->dstcap) { free(B->dst); B->dst = malloc(m * 4); B->dstcap = B->dst ? m : 0; if (!B->dst) return 0; }
+    uint32_t *src = B->src, *dst = B->dst;
     if (!hard_alpha) {   /* soft see-through pictures (light beams, glows, shadows, smoke): the edge
                           * finders take each step of transparency for an edge and draw streaks;
                           * such a texture is left to the smooth sampling instead (gl3d.c) */
@@ -242,10 +248,11 @@ int texfilter_run(int mode, const uint8_t *in5, int w, int h, int hard_alpha, ui
     case TF_HQ2: hq2x_32(src, dst, w, h); break;
     case TF_HQ3: hq3x_32(src, dst, w, h); break;
     case TF_HQ4: hq4x_32(src, dst, w, h); break;
+    case TF_HD4: case TF_HD6: texhd_scale(src, w, h, k, wrap, dst); break;
     default: xbr_scale(src, w, h, k, dst); break;
     }
-    static uint8_t *res; static size_t rescap;
-    if (m * 4 > rescap) { free(res); res = malloc(m * 4); rescap = res ? m * 4 : 0; if (!res) return 0; }
+    if (m * 4 > B->rescap) { free(B->res); B->res = malloc(m * 4); B->rescap = B->res ? m * 4 : 0; if (!B->res) return 0; }
+    uint8_t *res = B->res;
     for (size_t i = 0; i < m; i++) {
         uint32_t c = dst[i], a = c >> 24;
         uint8_t *o = &res[i * 4];
@@ -258,4 +265,81 @@ int texfilter_run(int mode, const uint8_t *in5, int w, int h, int hard_alpha, ui
     }
     *out5 = res; *ow = w * k; *oh = h * k;
     return 1;
+}
+int texfilter_run(int mode, const uint8_t *in5, int w, int h, int hard_alpha, int wrap, uint8_t **out5, int *ow, int *oh) {
+    static TfBufs B;
+    return run_into(&B, mode, in5, w, h, hard_alpha, wrap, out5, ow, oh);
+}
+
+/* ---- enlarging in the background (the HD filters take 5 to 30 ms a texture; a new place
+ * brings a hundred textures, which would stop the game for a second or more) ---- */
+#include <pthread.h>
+typedef struct { uint64_t tag; int mode, w, h, hard, wrap, ow, oh; uint8_t *in, *out; } TfJob;
+#define TFQ 1024
+static TfJob g_todo[TFQ], g_done[TFQ];
+static int g_todo_r, g_todo_w, g_done_r, g_done_w;
+static pthread_mutex_t g_tfmx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_tfcv = PTHREAD_COND_INITIALIZER;
+static int g_tf_started, g_tf_busy;
+
+static void *tf_worker(void *arg) {
+    (void)arg;
+    static TfBufs B;
+    for (;;) {
+        pthread_mutex_lock(&g_tfmx);
+        while (g_todo_r == g_todo_w) pthread_cond_wait(&g_tfcv, &g_tfmx);
+        TfJob j = g_todo[g_todo_r % TFQ]; g_todo_r++; g_tf_busy = 1;
+        pthread_mutex_unlock(&g_tfmx);
+        uint8_t *o = NULL; j.out = NULL;
+        if (run_into(&B, j.mode, j.in, j.w, j.h, j.hard, j.wrap, &o, &j.ow, &j.oh)) {
+            size_t sz = (size_t)j.ow * j.oh * 4;
+            j.out = malloc(sz);
+            if (j.out) memcpy(j.out, o, sz);
+        }
+        free(j.in); j.in = NULL;
+        pthread_mutex_lock(&g_tfmx);
+        if (g_done_w - g_done_r < TFQ) g_done[g_done_w++ % TFQ] = j; else free(j.out);
+        g_tf_busy = 0;
+        pthread_mutex_unlock(&g_tfmx);
+    }
+    return NULL;
+}
+int texfilter_async(int mode, const uint8_t *in5, int w, int h, int hard_alpha, int wrap, uint64_t tag) {
+    if (texfilter_scale(mode) < 2 || w <= 0 || h <= 0) return 0;
+    pthread_mutex_lock(&g_tfmx);
+    if (!g_tf_started) {
+        pthread_t th;
+        g_tf_started = pthread_create(&th, NULL, tf_worker, NULL) == 0 ? 1 : -1;
+        (void)th;   /* (never joined; not detached either: one import less, item 76) */
+    }
+    int ok = g_tf_started == 1 && g_todo_w - g_todo_r < TFQ;
+    if (ok) {
+        uint8_t *in = malloc((size_t)w * h * 4);
+        if (!in) ok = 0;
+        else {
+            memcpy(in, in5, (size_t)w * h * 4);
+            TfJob j = { tag, mode, w, h, hard_alpha, wrap, 0, 0, in, NULL };
+            g_todo[g_todo_w++ % TFQ] = j;
+            pthread_cond_broadcast(&g_tfcv);   /* (broadcast, not signal: the program already imports it, so its import table, and the pinned memory after it, stay put) */
+        }
+    }
+    pthread_mutex_unlock(&g_tfmx);
+    return ok;
+}
+int texfilter_collect(uint64_t *tag, uint8_t **out5, int *ow, int *oh) {
+    int got = 0;
+    pthread_mutex_lock(&g_tfmx);
+    while (g_done_r < g_done_w && !got) {
+        TfJob j = g_done[g_done_r++ % TFQ];
+        if (!j.out) continue;   /* (not enlarged: the texture stays as it is) */
+        *tag = j.tag; *out5 = j.out; *ow = j.ow; *oh = j.oh; got = 1;
+    }
+    pthread_mutex_unlock(&g_tfmx);
+    return got;
+}
+int texfilter_waiting(void) {
+    pthread_mutex_lock(&g_tfmx);
+    int n = (g_todo_w - g_todo_r) + g_tf_busy + (g_done_w - g_done_r);
+    pthread_mutex_unlock(&g_tfmx);
+    return n;
 }

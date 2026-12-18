@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.9.9
+
+**New** (looks in Settings > Display, all off by default, after the "remastered" look of fan videos; they
+need the graphics card: Settings > Display > 3D drawn by: Graphics card)
+- **Sun shadows: Off, On.** The sun casts soft shadows from people, trees, cliffs, walls and enemies onto the
+  world (the DS's round shadows under people are left out while it's on). At sea the sun stays put in the world
+  as the camera turns, and the sky and the far sea are left alone.
+- **2D filter: Off, All, All but the HUD.** The game's 2D pictures (text boxes, menus, maps, the hearts, item
+  button, tabs and corner map) are redrawn with smooth rounded shapes instead of big pixels. "All but the HUD"
+  keeps the field HUD as the DS's pixel art and smooths the rest. Only the parts that change are redone.
+  Its style (Settings > Display > 2D filter style) is HD, xBR 4x, HQ4x or **Crisp**: Crisp keeps the text's
+  strokes sharp and even, like the remaster's text, and suits text and line art best. With the 2D filter on,
+  the port's own labels and prompts are drawn sharper too.
+- **Text font: Game (DS), RocknRoll One.** The game's text (talk, answers, signs, menus, the file screen) and the
+  port's own labels are drawn in RocknRoll One, a smooth font (built in, SIL Open Font License), at the picture's
+  full resolution, each letter where the DS puts its own and in its colour, so every line fits as before. Symbols
+  the font hasn't got keep the DS's drawing. Text already on screen when the setting is turned on (or when a save
+  state is loaded) changes with the next line.
+- **Glow: Off, Soft, Strong.** Small bright lights (Ciela, warp lights, sparkles, torches' flames, glowing
+  eyes) give off a soft glow. Large bright areas (the sky, light shafts) are left alone.
+- **Item icons: DS pictures, 3D models.** The Items bar and the item button show the game's own 3D models of
+  the items (the same ones Link holds up when he finds them), shaded and outlined, instead of the DS's small
+  pictures. They are drawn from your ROM when first needed; nothing is shipped with the port. So far: the
+  boomerang, bombs, bow, Bombchus, Grappling Hook, Hammer, shovel and bottles of red, purple or yellow potion (an
+  empty bottle keeps the DS picture).
+- **Texture filter: HD 4x and HD 6x.** Each texture's areas of one colour become smooth rounded shapes with clean
+  edges, its dither patterns soft blobs, its gradients stay gradients. The work runs beside the game: on entering
+  a new place the plain textures show for a moment and the HD ones replace them as they are made.
+
+**Changed**
+- Widescreen: people, enemies and other things at the sides of the wide picture are no longer treated as off
+  screen. The game skips drawing (and for some, moving) anything outside the DS's 4:3 view; that view's sides
+  are now the wide picture's edges, so things don't pop in near the sides.
+
+**Fixed**
+- Pull handles on walls (the Temple of the Ocean King's B2): Link took hold of the handle but nothing would pull
+  it. "Grab" shows over a handle; once Link holds it, Action (or pushing the stick away from the wall) pulls it,
+  and Roll, or pushing the stick sideways, lets go.
+- Crested doors (the Temple of the Ocean King): the drawing pen now comes up on the door, as on the map: the
+  stick moves it, Action held draws the crest in one stroke, Roll leaves.
+- The sun crest tablet (the Temple of the Ocean King, B8): nothing said that the sea chart is pressed onto the
+  crest by closing the lid. From the tablet's close-up a prompt says to open the Sea Chart and hold the lid
+  keys, until the chart is put away.
+- Running down and right (or down and left) and rolling opened the Items bar (or the Menu bar) instead: the
+  roll is now drawn clear of those buttons.
+- Molida's hideaway: "Open" stayed over the chest after it was opened; the book's "Read" floated over the stool
+  and Action didn't read it. Opened chests show no prompt, and a book on a desk is read from the desk.
+- The Salvage Arm: the dive flickered (the sea flashed between two views every few frames) and the wide
+  picture's sides showed bare light blue panels. The dive is now one steady view with the deep sea's colour at
+  its sides, with the arm's hearts and its depth line.
+- Fishing was shown at the DS's resolution on every other frame (it looked blurrier than the rest of the game);
+  it now stays at your 3D resolution.
+- The sea creature off Molida (after the Sun Key): the camera kept turning away from it while sailing round it.
+  It now looks past the ship at the creature, so the stick's left and right circle it and the cannon has it in
+  front.
+
+**Save states:** states from 0.9.8 and earlier don't load in this version (the game code changed for the
+widescreen view). Your in-game saves are fine.
+
 ## 0.9.8
 
 **New**

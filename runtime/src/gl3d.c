@@ -45,6 +45,7 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
     (void)slot; (void)lo; (void)W; (void)ext; (void)mk; (void)bl; (void)w; (void)h; (void)scale; return 0;
 }
 const u32 *glshow_hd_pixels(int *w, int *h) { (void)w; (void)h; return NULL; }
+int g_sun_shadows; float g_sun_clip[3], g_sun_reach; int g_sun_game; int g_glow;
 int gl3d_fetch(int slot, u16 *out, u8 *out_alpha, int stride, int *w, int *S, int *ext) { (void)slot; (void)out; (void)out_alpha; (void)stride; (void)w; (void)S; (void)ext; return 0; }
 int gl3d_fetch_ds(int slot, int x, int y, int w, int h, u32 *out, size_t cap, int *S_out) { (void)slot; (void)x; (void)y; (void)w; (void)h; (void)out; (void)cap; (void)S_out; return 0; }
 u64 g_hd_cpu_used;
@@ -113,19 +114,24 @@ static const char *k_poly_vs =
     "layout(location=0) in vec4 a_pos;\n"     /* screen x, y (DS pixels), depth, w */
     "layout(location=1) in vec3 a_col;\n"
     "layout(location=2) in vec2 a_st;\n"
+    "layout(location=3) in vec3 a_pp;\n"     /* the vertex before the divide (clip x, y, w): the sun's shadows are worked out there */
     "uniform vec2 u_size;\n"
-    "out vec3 v_col; out vec2 v_st; noperspective out float v_z;\n"
+    "uniform int u_light; uniform vec4 u_lm[3];\n"   /* the sun's view (the shadow map's pass) */
+    "out vec3 v_col; out vec2 v_st; noperspective out float v_z; out vec3 v_pp;\n"
     "void main() {\n"
     "  float w = max(a_pos.w, 1.0);\n"
-    "  v_col = a_col; v_st = a_st; v_z = a_pos.z;\n"
+    "  v_col = a_col; v_st = a_st; v_z = a_pos.z; v_pp = a_pp;\n"
+    "  if (u_light != 0) { vec4 p = vec4(a_pp, 1.0); gl_Position = vec4(dot(u_lm[0], p), dot(u_lm[1], p), dot(u_lm[2], p), 1.0); return; }\n"
     "  gl_Position = vec4((a_pos.x / u_size.x * 2.0 - 1.0) * w, (a_pos.y / u_size.y * 2.0 - 1.0) * w, 0.0, w);\n"
     "}\n";
 
 static const char *k_poly_fs =
     "#version 330 core\n"
-    "in vec3 v_col; in vec2 v_st; noperspective in float v_z;\n"
+    "in vec3 v_col; in vec2 v_st; noperspective in float v_z; in vec3 v_pp;\n"
     "layout(location=0) out vec4 o0;\n"
     "layout(location=1) out vec4 o1;\n"
+    "layout(location=2) out vec4 o2;\n"   /* light that glows (the glow pass): see-through polygons' bright colours */
+    "uniform float u_glowlo, u_glowon;\n"
     "uniform usampler2D u_tex;\n"
     "uniform int u_pass;\n"     /* 0 opaque, 1 blend, 2 fill empty, 3 attributes, 4 stencil only, 5 replace */
     "uniform int u_mode, u_alpha, u_polyid, u_fmt, u_wrap, u_disp, u_aref, u_wbuf, u_zbias, u_nofog, u_S, u_nedge;\n"
@@ -135,6 +141,16 @@ static const char *k_poly_fs =
     "uniform int u_toon[32];\n"
     "uniform vec3 u_edge[10];\n"
     "uniform vec2 u_yr;\n"
+    "uniform int u_sun; uniform vec4 u_lm[3]; uniform sampler2DShadow u_smap; uniform float u_sdark, u_stex, u_sbias, u_sreach;\n"
+    "float sunlit() {\n"   /* how much of the sun reaches this point: 5 x 5 looks around it in the shadow map (soft edges) */
+    "  if (u_sreach > 0.0 && v_pp.z > u_sreach) return 1.0;\n"
+    "  vec4 p = vec4(v_pp, 1.0);\n"
+    "  vec3 l = vec3(dot(u_lm[0], p), dot(u_lm[1], p), dot(u_lm[2], p)) * 0.5 + 0.5;\n"
+    "  if (any(lessThan(l, vec3(0.0))) || any(greaterThan(l, vec3(1.0)))) return 1.0;\n"
+    "  float s = 0.0;\n"
+    "  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) s += texture(u_smap, vec3(l.xy + vec2(i, j) * u_stex, l.z - u_sbias));\n"
+    "  return s / 25.0;\n"
+    "}\n"
     "int wrap(int c, int n, bool rep, bool mir) {\n"
     "  if (!rep) return clamp(c, 0, n - 1);\n"
     "  int m = mir ? 2 * n : n;\n"
@@ -192,6 +208,7 @@ static const char *k_poly_fs =
     "    int t = u_toon[vr];\n"
     "    r6 = min(r6 + (t & 31) * 2, 63); g6 = min(g6 + ((t >> 5) & 31) * 2, 63); b6 = min(b6 + ((t >> 10) & 31) * 2, 63);\n"
     "  }\n"
+    "  if (u_pass == 6) { if (ca < 16) discard; gl_FragDepth = gl_FragCoord.z; return; }\n"   /* (the shadow map: what blocks the sun) */
     "  if (u_pass != 4) {\n"
     "    if (ca == 0) discard;\n"
     "    if ((u_disp & 4) != 0 && ca <= u_aref) discard;\n"
@@ -201,10 +218,16 @@ static const char *k_poly_fs =
     "  int iz = clamp(int(max(dz, 0.0)) + u_zbias, 0, 0xFFFFFF);\n"
     "  gl_FragDepth = float(iz) / 16777216.0;\n"
     "  vec3 c = vec3(float(r6 >> 1), float(g6 >> 1), float(b6 >> 1)) / 31.0;\n"
+    "  if (u_sun != 0 && u_pass != 3 && u_pass != 4) c *= mix(u_sdark, 1.0, sunlit());\n"
     "  float edge = 0.0;\n"
     "  vec2 p = gl_FragCoord.xy / float(u_S);\n"
     "  if (p.y < u_yr.x + 1.0 || p.y >= u_yr.y - 1.0) edge = 1.0;\n"
     "  for (int k = 0; k < u_nedge; k++) if (dot(u_edge[k], vec3(p, 1.0)) < 1.0) edge = 1.0;\n"
+    "  o2 = vec4(0.0);\n"
+    "  if (u_pass == 3) {\n"   /* (glow: how bright the light is, past a threshold, times how much of it shows) */
+    "    float lum = max(max(c.r, c.g), c.b) * 0.6 + dot(c, vec3(0.3, 0.5, 0.2)) * 0.4;\n"
+    "    o2 = vec4(c * smoothstep(u_glowlo, 1.0, lum) * pow(float(ca) / 31.0, 2.0) * u_glowon, 1.0);\n"
+    "  }\n"
     "  if (u_pass == 0) { o0 = vec4(c, 1.0); o1 = vec4(1.0, float(u_nofog), float(u_polyid) / 63.0, edge); }\n"
     "  else if (u_pass == 1) { float k = float(ca + 1) / 32.0; o0 = vec4(c * k, k); o1 = vec4(0.0); }\n"
     "  else if (u_pass == 3) { o0 = vec4(0.0); o1 = vec4(float(ca) / 31.0, float(u_nofog), 0.0, float(u_polyid) / 255.0); }\n"   /* (alpha: a translucent polygon's ID, under 0.5; an opaque pixel's edge flag is 1 and stays: the larger is kept) */
@@ -273,7 +296,8 @@ static const char *k_post_fs =
     "}\n";
 
 static GLuint g_prog, g_post, g_vao, g_vbo;
-static struct { GLint size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex, smooth, hard, strect; } U;
+enum { VTXF = 12 };   /* floats a vertex: screen x y depth w, colour, s t, clip x y w */
+static struct { GLint size, pass, mode, alpha, polyid, fmt, wrap, disp, aref, wbuf, zbias, nofog, S, nedge, tsize, rsize, toon, edge, yr, tex, smooth, hard, strect, light, lm, sun, smap, sdark, stex, sbias, sreach, glowlo, glowon; } U;
 static struct { GLint c0, c1, z, ns, S, disp, cid, fogshift, fogofs, dim, edgec, fogd, fogc; } P;
 
 static GLuint compile(GLenum kind, const char *src) {
@@ -337,17 +361,18 @@ have_context:
     if (!g_prog || !g_post) { fail("the shaders didn't compile"); return 0; }
 #define L(f) U.f = qGetUniformLocation(g_prog, "u_" #f);
     L(size) L(pass) L(mode) L(alpha) L(polyid) L(fmt) L(wrap) L(disp) L(aref) L(wbuf) L(zbias) L(nofog) L(S) L(nedge)
-    L(tsize) L(rsize) L(toon) L(edge) L(yr) L(tex) L(smooth) L(hard) L(strect)
+    L(tsize) L(rsize) L(toon) L(edge) L(yr) L(tex) L(smooth) L(hard) L(strect) L(light) L(lm) L(sun) L(smap) L(sdark) L(stex) L(sbias) L(sreach) L(glowlo) L(glowon)
 #undef L
 #define L(f) P.f = qGetUniformLocation(g_post, "u_" #f);
     L(c0) L(c1) L(z) L(ns) L(S) L(disp) L(cid) L(fogshift) L(fogofs) L(dim) L(edgec) L(fogd) L(fogc)
 #undef L
     qGenVertexArrays(1, &g_vao); qBindVertexArray(g_vao);
     qGenBuffers(1, &g_vbo); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    qVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 9 * 4, (void *)0);
-    qVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 9 * 4, (void *)(4 * 4));
-    qVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, 9 * 4, (void *)(7 * 4));
-    qEnableVertexAttribArray(0); qEnableVertexAttribArray(1); qEnableVertexAttribArray(2);
+    qVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)0);
+    qVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(4 * 4));
+    qVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(7 * 4));
+    qVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(9 * 4));
+    qEnableVertexAttribArray(0); qEnableVertexAttribArray(1); qEnableVertexAttribArray(2); qEnableVertexAttribArray(3);
     snprintf(g_info, sizeof g_info, "%s", (const char *)qGetString(GL_RENDERER));
     fprintf(stderr, "[gl3d] %s, OpenGL %s\n", g_info, (const char *)qGetString(GL_VERSION));
     g_state = 1;
@@ -355,7 +380,7 @@ have_context:
 }
 
 /* ---------------------------------------------------------------- targets */
-static GLuint g_fbo, g_t0, g_t1, g_tz, g_ofbo[3], g_otex[3];   /* output pictures: front, back, and an in-between one (frame interpolation) */
+static GLuint g_fbo, g_t0, g_t1, g_tz, g_t2, g_ofbo[3], g_otex[3];   /* (g_t2: light that glows) */   /* output pictures: front, back, and an in-between one (frame interpolation) */
 static int g_tw, g_th, g_ns;
 static struct { int w, h, S, ext; u64 frame; } g_opic[3];   /* what each output picture holds */
 static int targets(int w, int h, int S) {
@@ -366,19 +391,19 @@ static int targets(int w, int h, int S) {
     if (ns > maxd) ns = maxd;
     if (ns < 1) ns = 1;
     if (w == g_tw && h == g_th && ns == g_ns) return 1;
-    if (g_fbo) { qDeleteFramebuffers(1, &g_fbo); qDeleteFramebuffers(3, g_ofbo); GLuint t[6] = {g_t0, g_t1, g_tz, g_otex[0], g_otex[1], g_otex[2]}; qDeleteTextures(6, t); }
+    if (g_fbo) { qDeleteFramebuffers(1, &g_fbo); qDeleteFramebuffers(3, g_ofbo); GLuint t[7] = {g_t0, g_t1, g_tz, g_otex[0], g_otex[1], g_otex[2], g_t2}; qDeleteTextures(7, t); }
     memset(g_opic, 0, sizeof g_opic);
     qGenFramebuffers(1, &g_fbo); qBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    GLuint *tex[3] = {&g_t0, &g_t1, &g_tz};
-    GLenum fmt[3] = {GL_RGBA8, GL_RGBA8, GL_DEPTH32F_STENCIL8}, at[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_DEPTH_STENCIL_ATTACHMENT};
-    for (int i = 0; i < 3; i++) {
+    GLuint *tex[4] = {&g_t0, &g_t1, &g_tz, &g_t2};
+    GLenum fmt[4] = {GL_RGBA8, GL_RGBA8, GL_DEPTH32F_STENCIL8, GL_RGBA8}, at[4] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_DEPTH_STENCIL_ATTACHMENT, GL_COLOR_ATTACHMENT2};
+    for (int i = 0; i < 4; i++) {
         qGenTextures(1, tex[i]);
         qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, *tex[i]);
         qTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, ns, fmt[i], w, h, GL_TRUE);
         qFramebufferTexture2D(GL_FRAMEBUFFER, at[i], GL_TEXTURE_2D_MULTISAMPLE, *tex[i], 0);
     }
-    GLenum bufs[2] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
-    qDrawBuffers(2, bufs);
+    GLenum bufs[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2};
+    qDrawBuffers(3, bufs);
     if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fail("the graphics card won't draw into the picture buffers"); return 0; }
     qGenFramebuffers(3, g_ofbo); qGenTextures(3, g_otex);
     for (int i = 0; i < 3; i++) {
@@ -458,13 +483,38 @@ static void tf_dump(const u8 *d, int w, int h, u32 key, u32 pltt, const char *wh
     write_png_alpha(fn, px, w, h);
     free(px);
 }
+/* HD textures done in the background (texfilter.c) replace the plain ones they were made for */
+static int hd_async(void) { static int e = -1; if (e < 0) { const char *v = getenv("PH_TFSYNC"); e = !(v && atoi(v)); } return e; }   /* (PH_TFSYNC=1: at once, for tests) */
+static void hd_collect(void) {
+    u64 tag; u8 *out; int ow, oh;
+    double t0 = host_seconds();
+    while (host_seconds() - t0 < 0.004 && texfilter_collect(&tag, &out, &ow, &oh)) {   /* (a few ms of uploads a frame) */
+        CTex *c = NULL;
+        for (u32 i = (u32)tag & (NCACHE - 1), n = 0; n < NCACHE; i = (i + 1) & (NCACHE - 1), n++) {
+            if (!g_cache[i].id) break;
+            if (g_cache[i].hash == tag) { c = &g_cache[i]; break; }
+        }
+        if (c && !c->big) {   /* (still cached: not dropped as unused meanwhile) */
+            qActiveTexture(GL_TEXTURE0);
+            qBindTexture(GL_TEXTURE_2D, c->id);
+            qPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8UI, ow, oh, 0, GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, out);
+            c->w = ow; c->h = oh; c->big = 1; g_uploads++;
+        }
+        free(out);
+    }
+}
 static CTex *texture(const Poly *p, const GlFrame *f) {
     u32 key = p->tex & 0x3FF0FFFFu, k = ((key * 2654435761u) ^ (p->pltt * 40503u)) & (NMEMO - 1);
-    if (g_memo[k].frame == g_frames + 1 && g_memo[k].key == key && g_memo[k].pltt == p->pltt && g_memo[k].repl == p->repl) return g_memo[k].t;
+    u32 mkey = p->tex & 0x3FFFFFFFu;   /* (the memo also tells the repeat modes apart: the HD filter's edges differ) */
+    if (g_memo[k].frame == g_frames + 1 && g_memo[k].key == mkey && g_memo[k].pltt == p->pltt && g_memo[k].repl == p->repl) return g_memo[k].t;
     int tf = p->repl ? 0 : texfilter_scale(g_tex_filter) > 1 ? g_tex_filter : 0;   /* (a pack's picture is used as it is) */
     u64 h0 = f->hash(p);
     if (tf && changing(key, p->pltt, h0)) tf = 0;   /* (one that keeps changing isn't enlarged: smooth sampling instead) */
-    u64 h = h0 ^ (p->repl ? 0x9E3779B97F4A7C15ull : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full);
+    int wrap = ((p->tex >> 16) & 1 ? TEXHD_WRAP_X : 0) | ((p->tex >> 17) & 1 ? TEXHD_WRAP_Y : 0)
+             | ((p->tex >> 18) & 1 ? TEXHD_MIRROR_X : 0) | ((p->tex >> 19) & 1 ? TEXHD_MIRROR_Y : 0);   /* (how it repeats: the HD filter's edges) */
+    if (tf != TF_HD4 && tf != TF_HD6) wrap = 0;
+    u64 h = h0 ^ (p->repl ? 0x9E3779B97F4A7C15ull : 0) ^ ((u64)tf * 0xC2B2AE3D27D4EB4Full) ^ ((u64)wrap * 0x165667B19E3779F9ull);
     if (g_ncached > NCACHE * 3 / 4) cache_evict();
     CTex *c = cache_find(h);
     if (!c) return NULL;
@@ -487,11 +537,16 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
                 }
         }
         c->big = p->repl != NULL;
+        if (tf && hd_async() && (tf == TF_HD4 || tf == TF_HD6)) {   /* the HD filters run in the background: */
+            int fmt = (p->tex >> 26) & 7;                                 /* the plain texture now, the HD one when ready */
+            texfilter_async(tf, d, w, hh, fmt != 1 && fmt != 6, wrap, h);
+            tf = 0;
+        }
         if (tf) {   /* enlarged by the chosen filter (texfilter.c) */
             int fmt = (p->tex >> 26) & 7, ow, oh; u8 *big;
             double t0 = host_seconds();
             tf_dump(d, w, hh, key, p->pltt, "in");
-            if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; tf_dump(d, w, hh, key, p->pltt, "out"); }
+            if (texfilter_run(tf, d, w, hh, fmt != 1 && fmt != 6, wrap, &big, &ow, &oh)) { d = big; w = ow; hh = oh; c->big = 1; tf_dump(d, w, hh, key, p->pltt, "out"); }
             { double d = (host_seconds() - t0) * 1e3; g_tf_ms += d; g_tf_frame_ms += d; } g_tf_n++;
         }
         qGenTextures(1, &c->id);
@@ -505,7 +560,7 @@ static CTex *texture(const Poly *p, const GlFrame *f) {
         g_ncached++; g_uploads++;
     }
     c->used = g_frames;
-    g_memo[k].key = key; g_memo[k].pltt = p->pltt; g_memo[k].frame = g_frames + 1; g_memo[k].repl = p->repl; g_memo[k].t = c;
+    g_memo[k].key = mkey; g_memo[k].pltt = p->pltt; g_memo[k].frame = g_frames + 1; g_memo[k].repl = p->repl; g_memo[k].t = c;
     return c;
 }
 
@@ -520,12 +575,12 @@ static inline u32 reg32(const GlFrame *f, u32 a) { u32 v; memcpy(&v, &f->regs[a 
 /* What the card was last told while one picture is drawn: most polygons repeat the
  * state of the one before, and every call not made is time the driver doesn't spend
  * (a picture is ~1,000 draws, and was ~25,000 calls). */
-enum { K_PASS, K_MODE, K_ALPHA, K_ID, K_WBUF, K_ZBIAS, K_NOFOG, K_FMT, K_WRAP, K_NEDGE, K_TSIZE, K_RSIZE, K_SMOOTH, K_HARD, K_N };
+enum { K_PASS, K_MODE, K_ALPHA, K_ID, K_WBUF, K_ZBIAS, K_NOFOG, K_FMT, K_WRAP, K_NEDGE, K_TSIZE, K_RSIZE, K_SMOOTH, K_HARD, K_SUN, K_N };
 #define GS_NONE 0x7FFFFFF1
-static struct { int u[K_N][2]; GLuint tex; int yr_open, cm[2], dmask, smask, dfunc, sfunc[3], sop[3], blend, beq, bfunc[4]; } GS;
+static struct { float glowon; int u[K_N][2]; GLuint tex; int yr_open, cm[2], dmask, smask, dfunc, sfunc[3], sop[3], blend, beq, bfunc[4]; } GS;
 static void gs_reset(void) {   /* (nothing is known) */
     for (int i = 0; i < K_N; i++) GS.u[i][0] = GS.u[i][1] = GS_NONE;
-    GS.tex = 0xFFFFFFFFu; GS.yr_open = 0; GS.cm[0] = GS.cm[1] = GS_NONE;
+    GS.tex = 0xFFFFFFFFu; GS.yr_open = 0; GS.glowon = -1; GS.cm[0] = GS.cm[1] = GS_NONE;
     GS.dmask = GS.smask = GS.dfunc = GS.blend = GS.beq = GS_NONE;
     for (int i = 0; i < 3; i++) GS.sfunc[i] = GS.sop[i] = GS_NONE;
     for (int i = 0; i < 4; i++) GS.bfunc[i] = GS_NONE;
@@ -533,6 +588,8 @@ static void gs_reset(void) {   /* (nothing is known) */
 static inline void u1(int k, GLint loc, int v) { if (GS.u[k][0] != v) { GS.u[k][0] = v; qUniform1i(loc, v); } }
 static inline void u2(int k, GLint loc, int a, int b) { if (GS.u[k][0] != a || GS.u[k][1] != b) { GS.u[k][0] = a; GS.u[k][1] = b; qUniform2i(loc, a, b); } }
 /* the color masks of the two color buffers (bit 0 red ... bit 3 alpha) */
+static int g_gmask = -1;
+static inline void s_gmask(int on) { if (g_gmask != on) { g_gmask = on; qColorMaski(2, (GLboolean)on, (GLboolean)on, (GLboolean)on, (GLboolean)on); } }
 static inline void s_cmask(int m0, int m1) {
     if (GS.cm[0] != m0) { GS.cm[0] = m0; qColorMaski(0, m0 & 1, (m0 >> 1) & 1, (m0 >> 2) & 1, (m0 >> 3) & 1); }
     if (GS.cm[1] != m1) { GS.cm[1] = m1; qColorMaski(1, m1 & 1, (m1 >> 1) & 1, (m1 >> 2) & 1, (m1 >> 3) & 1); }
@@ -560,6 +617,233 @@ static void draw(const Poly *p, int first, int pass, GLenum prim) {
     g_draws++;
     u1(K_PASS, U.pass, pass);
     qDrawArrays(prim, first, p->nv);
+}
+
+/* ---- the sun's shadows (Settings > Display > Sun shadows; off by default) ----
+ * The DS has no such thing: its characters stand on round "shadow polygons" (mode 3). Here a
+ * sun at a fixed place above and to the left of the view casts every solid polygon's shadow on
+ * the others, as in the remasters people make: the polygons are drawn once more from the sun
+ * (orthographic, depth only: a shadow map), then each pixel of the picture looks up whether
+ * the sun reaches it (5 x 5 looks, for soft edges) and is darkened where it doesn't. The DS's
+ * round shadows are then left out.
+ * Where: the polygons' clip coordinates (x, y, w before the divide). The game's camera and
+ * lens map the world into them by a linear map, which keeps straight lines straight and
+ * parallel ones parallel, so a sun's parallel rays there are parallel rays in the world too:
+ * the shadows come out right without knowing the game's matrices. Polygons drawn with a flat
+ * (orthographic) lens, w = 1 everywhere (2D-like parts), neither cast nor receive. */
+int g_sun_shadows;
+/* A game layer may steer the sun each frame (PH: assist.c sun_frame): g_sun_clip, the way the light goes in clip
+ * space (x, y, w), worked out from a fixed direction in the world through the game's camera, so shadows stay put
+ * when the camera turns; and g_sun_reach, how far from the camera (clip w) shadows are cast and received, so the
+ * sky and the far sea are left alone (fitted to everything, the sun's view at sea took in the sky: dark wedges
+ * across it, and a coarse map). g_sun_game 0: the fixed default below. */
+float g_sun_clip[3], g_sun_reach; int g_sun_game;
+enum { SMAP = 2048 };
+static GLuint g_sfbo, g_stex;
+static float g_lm[12];
+static int persp(const Poly *p) { for (int k = 0; k < p->nv; k++) if (p->v[k].w != 4096) return 1; return 0; }
+#ifndef GL_TEXTURE_COMPARE_MODE
+#define GL_TEXTURE_COMPARE_MODE 0x884C
+#define GL_TEXTURE_COMPARE_FUNC 0x884D
+#define GL_COMPARE_REF_TO_TEXTURE 0x884E
+#endif
+static CTex *texture(const Poly *p, const GlFrame *f);
+static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
+    static float L[3] = { 0.85f, -0.65f, 0.45f }; static int got;   /* the way the light goes (PH_SUNDIR=x,y,z for tests) */
+    if (!got) { got = 1; const char *e = getenv("PH_SUNDIR"); if (e) sscanf(e, "%f,%f,%f", &L[0], &L[1], &L[2]); }
+    const float *Ls = g_sun_game ? g_sun_clip : L;
+    float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : 0;
+    float ln = sqrtf(Ls[0] * Ls[0] + Ls[1] * Ls[1] + Ls[2] * Ls[2]); if (ln < 1e-6f) return 0;
+    float d[3] = { Ls[0] / ln, Ls[1] / ln, Ls[2] / ln };
+    float up0[3] = { 0, 1, 0 }; if (fabsf(d[1]) > 0.95f) { up0[0] = 1; up0[1] = 0; }
+    float r[3] = { d[1] * up0[2] - d[2] * up0[1], d[2] * up0[0] - d[0] * up0[2], d[0] * up0[1] - d[1] * up0[0] };
+    float rn = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]); r[0] /= rn; r[1] /= rn; r[2] /= rn;
+    float u[3] = { r[1] * d[2] - r[2] * d[1], r[2] * d[0] - r[0] * d[2], r[0] * d[1] - r[1] * d[0] };
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+        const Poly *p = order[i];
+        if (!persp(p)) continue;
+        for (int k = 0; k < p->nv; k++) {
+            float P[3] = { p->v[k].x / 4096.0f, p->v[k].y / 4096.0f, p->v[k].w / 4096.0f };
+            if (reach > 0 && P[2] > reach) continue;   /* (beyond the shadows' reach) */
+            float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
+            for (int j = 0; j < 3; j++) { if (a[j] < lo[j]) lo[j] = a[j]; if (a[j] > hi[j]) hi[j] = a[j]; }
+            any = 1;
+        }
+    }
+    if (!any) return 0;
+    const float *ax[3] = { r, u, d };
+    for (int j = 0; j < 3; j++) {
+        float c = (lo[j] + hi[j]) * 0.5f, h = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f;
+        g_lm[j * 4] = ax[j][0] / h; g_lm[j * 4 + 1] = ax[j][1] / h; g_lm[j * 4 + 2] = ax[j][2] / h; g_lm[j * 4 + 3] = -c / h;
+    }
+    if (!g_sfbo) {
+        qGenTextures(1, &g_stex); qBindTexture(GL_TEXTURE_2D, g_stex);
+        qTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SMAP, SMAP, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        qGenFramebuffers(1, &g_sfbo); qBindFramebuffer(GL_FRAMEBUFFER, g_sfbo);
+        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_stex, 0);
+        GLenum none = GL_NONE; qDrawBuffers(1, &none);
+        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[gl3d] no shadow map on this card\n"); g_sun_shadows = 0; return 0; }
+    }
+    qBindFramebuffer(GL_FRAMEBUFFER, g_sfbo);
+    qViewport(0, 0, SMAP, SMAP);
+    qDisable(GL_SCISSOR_TEST); qDisable(GL_CULL_FACE); qDisable(GL_BLEND); qDisable(GL_STENCIL_TEST); qDisable(GL_MULTISAMPLE);
+    qEnable(GL_DEPTH_TEST); qDepthFunc(GL_LESS); qDepthMask(1);
+    qClear(GL_DEPTH_BUFFER_BIT);
+    qUseProgram(g_prog);
+    gs_reset();
+    qUniform1i(U.light, 1); qUniform1i(U.sun, 0); qUniform4fv(U.lm, 3, g_lm);
+    qUniform1i(U.tex, 0); qUniform4i(U.strect, 1, 0, 0, 0); qUniform2f(U.yr, -1e9f, 1e9f);
+    qActiveTexture(GL_TEXTURE0);
+    u32 disp = f->disp3d;
+    int first = 0;
+    for (int i = 0; i < n; first += order[i]->nv, i++) {
+        const Poly *p = order[i];
+        int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
+        if (alpha != 31 || mode == 3 || !persp(p)) continue;   /* (solid ones cast: not see-through, not the DS's shadows) */
+        if (reach > 0) { int far_ = 0; for (int k = 0; k < p->nv; k++) if (p->v[k].w / 4096.0f > reach) far_ = 1; if (far_) continue; }
+        int fmt = (disp & 1) ? (p->tex >> 26) & 7 : 0;
+        CTex *t = NULL;
+        if (fmt) { int up = g_uploads; t = texture(p, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu; }
+        if (fmt && !t) fmt = 0;
+        u1(K_MODE, U.mode, mode); u1(K_ALPHA, U.alpha, alpha); u1(K_FMT, U.fmt, fmt); u1(K_NEDGE, U.nedge, 0);
+        if (t) {
+            if (GS.tex != t->id) { GS.tex = t->id; qBindTexture(GL_TEXTURE_2D, t->id); }
+            u2(K_TSIZE, U.tsize, 8 << ((p->tex >> 20) & 7), 8 << ((p->tex >> 23) & 7));
+            u2(K_RSIZE, U.rsize, t->big ? t->w : 0, t->big ? t->h : 0);
+            u1(K_WRAP, U.wrap, (int)((p->tex >> 16) & 15));
+            u1(K_SMOOTH, U.smooth, 0);
+            u1(K_HARD, U.hard, 1);
+        }
+        draw(p, first, 6, GL_TRIANGLE_FAN);
+    }
+    qUniform1i(U.light, 0);
+    qEnable(GL_MULTISAMPLE);
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_SUNDBG") != NULL;
+      if (dbg && g_frames % 60 == 0) {
+          int na = 0, nm = 0, no = 0, nc = 0;
+          for (int i = 0; i < n; i++) { const Poly *p = order[i]; int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
+              if (alpha != 31) na++; else if (mode == 3) nm++; else if (!persp(p)) no++; else nc++;
+              if (dbg && p->v[0].sx > 110 && p->v[0].sx < 150 && p->v[0].sy > 60 && p->v[0].sy < 110)
+                  fprintf(stderr, "[sun] poly %d at %.0f,%.0f alpha %d mode %d w %d %d attr %08x\n", i, p->v[0].sx, p->v[0].sy, alpha, mode, p->v[0].w, p->v[1].w, p->attr); }
+          fprintf(stderr, "[sun] %d polys: %d see-through, %d DS shadows, %d flat lens, %d cast\n", n, na, nm, no, nc); } }
+    return 1;
+}
+
+/* ---------------------------------------------------------------- glow
+ * An enhancement (Settings > Display > Glow: Off / Soft / Strong; the graphics card only), after the remaster videos:
+ * bright light softly lights up what is around it. The light that glows is the bright colour of see-through polygons
+ * (the game draws its lights that way: fairies, sparkles, orbs, flames, magic, beams), kept in a third colour buffer as
+ * the polygons are drawn (the attribute pass, GL_MAX; a solid polygon drawn in front puts it out). After the picture is
+ * finished it is shrunk to a quarter, blurred twice each way (a wide and a narrow bell), and added back onto the
+ * picture's colours, which are then packed again as the rest of the port reads them (RGB555 in red / green). */
+int g_glow;   /* setting: 0 off, 1 soft, 2 strong */
+static GLuint g_gfbo[3], g_gtex[3], g_gprog_b, g_gprog_blur, g_gprog_apply;
+static int g_gw, g_gh, g_gok = -1;
+static struct { GLint src, S; } GB;
+static struct { GLint src, dir, sz; } GL_;
+static struct { GLint pic, glow, k, gsz; } GA;
+static const char *k_glow_b_fs =
+    "#version 330 core\n"
+    "uniform sampler2DMS u_src; uniform int u_S;\n"
+    "out vec4 o;\n"
+    "void main() {\n"   /* a quarter-size picture of the light: the mean of a 4 x 4 block's samples */
+    "  ivec2 p = ivec2(gl_FragCoord.xy) * 4; vec3 a = vec3(0.0);\n"
+    "  for (int j = 0; j < 4; j += 1) for (int i = 0; i < 4; i += 1) a += texelFetch(u_src, p + ivec2(i, j), 0).rgb;\n"
+    "  o = vec4(a / 16.0, 1.0);\n"
+    "}\n";
+static const char *k_glow_blur_fs =
+    "#version 330 core\n"
+    "uniform sampler2D u_src; uniform vec2 u_dir, u_sz;\n"
+    "out vec4 o;\n"
+    "void main() {\n"   /* a bell 15 taps wide, sigma 4 (in quarter-size pixels) */
+    "  vec2 uv = gl_FragCoord.xy / u_sz; vec3 a = vec3(0.0); float ws = 0.0;\n"
+    "  for (int k = -7; k <= 7; k++) { float w = exp(-float(k * k) / 32.0); a += texture(u_src, uv + u_dir * float(k) / u_sz).rgb * w; ws += w; }\n"
+    "  o = vec4(a / ws, 1.0);\n"
+    "}\n";
+static const char *k_glow_apply_fs =
+    "#version 330 core\n"
+    "uniform sampler2D u_pic, u_glow; uniform float u_k; uniform vec2 u_gsz;\n"
+    "out vec4 o;\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "  vec4 t = texelFetch(u_pic, p, 0);\n"
+    "  ivec4 b = ivec4(t * 255.0 + 0.5);\n"
+    "  int v = b.r | (b.g << 8);\n"
+    "  if ((v & 0x8000) == 0) { o = t; return; }\n"   /* (no 3D here: left as it is) */
+    "  vec3 c = vec3(v & 31, (v >> 5) & 31, (v >> 10) & 31) / 31.0;\n"
+    "  vec3 g = texture(u_glow, (vec2(p) + 0.5) / u_gsz).rgb * u_k;\n"
+    "  c = 1.0 - (1.0 - c) * (1.0 - min(g, vec3(1.0)));\n"   /* (screen blend: bright areas don't burn out to white) */
+    "  ivec3 q = clamp(ivec3(c * 31.0 + 0.5), 0, 31);\n"
+    "  int w = q.r | (q.g << 5) | (q.b << 10) | 0x8000;\n"
+    "  o = vec4(float(w & 255) / 255.0, float(w >> 8) / 255.0, t.b, t.a);\n"
+    "}\n";
+static int glow_ready(void) {
+    if (g_gok == 0) return 0;
+    if (g_gok < 0) {
+        g_gprog_b = link(k_post_vs, k_glow_b_fs); g_gprog_blur = link(k_post_vs, k_glow_blur_fs); g_gprog_apply = link(k_post_vs, k_glow_apply_fs);
+        if (!g_gprog_b || !g_gprog_blur || !g_gprog_apply) { fprintf(stderr, "[gl3d] the glow's shaders didn't compile: no glow\n"); g_gok = 0; return 0; }
+        GB.src = qGetUniformLocation(g_gprog_b, "u_src"); GB.S = qGetUniformLocation(g_gprog_b, "u_S");
+        GL_.src = qGetUniformLocation(g_gprog_blur, "u_src"); GL_.dir = qGetUniformLocation(g_gprog_blur, "u_dir"); GL_.sz = qGetUniformLocation(g_gprog_blur, "u_sz");
+        GA.pic = qGetUniformLocation(g_gprog_apply, "u_pic"); GA.glow = qGetUniformLocation(g_gprog_apply, "u_glow");
+        GA.k = qGetUniformLocation(g_gprog_apply, "u_k"); GA.gsz = qGetUniformLocation(g_gprog_apply, "u_gsz");
+        g_gok = 1;
+    }
+    if (g_gw != g_tw || g_gh != g_th) {   /* the picture between (full size) and two quarter-size ones */
+        if (g_gfbo[0]) { qDeleteFramebuffers(3, g_gfbo); qDeleteTextures(3, g_gtex); }
+        qGenFramebuffers(3, g_gfbo); qGenTextures(3, g_gtex);
+        for (int i = 0; i < 3; i++) {
+            int w = i ? (g_tw + 3) / 4 : g_tw, h = i ? (g_th + 3) / 4 : g_th;
+            qBindTexture(GL_TEXTURE_2D, g_gtex[i]);
+            qTexImage2D(GL_TEXTURE_2D, 0, i ? GL_RGBA16F : GL_RGBA8, w, h, 0, GL_RGBA, i ? GL_FLOAT : GL_UNSIGNED_BYTE, NULL);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, i ? GL_LINEAR : GL_NEAREST);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, i ? GL_LINEAR : GL_NEAREST);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[i]);
+            qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_gtex[i], 0);
+            GLenum b0 = GL_COLOR_ATTACHMENT0; qDrawBuffers(1, &b0);
+            if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[gl3d] no glow buffers on this card: no glow\n"); g_gok = 0; return 0; }
+        }
+        g_gw = g_tw; g_gh = g_th;
+    }
+    return 1;
+}
+static void glow_pass(int slot, int PW, int PH, int S) {
+    int qw = (PW + 3) / 4, qh = (PH + 3) / 4;
+    qBindVertexArray(g_vao);
+    /* the light, a quarter the size */
+    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qViewport(0, 0, qw, qh);
+    qUseProgram(g_gprog_b);
+    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_t2);
+    qUniform1i(GB.src, 0); qUniform1i(GB.S, S);
+    qDrawArrays(GL_TRIANGLES, 0, 3);
+    /* blurred: across, then down (the bell's width grows with the 3D's scale, so it covers the same part of the picture) */
+    qUseProgram(g_gprog_blur);
+    qUniform1i(GL_.src, 0); qUniform2f(GL_.sz, (float)qw, (float)qh);
+    float st = (float)S / 3.0f; if (st < 0.5f) st = 0.5f;
+    for (int pass = 0; pass < 2; pass++) {
+        float k = pass ? st * 0.45f : st;   /* (a wide bell, then a narrow one over it: a soft core and a long tail) */
+        qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[2]); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
+        qUniform2f(GL_.dir, k, 0.0f); qDrawArrays(GL_TRIANGLES, 0, 3);
+        qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qBindTexture(GL_TEXTURE_2D, g_gtex[2]);
+        qUniform2f(GL_.dir, 0.0f, k); qDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    /* added onto the picture */
+    qBindFramebuffer(GL_FRAMEBUFFER, g_ofbo[slot]); qViewport(0, 0, PW, PH);
+    qUseProgram(g_gprog_apply);
+    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_gtex[0]);
+    qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
+    qActiveTexture(GL_TEXTURE0);
+    static float ks = -1, kg = -1;
+    if (ks < 0) { const char *e = getenv("PH_GLOWK"); ks = e ? (float)atof(e) : 1.0f; kg = ks * 1.8f; }
+    qUniform1i(GA.pic, 0); qUniform1i(GA.glow, 1); qUniform1f(GA.k, g_glow >= 2 ? kg : ks); qUniform2f(GA.gsz, (float)qw * 4.0f, (float)qh * 4.0f);
+    qDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 /* the read-back picture into the software renderer's buffers, in bands of rows */
@@ -633,6 +917,10 @@ int gl3d_fetch_ds(int slot, int x, int y, int w, int h, u32 *out, size_t cap, in
 int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     static int env = -1; if (env < 0) { const char *e = getenv("PH_GL3D"); env = e ? atoi(e) : 1; }   /* PH_GL3D=0: software */
     { static int tfe = -1; if (tfe < 0) { const char *e = getenv("PH_TEXFILTER"); tfe = e ? atoi(e) : 0; if (e) g_tex_filter = tfe; } }   /* (tests: a texture filter without the menu) */
+    { static int se = -1; if (se < 0) { const char *e = getenv("PH_SUN"); se = e ? atoi(e) : 0; if (e) g_sun_shadows = se; } }   /* (tests: sun shadows without the menu) */
+    { static int he = -1; if (he < 0) { extern int g_hd2d; const char *e = getenv("PH_HD2D"); he = e ? atoi(e) : 0; if (e) g_hd2d = he; } }
+    { static int tf = -1; if (tf < 0) { extern int g_text_font; const char *e = getenv("PH_TEXTFONT"); tf = e ? atoi(e) : 0; if (e) g_text_font = tf; } }   /* (tests: the text font without the menu) */
+    { static int hs = -1; if (hs < 0) { extern int g_hd2d_style; const char *e = getenv("PH_HD2DSTYLE"); hs = e ? atoi(e) : 0; if (e) g_hd2d_style = hs; } }   /* (tests: the 2D filter without the menu) */
     if (!g_gl3d || !env || g_state == 0) return 0;
     SDL_GLContext before = SDL_GL_GetCurrentContext(); SDL_Window *bwin = SDL_GL_GetCurrentWindow();
     if (g_state < 0 && !init()) return 0;
@@ -641,21 +929,27 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     int S = f->S, W = 256 + 2 * f->ext, PW = W * S, PH = 192 * S;
     u32 disp = f->disp3d;
     if (!targets(PW, PH, S)) goto out_fail;
+    hd_collect();
+    GS.tex = 0xFFFFFFFFu;   /* (an upload above may have bound another texture) */
 
     /* the vertices */
     int nvtx = 0;
     for (int i = 0; i < n; i++) nvtx += order[i]->nv;
-    if (nvtx * 9 > g_vtxcap) { free(g_vtx); g_vtxcap = nvtx * 9 + 9 * 1024; g_vtx = malloc((size_t)g_vtxcap * 4); if (!g_vtx) { g_vtxcap = 0; goto out_fail; } }
+    if (nvtx * VTXF > g_vtxcap) { free(g_vtx); g_vtxcap = nvtx * VTXF + VTXF * 1024; g_vtx = malloc((size_t)g_vtxcap * 4); if (!g_vtx) { g_vtxcap = 0; goto out_fail; } }
     float *q = g_vtx;
     for (int i = 0; i < n; i++)
         for (int k = 0; k < order[i]->nv; k++) {
             const Vtx *v = &order[i]->v[k];
             *q++ = v->sx; *q++ = v->sy; *q++ = v->sz; *q++ = (float)v->w;
             *q++ = (float)v->r; *q++ = (float)v->g; *q++ = (float)v->b; *q++ = (float)v->s; *q++ = (float)v->t;
+            *q++ = (float)v->x / 4096.0f; *q++ = (float)v->y / 4096.0f; *q++ = (float)v->w / 4096.0f;
         }
     qBindVertexArray(g_vao);
     qBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * 9 * 4, g_vtx, GL_STREAM_DRAW);
+    qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)nvtx * VTXF * 4, g_vtx, GL_STREAM_DRAW);
+    int sun = g_sun_shadows && sun_pass(order, n, f);   /* (the sun's shadow map, before this picture) */
+    { static int ge = -2; if (ge == -2) { const char *e = getenv("PH_GLOW"); ge = e ? atoi(e) : -1; if (ge >= 0) g_glow = ge; } }   /* (tests) */
+    int glow = g_glow > 0 && glow_ready();
 
     /* clear */
     qBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
@@ -671,6 +965,8 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
         float c0[4] = {(clr & 31) / 31.0f, ((clr >> 5) & 31) / 31.0f, ((clr >> 10) & 31) / 31.0f, ca ? 1.0f : 0.0f};
         float c1[4] = {ca / 31.0f, (clr >> 15) & 1 ? 0.0f : 1.0f, cid / 63.0f, 0.0f};
         qClearBufferfv(GL_COLOR, 0, c0); qClearBufferfv(GL_COLOR, 1, c1);
+        { static const float z4[4] = {0, 0, 0, 0}; qClearBufferfv(GL_COLOR, 2, z4); }
+        g_gmask = -1; s_gmask(0);
         qClearBufferfi(GL_DEPTH_STENCIL, 0, (float)cdepth / 16777216.0f, 0);
     }
 
@@ -682,10 +978,20 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     qUniform1i(U.S, S);
     qUniform1i(U.tex, 0);
     { GLint toon[32]; for (int i = 0; i < 32; i++) toon[i] = reg16(f, 0x380 + i * 2); qUniform1iv(U.toon, 32, toon); }
+    qUniform1i(U.light, 0);
+    qUniform1f(U.glowlo, 0.42f);
+    if (sun) {   /* the shadow map, and how dark a shadow is */
+        static float dark = -1, bias = -1;
+        if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : 0.55f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : 0.002f; }
+        qActiveTexture(GL_TEXTURE5); qBindTexture(GL_TEXTURE_2D, g_stex);
+        qUniform1i(U.smap, 5); qUniform4fv(U.lm, 3, g_lm); qUniform1f(U.sdark, dark); qUniform1f(U.stex, 1.0f / SMAP); qUniform1f(U.sbias, bias);
+        qUniform1f(U.sreach, g_sun_game ? g_sun_reach : 0.0f);
+    }
     qActiveTexture(GL_TEXTURE0);
     qEnable(GL_DEPTH_TEST); qEnable(GL_STENCIL_TEST);
     g_prev_mask = 0;
     gs_reset();
+    qUniform1i(U.sun, 0);
     int first = 0;
     for (int i = 0; i < n; first += order[i]->nv, i++) {
         const Poly *p = order[i];
@@ -693,6 +999,8 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
         int fmt = (disp & 1) ? (p->tex >> 26) & 7 : 0;
         int wire = alpha == 0; if (wire) alpha = 31;
         int is_mask = mode == 3 && id == 0, is_shadow = mode == 3 && id != 0;
+        if (sun && mode == 3) continue;   /* (the DS's round shadows: the sun's take their place) */
+        u1(K_SUN, U.sun, sun && persp(p));
         int depth_eq = (p->attr >> 14) & 1;
         GLenum prim = wire ? GL_LINE_LOOP : GL_TRIANGLE_FAN;
         u1(K_MODE, U.mode, mode); u1(K_ALPHA, U.alpha, alpha); u1(K_ID, U.polyid, id);
@@ -763,7 +1071,9 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
             s_blend(0); s_dmask(1); s_smask(0x7F);
             if (is_shadow) s_sfunc(GL_EQUAL, 0x80 | id, 0x80); else s_sfunc(GL_ALWAYS, id, 0x7F);
             s_sop(GL_KEEP, GL_KEEP, GL_REPLACE);
+            if (glow) s_gmask(1);   /* (a solid polygon in front puts out the glow behind it) */
             draw(p, first, D_OPAQUE, prim);
+            if (glow) s_gmask(0);
         }
         if (can_trans) {
             int ref = is_shadow ? 0xC0 | id : 0x40 | id;
@@ -785,7 +1095,19 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
             s_cmask(0, 11);   /* (alpha, fog flag, and the ID in the alpha channel) */
             s_blend(1); s_beq(GL_MAX);
             s_dmask((p->attr >> 11) & 1); s_smask(0x7F); s_sop(GL_KEEP, GL_KEEP, GL_REPLACE);
+            if (glow) {   /* (its glow: the brighter of it and what glowed there, GL_MAX). Only small lights glow: a sky,
+                           * a sea, a beam of light filling a doorway are see-through and bright too, and would wash the
+                           * picture out: a polygon whose box on the screen is over 40 x 40 DS pixels (or 1,200 of area)
+                           * gives none */
+                float bx0 = 1e9f, bx1 = -1e9f;
+                for (int k = 0; k < p->nv; k++) { if (p->v[k].sx < bx0) bx0 = p->v[k].sx; if (p->v[k].sx > bx1) bx1 = p->v[k].sx; }
+                float bw = bx1 - bx0, bh = p->ymax - p->ymin;
+                float on = (bw <= 40 && bh <= 40 && bw * bh <= 1200) ? 1.0f : 0.0f;
+                if (on != GS.glowon) { GS.glowon = on; qUniform1f(U.glowon, on); }
+                s_gmask(1);
+            }
             draw(p, first, D_ATTR, prim);
+            if (glow) s_gmask(0);
             s_beq(GL_FUNC_ADD); s_blend(0);
             s_cmask(15, 15);
         }
@@ -795,7 +1117,7 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_BLEND);
     qColorMask(1, 1, 1, 1);
     int slot = f->slot == 2 ? 2 : f->slot & 1;
-    qBindFramebuffer(GL_FRAMEBUFFER, g_ofbo[slot]);
+    qBindFramebuffer(GL_FRAMEBUFFER, glow ? g_gfbo[0] : g_ofbo[slot]);   /* (with the glow: a picture between, see glow_pass) */
     qViewport(0, 0, PW, PH);
     qUseProgram(g_post);
     qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_t0);
@@ -811,6 +1133,7 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
       u32 fc = reg32(f, 0x358); float c[4] = {fc & 31, (fc >> 5) & 31, (fc >> 10) & 31, (fc >> 16) & 31}; qUniform4fv(P.fogc, 1, c);
       qUniform1i(P.fogshift, (disp >> 8) & 15); qUniform1i(P.fogofs, reg16(f, 0x35C) & 0x7FFF); }
     qDrawArrays(GL_TRIANGLES, 0, 3);
+    if (glow) glow_pass(slot, PW, PH, S);
 
     /* back to the CPU: row y of the picture is row y of the DS's screen */
     g_opic[slot].w = PW; g_opic[slot].h = PH; g_opic[slot].S = S; g_opic[slot].ext = f->ext; g_opic[slot].frame = g_frames;
@@ -845,11 +1168,12 @@ static int g_show;                 /* the window is drawn here */
 static char g_show_err[160];
 static GLuint g_qprog, g_cprog, g_svao;
 static struct { GLint dst, screen, src, mode, alpha, color, tex; } Q;
-static struct { GLint hd, lo, mk, bl, S; } C;
+static struct { GLint hd, lo, mk, bl, S, ov, ovon; } C;
 enum { NSLOT = 8 };
 static struct { GLuint id; int w, h; } g_st[NSLOT];
 static int g_ow, g_oh;
-static GLuint g_ctex, g_cfbo, g_lotex, g_mktex, g_bltex;
+static GLuint g_ctex, g_cfbo, g_lotex, g_mktex, g_bltex, g_ovtex;
+static const u32 *g_ov, *g_ovlo; static const u8 *g_ovmk; static u64 g_ovframe = ~0ull; static int g_ovw, g_ovh, g_ovtw, g_ovth, g_ovlive; static u32 g_ovver = ~0u, g_ovup = ~0u;   /* g_ov: to send; g_ovlive: the card's copy is this 2D's */
 static int g_cw_, g_ch_, g_low, g_cS; static u64 g_cframe = ~0ull;
 
 static const char *k_quad_vs =
@@ -878,12 +1202,18 @@ static const char *k_quad_fs =
  * engine would (5-bit arithmetic, the same steps) */
 static const char *k_comp_fs =
     "#version 330 core\n"
-    "uniform sampler2D u_hd, u_lo, u_mk, u_bl; uniform int u_S;\n"
+    "uniform sampler2D u_hd, u_lo, u_mk, u_bl, u_ov; uniform int u_S, u_ovon;\n"
     "out vec4 o;\n"
     "ivec3 bright(ivec3 c, int ev, bool up) { return up ? c + (((ivec3(31) - c) * ev) >> 4) : c - ((c * ev) >> 4); }\n"
     "void main() {\n"
     "  ivec2 p = ivec2(gl_FragCoord.xy), q = p / u_S;\n"
     "  ivec4 mk = ivec4(texelFetch(u_mk, q, 0) * 255.0 + 0.5);\n"
+    "  if (mk.r == 0 && u_ovon != 0) {\n"   /* the 2D filter: its picture over the 3D under this 2D (else the 2D as it was) */
+    "    ivec4 t = ivec4(texelFetch(u_hd, p, 0) * 255.0 + 0.5); int h = t.r | (t.g << 8);\n"
+    "    vec3 base = (h & 0x8000) != 0 ? vec3((ivec3(h & 31, (h >> 5) & 31, (h >> 10) & 31) << 3) | (ivec3(h & 31, (h >> 5) & 31, (h >> 10) & 31) >> 2)) / 255.0 : texelFetch(u_lo, q, 0).rgb;\n"
+    "    vec4 v = texture(u_ov, (vec2(p) + 0.5) / vec2(textureSize(u_lo, 0) * u_S));\n"
+    "    o = vec4(mix(base, v.rgb, v.a), 1.0); return;\n"
+    "  }\n"
     "  if (mk.r == 0) { o = vec4(texelFetch(u_lo, q, 0).rgb, 1.0); return; }\n"
     "  ivec4 bl = ivec4(texelFetch(u_bl, q, 0) * 255.0 + 0.5);\n"
     "  int below = bl.r | (bl.g << 8);\n"
@@ -925,7 +1255,7 @@ int glshow_start(void *sdl_window) {
     L(dst) L(screen) L(src) L(mode) L(alpha) L(color) L(tex)
 #undef L
 #define L(f) C.f = qGetUniformLocation(g_cprog, "u_" #f);
-    L(hd) L(lo) L(mk) L(bl) L(S)
+    L(hd) L(lo) L(mk) L(bl) L(S) L(ov) L(ovon)
 #undef L
     qGenVertexArrays(1, &g_svao);
     SDL_GL_SetSwapInterval(0);   /* (the frame loop paces itself) */
@@ -1035,6 +1365,28 @@ static void small_tex(GLuint *id, int unit, int w, int h, int realloc, GLenum fm
     if (realloc) { qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, fmt, GL_UNSIGNED_BYTE, px); tex_params(0); }
     else qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, fmt, GL_UNSIGNED_BYTE, px);
 }
+/* The 2D filter (Settings > Display > 2D filter, single.c): the 2D where the 3D isn't on top (the
+ * notes' kind 0) enlarged by the HD filter to this picture's scale and laid over it, edges blended
+ * into the 3D under them. Worked out here from the composition's own inputs, so the 2D engine's
+ * code (gpu2d.c, part of the save states' fixed core) is unchanged. NULL when off, or with "all
+ * but the HUD" while playing (then this picture holds the field HUD). */
+const u32 *single_hd2d(const u32 *src, int w, int h, int k, int hud, int *k_out, u32 *version);
+int gs_mode(void);
+static void glshow_hd_overlay(const u32 *ov, int w, int h, u32 version);
+static void hd2d_overlay(const u32 *lo, const u8 *mk, int W, int S) {
+    extern int g_hd2d; int tf_active(void);
+    static u32 *src; static int cap;
+    const u32 *ov = NULL; int k = 0; u32 ver = 0;
+    if ((g_hd2d || tf_active()) && S >= 2) {
+        if (W * 192 > cap) { free(src); src = malloc((size_t)W * 192 * 4); cap = src ? W * 192 : 0; }
+        if (src) {
+            for (int i = 0; i < W * 192; i++) src[i] = mk[i * 4] ? 0 : (lo[i] | 0xFF000000u);
+            ov = single_hd2d(src, W, 192, S, gs_mode() == 2, &k, &ver);
+        }
+    }
+    glshow_hd_overlay(ov, ov ? W * k : 0, ov ? 192 * k : 0, ver);
+}
+static void glshow_hd_overlay(const u32 *ov, int w, int h, u32 version) { g_ov = ov; g_ovlive = ov != NULL; if (ov) { g_ovw = w; g_ovh = h; g_ovver = version; } }
 int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, const u8 *bl, int *w, int *h, int *scale) {
     slot = slot == 2 ? 2 : slot & 1;
     if (!g_show || g_state != 1) { if (getenv("PH_GLDBG")) fprintf(stderr, "[show] hd: show %d state %d\n", g_show, g_state); return 0; }
@@ -1056,6 +1408,7 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
         if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { g_cw_ = 0; return 0; }
         g_cw_ = PW; g_ch_ = PH;
     }
+    if (lo != g_ovlo || mk != g_ovmk || g_frames != g_ovframe) { hd2d_overlay(lo, mk, W, S); g_ovlo = lo; g_ovmk = mk; g_ovframe = g_frames; }   /* (once per composition: the pictures in between reuse it) */
     int re = g_low != W;
     small_tex(&g_lotex, 1, W, 192, re, GL_BGRA, lo);
     small_tex(&g_mktex, 2, W, 192, re, GL_RGBA, mk);
@@ -1069,6 +1422,21 @@ int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, con
     qUseProgram(g_cprog);
     qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_otex[slot]);
     qUniform1i(C.hd, 0); qUniform1i(C.lo, 1); qUniform1i(C.mk, 2); qUniform1i(C.bl, 3); qUniform1i(C.S, S);
+    if (g_ov) {   /* the 2D filter's picture (glshow_hd_overlay), sent again only when it changed */
+        qActiveTexture(GL_TEXTURE4);
+        if (!g_ovtex) qGenTextures(1, &g_ovtex);
+        qBindTexture(GL_TEXTURE_2D, g_ovtex);
+        qPixelStorei(GL_UNPACK_ALIGNMENT, 4); qPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        if (g_ovtw != g_ovw || g_ovth != g_ovh) {
+            qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_ovw, g_ovh, 0, GL_BGRA, GL_UNSIGNED_BYTE, g_ov);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            g_ovtw = g_ovw; g_ovth = g_ovh; g_ovup = g_ovver;
+        } else if (g_ovup != g_ovver) { qTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_ovw, g_ovh, GL_BGRA, GL_UNSIGNED_BYTE, g_ov); g_ovup = g_ovver; }
+        g_ov = NULL;   /* (sent: the pictures in between use the card's copy; the memory may go) */
+    } else if (g_ovlive) { qActiveTexture(GL_TEXTURE4); qBindTexture(GL_TEXTURE_2D, g_ovtex); }
+    qUniform1i(C.ov, 4); qUniform1i(C.ovon, g_ovlive);
     qDrawArrays(GL_TRIANGLES, 0, 3);
     qBindFramebuffer(GL_FRAMEBUFFER, 0);
     qActiveTexture(GL_TEXTURE0);

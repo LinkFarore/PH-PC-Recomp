@@ -76,6 +76,9 @@ Roll cancels aiming.
 Blocks and other things Link holds on to: press the action button to take hold
 ("Let go" shows above Link), push the stick toward the block to push it or away
 to pull it, press the action button (or roll) to let go.
+Pull handles on walls: the action button takes hold ("Pull | Let go" shows above
+Link and the game's arrow button appears); hold the action button, or push the
+stick away from the wall, to pull; roll or push the stick sideways to let go.
 
 The map (D-pad down on a controller, Z on the keyboard): a round pen cursor
 appears. Move it with the stick / arrow keys (slow near the centre, fast at the
@@ -209,7 +212,28 @@ Texture filter (Settings > Display): smooths the 3D world's textures. Smooth ble
 neighbouring texels; xBR 2x-4x and HQ2x-4x first redraw each texture 2 to 4 times
 larger with rounded edges (soft see-through ones, such as light beams, and animated
 ones are smoothed instead). Off is the DS's own look. Needs "3D drawn by" the
-graphics card.
+graphics card. HD 4x and HD 6x turn each texture's areas into smooth painted shapes
+(made beside the game: plain textures show for a moment in a new place).
+
+Sun shadows (Settings > Display): the sun casts soft shadows from people, trees,
+cliffs and walls onto the world, in place of the DS's round shadows under people.
+Something just outside the picture casts no shadow into it. Needs the graphics card.
+
+2D filter (Settings > Display): the text boxes, menus, maps and HUD redrawn with
+smooth rounded shapes instead of big pixels. "All but the HUD" keeps the hearts,
+item button, tabs and corner map as the DS's pixel art. 2D filter style: HD (soft
+rounded shapes), xBR 4x, HQ4x, or Crisp (sharp, even strokes: best for text).
+
+Text font (Settings > Display): "RocknRoll One" draws the game's text and the port's
+labels in a smooth font at full resolution instead of the DS's small pixel font.
+Each letter stays where the DS puts it. Text on screen changes with the next line.
+
+Glow (Settings > Display): small bright lights (Ciela, warp lights, sparkles,
+flames) give off a soft glow. Soft or Strong. Needs the graphics card.
+
+Item icons (Settings > Display): "3D models" draws the items on the Items bar and
+the item button from the game's own 3D models (read from your ROM) instead of the
+DS's small pictures.
 
 Frame rate (Settings > Display): the game draws its 3D world about 30 times a
 second. 60, 120, 144, 165 or 240 add pictures in between, made from the game's own
@@ -262,14 +286,17 @@ raise Microphone sensitivity; if ordinary talking fills it, lower it.
 Drawing on a panel the game shows (the Cyclone Slate's symbols, the number on
 Grandpa's sign, a crested door): a ring pen appears on it. Move it with the
 stick or arrow keys and hold the action button to draw; roll (Shift / B)
-goes back. The mouse draws directly as before.
+goes back (at a crested door it leaves; draw the crest in one stroke, holding
+the action button the whole way). The mouse draws directly as before.
 Stopping time against Bellum (and Bellumbeck): when the hourglass icon is lit,
 "Stop time" shows above it; press Z (keyboard) or D-pad down (controller) and the
 figure eight is drawn for you (again if the game didn't take it). Clicking the
 icon with the mouse does the same.
 Closing the DS: with the sea chart open in front of a crest, hold C (keyboard)
 or LB + RB (controller); the picture folds shut like the DS and the chart is
-pressed onto the wall. Anywhere else this puts the game to sleep, as closing a
+pressed onto the wall. At the sun crest tablet (Temple of the Ocean King, B8):
+press the action button at the tablet, choose Sea Chart, then the
+Southwestern Sea, and hold C / LB + RB; a prompt at the bottom says so. Anywhere else this puts the game to sleep, as closing a
 DS does; let go to wake it.
 
 Keyboard and mouse

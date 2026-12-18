@@ -3,7 +3,10 @@
  * wrap. Spirit Tracks doesn't wrap those addresses (recomp/hle.txt), so these weak
  * stand-ins only satisfy the linker; they are never reached while g_game_ph is 0.
  * (Plain definitions: MinGW's linker doesn't resolve weak ones across objects; remove a
- * line here if Spirit Tracks ever wraps the same address.) */
+ * line here if Spirit Tracks ever wraps the same address.)
+ * This file is in the runtime's fixed core (runtime/link_order.mk): a line added here moves the core's code and stops
+ * earlier save states from loading in the Spirit Tracks build. New stubs go in ph_orig_stubs_late.c, which links with
+ * the movable part. */
 #include "rt.h"
 #ifdef GAME_ST   /* (built with -DGAME_ST: the Spirit Tracks tree) */
 #define STUB(n) void n(Cpu *c) { (void)c; DIE("%s: Phantom Hourglass hook reached in Spirit Tracks\n", #n); }

@@ -30,3 +30,6 @@ ov000:020686b8 wrap hle_st_msg_char
 ov093:0216b1c0 wrap hle_st_zelda_step
 ov093:0216b76c wrap hle_st_zelda_pathdraw
 ov093:02169340 wrap hle_st_zelda_pathmark
+# NNS_G2dCharCanvasDrawChar (main 02008a0c, Rev 0 = Rev 1): every letter the game writes into a text canvas; the
+# Text font setting draws its own font where the game's letters are (runtime/src/textfont.c, as in Phantom Hourglass)
+main:02008a0c wrap hle_canvas_draw_char
