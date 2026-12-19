@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.9.10
+
+**Changed**
+- **Shops show the real items.** Each ware on the shop board is drawn from the game's own 3D item model, read from
+  your ROM: bombs, arrows, Bombchus, bags and quivers, Heart Containers, Spirit Gems, the Wooden Shield, potions, and
+  Beedle's treasures, which are now named (Ruto Crown, Pink Coral and so on) instead of "Treasure". The highlighted ware
+  turns slowly in its row, and a picked ware comes forward, enlarged and turning, with its name and price, until you
+  buy it or put it back. Ship parts keep their pictures from the counter. (From the Spirit Tracks port's new shop.)
+  - The models are lit the way the game lights them (its cel shading), so bombs, the crown and potions are no
+    longer dark, and the potion glass is clearer.
+  - Spirit Gems use their adventure models (the Battle mode Force Gems were shown before).
+  - A picked ware comes forward as soon as the shopkeeper takes the press, not when Buy and Put back come up. A press
+    she doesn't take (while her words are still coming) no longer shows the ware coming forward and going back.
+  - After Put back the ring stays on that ware, not the first one, and it no longer jumps to the ware above or below
+    while she talks.
+  - The board's buttons no longer flicker between Continue and Pick / Leave.
+  - The item pictures are drawn about three times faster, so the turning ware no longer slows the game, and the enlarged
+    ware stays sharp while its pictures are drawn instead of changing between a small and a large picture as it turns.
+  - Models with jointed parts (such as the Ruto Crown) are no longer drawn squashed. (From the Spirit Tracks port.)
+- **Sun shadows** no longer darken see-through things such as glass, water and light beams. (From the Spirit Tracks port.)
+- **Text font:** the new letters find their place sooner while a line is still typing. (From the Spirit Tracks port.)
+
+**Fixed**
+- **Signing for a letter.** When the postman brings a letter (Jolene's challenge, and every letter after), the
+  game asks Link to sign for it. With a keyboard or controller there was no way past that panel: Action did
+  nothing, and only a mouse click on OK worked. Now the gold ring comes up on OK, and the stick moves it to
+  Rewrite. When the pad is empty (the first letter of a new game, or after Rewrite), the drawing pen comes up
+  inside it: move it with the stick and hold Action to sign, then press roll ("Done") and choose OK.
+
+Save states from 0.9.9 load in 0.9.10.
+
 ## 0.9.9
 
 **New** (looks in Settings > Display, all off by default, after the "remastered" look of fan videos; they

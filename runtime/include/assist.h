@@ -50,6 +50,7 @@ typedef struct {
     float sx[16], sy[16];
     u32 actor[16];
     int picked, pick, focus, focus_btn, rupees, talking, still;   /* still: every ware rests in its place */
+    int going;   /* a pick on its way (pick is the ware; picked not yet: Buy / Quit aren't up) */
 } ShopView;
 int assist_shop_view(ShopView *v);
 /* Phantom Hourglass's Cyclone Slate by the chart (assist.c): the Golden Frogs on the whole sea (chart pixels of

@@ -77,7 +77,8 @@ static int g_dbg_e = -1, g_dbg_mask;
 void single_debug_job(int e, int mask) { g_dbg_e = e; g_dbg_mask = mask; }
 const u32 *single_debug_out(void) { return g_job_dbg; }
 /* which layer renders the next frame needs (each is a full extra 2D render) */
-enum { NEED_TOUCH = 1, NEED_A2D = 2, NEED_B2D = 4, NEED_HUD = 8, NEED_TOP = 16 };
+enum { NEED_TOUCH = 1, NEED_A2D = 2, NEED_B2D = 4, NEED_HUD = 8, NEED_TOP = 16, NEED_FLUTE = 32 };
+static u32 g_job_flute[512 * 192];   /* Spirit Tracks' flute: engine A's 2D (the pipes) at the widescreen width, transparent */
 static int g_need = ~0;
 /* the layer jobs gpu2d.c renders (layers.h): defined here, outside the save states' memory (they point at this
  * file's pictures, which a later build may move; asked for again every frame) */
@@ -91,6 +92,7 @@ static void request_jobs(int top_engine) {
     if (g_need & NEED_A2D) g_ljobs[g_nljobs++] = (LayerJob){0, 0x1E, 0, 0, 0, g_job_a2d, 0, 0, 0};
     if (g_need & NEED_B2D) g_ljobs[g_nljobs++] = (LayerJob){1, 0x1F, 0, 0, 1, g_job_b2d, 0, 0, 0};
     if (g_need & NEED_HUD) g_ljobs[g_nljobs++] = (LayerJob){0, 0x1E, 1, 0, 1, g_job_hud, 0, 0, 0};
+    if (g_need & NEED_FLUTE) g_ljobs[g_nljobs++] = (LayerJob){0, 0x1E, 1, 0, 0, g_job_flute, 0, 0, 0};
     if (g_want_menu && g_nljobs + 5 <= MAX_LAYER_JOBS) {
         for (int k = 0; k < 2; k++) {
             int e = k ? 1 - top_engine : top_engine, bg = g_menu_bg[k] = bg_layer(e);
@@ -1767,6 +1769,48 @@ static float mini_x(float w) {
     if (g_game_ph && course_is("sea") && mini_top() + mini_h() > g_ch * 0.44f) x -= g_ch * 0.21f;
     return x;
 }
+/* Spirit Tracks: a line that points at the top screen ("Look, my dear. The closest one is here...": the DS shows the
+ * realm's map up there, an arrow and a blinking ring on the place). The single picture has no top screen, so while such a
+ * line is up the top screen is shown in a frame of its own at the top right, live (the arrow and the ring move), and
+ * stays while the top screen keeps that picture (the next lines are about it too), until it changes (back to the floor's
+ * map) or play goes on. Playtest 2026-12-19. */
+static void top_look(const u32 *top, int alpha, int cine) {
+    int assist_st_top_look_msg(void);
+    /* (what the top screen shows in ordinary play (outside the letterboxed talk: the floor's map) is remembered; such a
+     * line opens the frame whenever the top screen shows something else, whether the game put it up before the line
+     * (Anjean's "South of the Forest Temple ...": the map came with the line before) or just after it ("Look, my dear":
+     * looked up a moment before); it closes when the top screen is back to the ordinary picture) */
+    static int on, done; static float fade; static u8 base[32 * 24], snap[32 * 24]; static int have_base;
+    u8 cur[32 * 24];
+    for (int y = 0; y < 24; y++) for (int x = 0; x < 32; x++) {
+        u32 c = top[(y * 8 + 4) * 256 + x * 8 + 4];
+        cur[y * 32 + x] = (u8)((((c >> 16) & 255) * 2 + ((c >> 8) & 255) * 3 + (c & 255)) / 6);
+    }
+    int game_ui_mode(void);
+    if (!cine) { memcpy(base, cur, sizeof base); have_base = 1; on = done = 0; }
+    int db = 0, ds = 0;
+    for (int i = 0; i < 32 * 24; i++) { db += abs((int)cur[i] - (int)base[i]); ds += abs((int)cur[i] - (int)snap[i]); }
+    db /= 32 * 24; ds /= 32 * 24;
+    int msg = cine && have_base && assist_st_top_look_msg() && game_ui_mode() == 1;
+    if (!msg) done = 0;
+    if (msg && !on && !done && db > 24) { on = 1; memcpy(snap, cur, sizeof snap); }
+    else if (on && ds > 24) {
+        if (db <= 24) { on = 0; done = msg; }   /* (the ordinary picture again) */
+        else memcpy(snap, cur, sizeof snap);      /* (another special picture: shown too) */
+    }
+    if (on && game_ui_mode() != 1) on = 0;
+    if (on && ds <= 24 && ds > 2) { for (int i = 0; i < 32 * 24; i++) snap[i] = (u8)((snap[i] * 7 + cur[i]) / 8); }   /* (the arrow and ring move: follow slowly) */
+    if (getenv("PH_TOPLOOK")) on = 1;
+    fade += ((on ? 1.0f : 0.0f) - fade) * 0.2f;
+    if (fade < 0.02f) return;
+    int a = (int)(alpha * fade);
+    float h = g_ch * 0.50f, w = h * 256 / 192, m = g_ch * 0.03f;
+    float x = g_cw - w - m * 2, y = g_ch * 0.07f;
+    fill(x - m * 0.5f + 4, y - m * 0.5f + 6, w + m, h + m, 0xFF000000u, a * 90 / 256, m);
+    static u32 held[256 * 192];   /* (while it fades out: the last picture it showed, not the ordinary one come back) */
+    if (on) memcpy(held, top, sizeof held);
+    framed(on ? top : held, 256, 192, 0, 0, 256, 192, x, y, w, h, a);
+}
 static void minimap(const u32 *img, int big, int alpha) {
     double t0 = cp_on() ? host_seconds() : 0;
     int cx = 6, cy = 6, cw = 244, ch = 170;
@@ -1833,7 +1877,7 @@ static int g_hud_press;   /* frames D-pad down stays pressed (the Map button cli
 enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100 };   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
 static int g_settings_req;   /* the file screen's Settings button was clicked */
 int single_settings_request(void) { int r = g_settings_req; g_settings_req = 0; return r; }
-enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER };
+enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER, G_MENU };
 static void icon(int which, float x, float y, float h, int alpha) {
     ROLE(R2D_HUD, blit(k_icons[which], 16, 16, 0, 0, 16, 16, x, y, h, h, alpha, 0, 0, 1));
 }
@@ -1852,7 +1896,7 @@ static void dpad_up(float cx, float cy, float h, int alpha) {
     fill(cx - a, cy - l, 2 * a, l - a, 0xFFFFC23Cu, alpha, 0);
 }
 static const char *key_label(int g) {
-    static const int act[] = {KB_ACTION, KB_SLASH, KB_SPIN, KB_ROLL, KB_DSB, KB_MAP, -1, -2, KB_LID, KB_ITEM, KB_DSL, KB_PARTNER};
+    static const int act[] = {KB_ACTION, KB_SLASH, KB_SPIN, KB_ROLL, KB_DSB, KB_MAP, -1, -2, KB_LID, KB_ITEM, KB_DSL, KB_PARTNER, KB_MENU};
     if (act[g] == -1) {   /* the camera: DS L and R */
         static char b[48]; snprintf(b, sizeof b, "%s %s", keybind_name(KB_DSL), keybind_name(KB_DSR)); return b;
     }
@@ -1867,6 +1911,7 @@ static float glyph_w(float h, int g) {
     if (g == G_FOLD) return pad_cap(0, 0, h, PB_LID, 0, 0);
     if (g == G_ITEM) return pad_cap(0, 0, h, PB_ITEM, 0, 0);
     if (g == G_LB) return pad_cap(0, 0, h, PB_ITEMBAR, 0, 0);
+    if (g == G_MENU) return pad_cap(0, 0, h, PB_MENU, 0, 0);
     if (g == G_PARTNER && !(g_padbind[PB_PARTNER][0] == PS_DUP && g_padbind[PB_PARTNER][1] < 0)) return pad_cap(0, 0, h, PB_PARTNER, 0, 0);
     if (g == G_MAP && !(g_padbind[PB_DOWN][0] == PS_DDOWN && g_padbind[PB_DOWN][1] < 0)) return pad_cap(0, 0, h, PB_DOWN, 0, 0);
     if (g == G_MINI && !(g_padbind[PB_MAP][0] == PS_RS && g_padbind[PB_MAP][1] < 0)) return pad_cap(0, 0, h, PB_MAP, 0, 0);
@@ -1886,6 +1931,7 @@ static float glyph(float x, float y, float h, int g, int alpha) {
     if (g == G_FOLD) return pad_cap(x, y, h, PB_LID, alpha, 1);
     if (g == G_ITEM) return pad_cap(x, y, h, PB_ITEM, alpha, 1);
     if (g == G_LB) return pad_cap(x, y, h, PB_ITEMBAR, alpha, 1);
+    if (g == G_MENU) return pad_cap(x, y, h, PB_MENU, alpha, 1);
     if (g == G_PARTNER) {
         if (g_padbind[PB_PARTNER][0] == PS_DUP && g_padbind[PB_PARTNER][1] < 0) { dpad_up(x + h / 2, y + h / 2, h, alpha); return h; }
         return pad_cap(x, y, h, PB_PARTNER, alpha, 1);
@@ -2010,6 +2056,7 @@ static void draw_title_words(void) {
  * played lit (assist_st.c plays them) */
 int assist_st_flute(int *sel, int *blowing);
 static float glyph(float x, float y, float h, int g, int alpha);
+static float pill(float x, float y, float h, int ic, int g, const char *word, int alpha, int draw);
 void single_draw_flute(void) {
     int sel, blow;
     if (g_game_ph || !assist_st_flute(&sel, &blow)) return;
@@ -2019,6 +2066,16 @@ void single_draw_flute(void) {
     float cw[6], w = 0;
     for (int i = 0; i < 6; i++) { cw[i] = sw + inner + glyph_w(gh, g[i]); w += cw[i] + (i ? gap : 0); }
     float x = (g_cw - w) * 0.5f, y = g_ch * 0.045f;   /* (at the top: the game's own pipe row is at the bottom) */
+    /* (the Lokomo duets: the song's staff runs along the top of the upper screen, its notes above and on the lines, and
+     * the row covered them (nightly 7): the row goes under the staff. Its lines: dark rows across most of the screen) */
+    {   const u32 *im = g_s2d[0][0]; int last = -1, rows = 0;
+        for (int yy = 0; yy < 96; yy++) {
+            int n = 0;
+            for (int xx = 40; xx < 216; xx++) { u32 c = im[yy * 256 + xx]; if ((c >> 24) && ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255) < 120) n++; }
+            if (n > 140) { rows++; last = yy; }
+        }
+        if (rows >= 2 && last >= 0) y = (last + 7) * (float)g_ch / 192.0f;
+    }
     fill(x - gap, y - gap * 0.5f, w + 2 * gap, h + gap, 0xFF1B1D24u, 205, h * 0.45f);
     for (int i = 0; i < 6; i++) {
         int on = i == sel;
@@ -2028,6 +2085,11 @@ void single_draw_flute(void) {
         glyph(x + sw + inner, y + (h - gh) * 0.5f, gh, g[i], on ? 256 : 190);
         x += cw[i] + gap;
     }
+    /* how to put it away (playtest: "nothing on the flute screen showing how to exit"): the Menu button, as the DS's
+     * back arrow, beside the notes */
+    float ph = h * 0.86f, pw = pill(0, 0, ph, -1, G_MENU, "Put away", 256, 0), px = x + gap;
+    if (px + pw > g_cw - g_ch * 0.02f) px = g_cw - g_ch * 0.02f - pw;
+    pill(px, y + (h - ph) * 0.5f, ph, -1, G_MENU, "Put away", 230, 1);
 }
 
 /* a pill: icon (or none), button, word; returns its width (drawn when draw) */
@@ -2063,6 +2125,8 @@ static void draw_rail_marks(void) {
         float px = r * 1.2f / 14.0f, tw = text_width(num, px);
         draw_text(X - tw * 0.5f, Y - 7 * px - px, px, num, 0xFFF6E6B0u, 255);
     }
+    int assist_st_rail_lesson(void);
+    if (assist_st_rail_lesson()) return;   /* (a lesson's message is up: the map's keys do nothing meanwhile) */
     float h = g_ch * 0.05f, gap = h * 0.25f;
     const char *w0 = "Route here / stop at a fork", *w1 = "Stop at this station", *w2 = "Clear the stops";
     float a = pill(0, 0, h, -1, G_ACTION, w0, 255, 0), b = pill(0, 0, h, -1, G_SPIN, w1, 255, 0), c = n ? pill(0, 0, h, -1, G_ROLL, w2, 255, 0) : 0;
@@ -2158,7 +2222,7 @@ static void draw_surface_pen(void) {
     /* the same pen and legend as the map's (the number sign used to draw unlike the map) */
     pen_cursor(&g_touch_place, x, y, drawing, line, lx, ly);
     const int keys[3] = {0, 2, 3};
-    const char *lab[3] = {kind == 1 ? "Draw a symbol" : kind == 4 ? "Draw the crest" : "Draw", line ? "Draw the line" : "Straight line", line ? "Cancel line" : kind == 4 ? "Leave" : "Back"};
+    const char *lab[3] = {kind == 1 ? "Draw a symbol" : kind == 4 ? "Draw the crest" : kind == 5 ? "Sign" : "Draw", line ? "Draw the line" : "Straight line", line ? "Cancel line" : kind == 4 ? "Leave" : kind == 5 ? "Done" : "Back"};
     if (!g_game_ph) {   /* Spirit Tracks' Crested Doors: straight lines make one stroke (assist_st.c), lifting the pen ends it */
         lab[0] = line ? "Draw on" : "Draw a symbol"; lab[1] = line ? "Next corner" : "Straight lines"; lab[2] = line ? "Lift the pen" : "Back";
     }
@@ -2587,6 +2651,61 @@ static const u32 *text_box_of(const u32 *img, int *w, int *h) {
 }
 /* one screen's 3D shot as the whole picture (the opening at sea, the title): the
  * high-resolution render when the latest render was that screen's, else the DS-size one */
+/* THE SPIRIT FLUTE (Spirit Tracks): the upper screen is the picture here (engine A's: the 3D of Link playing and the row of
+ * pipes in 2D), shown as the field is, at the canvas's height and as wide as the 3D was drawn (widescreen), the 3D at the
+ * high resolution chosen. The single-screen pass doesn't draw a wide picture of the upper screen, so it is put together
+ * here: the 3D engine's latest picture, then engine A's 2D layers (a layer job at the wide width) over it. */
+static void place_flute(int touch) {
+    extern u16 g_3d_hd[2][192 * HD_SMAX][448 * HD_SMAX]; extern u16 g_3d_wide[192][WIDE_WMAX];
+    extern int g_3d_hd_w[2], g_3d_hd_s[2], g_3d_hd_ext[2], g_hd_back, g_hd_front, g_3d_wide_ext; extern u64 g_hd_used;
+    g_hd_used = g_frames;   /* (keep the high-resolution 3D rendered) */
+    gpu3d_hd_need();
+    float s = (float)g_ch / 192.0f;
+    int hb = g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front, S = g_3d_hd_s[hb], w;
+    if (S >= 2 && g_3d_hd_w[hb] >= 256 * S) {
+        int hw = g_3d_hd_w[hb], hh = 192 * S; w = hw / S;
+        size_t n = (size_t)hw * hh;
+        if (n > g_ocn) { free(g_ocbuf); g_ocbuf = malloc(n * 4); g_ocn = g_ocbuf ? n : 0; }
+        if (!g_ocbuf) return;
+        for (int y = 0; y < hh; y++) {
+            const u16 *r = g_3d_hd[hb][y]; u32 *o = g_ocbuf + (size_t)y * hw;
+            for (int x = 0; x < hw; x++) o[x] = (r[x] & 0x8000) ? rgb555(r[x]) : 0xFF000000u;
+        }
+        main_layer(g_ocbuf, hw, hh, (g_cw - w * s) * 0.5f, 0, w * s, (float)g_ch);
+    } else {   /* (no high-resolution 3D: the DS-sized one, as wide as it was drawn) */
+        w = 256 + 2 * g_3d_wide_ext; if (w > WIDE_WMAX) w = WIDE_WMAX;
+        size_t n = (size_t)w * 192;
+        if (n > g_ocn) { free(g_ocbuf); g_ocbuf = malloc(n * 4); g_ocn = g_ocbuf ? n : 0; }
+        if (!g_ocbuf) return;
+        for (int y = 0; y < 192; y++) for (int x = 0; x < w; x++) { u16 c = g_3d_wide[y][x]; g_ocbuf[(size_t)y * w + x] = (c & 0x8000) ? rgb555(c) : 0xFF000000u; }
+        main_layer(g_ocbuf, w, 192, (g_cw - w * s) * 0.5f, 0, w * s, (float)g_ch);
+    }
+    int jw = job_width(g_job_flute);
+    if (jw >= 256) ROLE(R2D_UI, blit(g_job_flute, jw, 192, 0, 0, jw, 192, (g_cw - jw * s) * 0.5f, 0, jw * s, (float)g_ch, 256, 0, 0, 1));
+    g_touch_place = (Placed){(g_cw - w * s) * 0.5f, 0, s, w, 192, touch, w > 256};   /* (the pointer slides the pipes: the touch screen's touches) */
+    g_touch_ok = 1;
+    /* The touch screen's text box (nightly 7, the Lokomo duets: "I'm going to start by teaching you how to play the
+     * Spirit Flute" and the rest of the lesson are on the touch screen, which this view leaves out: the lesson wasn't
+     * shown at all). Drawn at the foot of the picture as other views draw that screen's box, from the box's own sprites
+     * (assist_st_touch_msgbox; Action taps it there to turn the page) */
+    {   int r[4]; int assist_st_touch_msgbox(int r[4]);
+        if (!g_game_ph && assist_st_touch_msgbox(r)) {
+            static u32 tmp[256 * 192];
+            for (int eng = 0; eng < 2; eng++) {
+                const u32 *im = g_s2d[eng][1]; int lit = 0;
+                memset(tmp, 0, sizeof tmp);
+                for (int y = r[1]; y < r[3]; y++) for (int x = r[0]; x < r[2]; x++) { tmp[y * 256 + x] = im[y * 256 + x]; lit += (im[y * 256 + x] >> 24) != 0; }
+                if (lit < (r[2] - r[0]) * (r[3] - r[1]) / 2) continue;
+                int bw, bh; const u32 *box = message_box(tmp, &bw, &bh);
+                if (!box) continue;
+                float bs = (float)g_ch / 192.0f * 0.8f;
+                if (bw * bs > g_cw * 0.62f) bs = g_cw * 0.62f / bw;
+                ROLE(R2D_UI, blit(box, bw, bh, 0, 0, bw, bh, (g_cw - bw * bs) * 0.5f, g_ch * 0.96f - bh * bs, bw * bs, bh * bs, 250, 0, 0, 1));
+                break;
+            }
+        }
+    }
+}
 static void place_view(int k, float ox, float oy, float dw, float dh) {
     int w = g_s3d_w[k];
     extern u16 g_3d_hd[2][192 * HD_SMAX][448 * HD_SMAX];
@@ -3313,6 +3432,27 @@ static void draw_icon(const WareIcon *ic, int x, int y, int alpha, int shadow) {
  * later frames put back what they drew over (canvas_restore) and draw the two moving
  * pieces. It is drawn afresh when anything it shows changes (ledger_key). */
 static struct { u32 *px; size_t cap; u32 key; int valid, cw, ch; } g_lkeep;
+/* Spirit Tracks' shop board: what the shopkeeper says, from the game's message (assist_st.c), not a copy of its box */
+static int st_shop_say(char *out, int max) {
+    /* (the latest message the game looked up, whichever file it is in: the shop's own lines, and the item-get pages
+     * after a purchase) */
+    const char *dialogue_st_recent_file(int k, int max_age);
+    const char *f = NULL;
+    for (int k = 0; k < 6 && !f; k++) {   /* (the shopkeeper's own file and the item-get pages; not a name looked up for a label) */
+        const char *g = dialogue_st_recent_file(k, 1 << 30);
+        if (!g) break;
+        if (!strcmp(g, "st:shop") || !strcmp(g, "st:maingame")) f = g;
+    }
+    char t[1024]; int m = f ? dialogue_recent(f, 1 << 30, t, sizeof t) : -1;
+    int assist_st_shop_line(const char *file, int msg, char *out, int max);
+    if (m < 0 || assist_st_shop_line(f + 3, m, out, max) <= 0) { out[0] = 0; return 0; }
+    /* (only what was said since the board opened) */
+    u64 dialogue_recent_frame(const char *file); u64 assist_st_shop_open_frame(void);
+    if (dialogue_recent_frame(f) < assist_st_shop_open_frame()) { out[0] = 0; return 0; }
+    if (!strchr(out, ' ') && strlen(out) < 16) { out[0] = 0; return 0; }   /* (a button's label the game looked up: "Buy") */
+    return 1;
+}
+static u32 str_hash(const char *s) { u32 h = 2166136261u; while (*s) h = (h ^ (u8)*s++) * 16777619u; return h; }
 static u32 ledger_key(const ShopView *v, int boxw, int boxh, int portrait) {
     u32 h = 2166136261u;
 #define K(x) h = (h ^ (u32)(x)) * 16777619u
@@ -3329,7 +3469,50 @@ static LedgerGeo ledger_geo(void) {
     g.ox = (g_cw - 1280 * g.u) * 0.5f; g.oy = (g_ch - 720 * g.u) * 0.5f;
     return g;
 }
+/* Phantom Hourglass's treasures: the shop item's ItemId (ActorShopItem +0x164, the decomp's mItemId) 0x30..0x37 */
+static const char *const k_treasure_model[8] = {"gd_sango", "gd_perlA", "gd_perlB", "gd_uroko", "gd_mineral", "gd_crown", "gd_wing", "gd_ring"};
+static const char *const k_treasure_name[8] = {"Pink Coral", "White Pearl Loop", "Dark Pearl Loop", "Zora Scale", "Goron Amber",
+                                               "Ruto Crown", "Helmaroc Plume", "Regal Ring"};
+static int ware_treasure(const ShopView *v, int i) {   /* 0..7, or -1 */
+    if (!g_game_ph || i < 0 || i >= v->n || v->id[i] != 10 || !v->actor[i]) return -1;
+    u32 a = v->actor[i];
+    if (a < 0x02000000u || a >= 0x02400000u) return -1;
+    u32 item = rd32(a + 0x164);
+    return item >= 0x30 && item <= 0x37 ? (int)(item - 0x30) : -1;
+}
+/* a ware's own item-get 3D model (Player/get/<model>.nsbmd from the player's dump), for its row, the turning highlight and
+ * the enlarged pick: Spirit Tracks from the game's ItemId table (assist_st.c); Phantom Hourglass by ware kind (the shop's
+ * ware ids, k_ware_name). Ship parts and treasures have no one model: their rows keep the counter's cut-out pictures */
+static int ware_model(const ShopView *v, int i, char mdl[16]) {
+    if (i < 0 || i >= v->n) return 0;
+    if (!g_game_ph) {
+        const char *assist_st_ware_model(int id, char out[8]); char m8[8];
+        if (v->id[i] >= 0x100 && assist_st_ware_model(v->id[i] - 0x100, m8)) { snprintf(mdl, 16, "%s", m8); return 1; }
+        return 0;
+    }
+    static const char *const k_model[23] = {
+        NULL, NULL, "gd_bmset", "gd_arrowset", "gd_bomchu", "gd_heart_utu", "gd_bmbagM", "gd_arrowpod",
+        "gd_bcbagM", NULL, NULL, "gd_minaY", "gd_minaP", "gd_minaC",
+        "gd_shA", "gd_rev_bin", "gd_rev_binP", "gd_rev_binY", "gd_bmbagL",
+        "gd_arrowpodL", "gd_bcbagL", NULL, NULL};
+    int id = v->id[i];
+    if (getenv("PH_SHOPCROPS")) return 0;
+    int t = ware_treasure(v, i);
+    if (t >= 0) { snprintf(mdl, 16, "%s", k_treasure_model[t]); return 1; }
+    if (id < 0 || id > 22 || !k_model[id]) return 0;
+    snprintf(mdl, 16, "%s", k_model[id]);
+    return 1;
+}
+static const char *ware_name(const ShopView *v, int i) {
+    const char *assist_st_ware_name(int id);
+    if (!g_game_ph) return v->id[i] >= 0x100 ? assist_st_ware_name(v->id[i] - 0x100) : "?";
+    int t = ware_treasure(v, i);
+    if (t >= 0) return k_treasure_name[t];
+    return v->id[i] >= 0 && v->id[i] <= 22 ? k_ware_name[v->id[i]] : "?";
+}
 static int ledger_keep_ok(const ShopView *v, u32 *key_out);
+static inline int ceil_i(float v) { int i = (int)v; return v > (float)i ? i + 1 : i; }   /* (no ceilf: a new import moves the save states' pinned memory, twin-notes 111) */
+int assist_st_shop_early(void);   /* (assist_st.c: the counter coming) */
 static void place_ledger(const ShopView *v, int kept) {
     g_ctx_name = "shop";
     extern u64 g_hd_used; g_hd_used = g_frames;   /* (keep the high-resolution views coming) */
@@ -3340,20 +3523,23 @@ static void place_ledger(const ShopView *v, int kept) {
     const LedgerPic *P = &g_lpic[0];
     int portrait = P->px && g_frames - P->frame < 30;
     int bw = 0, bh = 0; const u32 *box = NULL;
-    for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh);
+    static char say[1024]; int st_say = !g_game_ph && v->n > 0 && st_shop_say(say, sizeof say);   /* (none while the wares are still coming) */
+    if (g_game_ph) for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh);
     float said_y = LY(390), bs = box ? lw * u / bw : 0, said_h = box ? bh * bs : 0;
+    if (st_say) { bw = (int)str_hash(say); bh = 1; said_h = 190 * u; }
     float top = 132, bottom = 592, rowh = v->n ? (bottom - top) / v->n : 80;
     if (rowh > 92) rowh = 92;
     float rx = 520, rw = 1168 - rx;
 
-    if (!box) bw = bh = 0;
+    if (!box && !st_say) bw = bh = 0;
     /* the counter behind the board, soft and dark (a layer of its own under the canvas
      * when the window can; else part of the kept canvas) */
     if (g_s3d_w[1] && (!kept || g_split_ok)) backdrop_blur(g_s3d[1], g_s3d_w[1], 192, 150);
 
     /* the wares' pictures: made while none is picked (a picked one is lifted to the
-     * camera, the others hidden behind it), again when the counter view is new */
-    {
+     * camera, the others hidden behind it), again when the counter view is new
+     * (Phantom Hourglass; Spirit Tracks draws each ware's own model, below) */
+    if (g_game_ph) {
         const LedgerPic *B = &g_lpic[1];
         static u64 made_from = ~0ull, made_at, tried_at; static int made_n, made_w, made_ids, made_still, made_times, fails;
         float ich = rowh - 22, icw = ich * 1.25f;
@@ -3431,9 +3617,16 @@ static void place_ledger(const ShopView *v, int kept) {
             /* the ware itself on a plain tile */
             float ich = rowh - 22, icw = ich * 1.25f;
             fill(LX(rx + 8), LY(y + 6), icw * u, ich * u, focus ? 0xFFF3E6C2u : 0xFFE6D5ABu, a, 12 * u);
-            if (i < 16 && g_wicon[i].ok)
+            char mdl[16]; int hasm = ware_model(v, i, mdl);
+            if (g_game_ph && !hasm && i < 16 && g_wicon[i].ok)
                 draw_icon(&g_wicon[i], (int)(LX(rx + 8) + (icw * u - g_wicon[i].w) * 0.5f), (int)(LY(y + 6) + (ich * u - g_wicon[i].h) * 0.5f), a, (int)(3 * u));
-            const char *name = v->id[i] >= 0 && v->id[i] <= 22 ? k_ware_name[v->id[i]] : "?";
+            if (hasm && !(!v->picked && i == v->focus)) {   /* (the item's own model from the player's dump; the highlighted
+                                                            * one turns, drawn each frame below) */
+                float side = (ich < icw ? ich : icw) * u;
+                const u32 *px = itemicon_get(mdl, (int)ceilf(side), 0, 0.30f, 0, 0.86f);
+                if (px) { int n = itemicon_size_of(px); ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, LX(rx + 8) + (icw * u - side) * 0.5f, LY(y + 6) + (ich * u - side) * 0.5f, side, side, a, 0, 0, 1)); }
+            }
+            const char *name = ware_name(v, i);
             float px = (h > 60 ? 27 : h * 0.45f) * u / 14.0f;
             draw_text(LX(rx + 8 + icw + 20), LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, name, 0xFF2E2416u, a);
             if (!sold && v->price[i] > 0) {
@@ -3449,7 +3642,7 @@ static void place_ledger(const ShopView *v, int kept) {
         float y = top + i * rowh, h = rowh - 10;
         if (!v->picked && v->id[i] > 1) hit(LX(rx), LY(y), rw * u, h * u, HUD_SHOP + i);
     }
-    if (box && v->talking) hit(LX(112), said_y, lw * u, said_h, HUD_SHOP + 102);   /* (a click turns the page) */
+    if ((box || st_say) && v->talking) hit(LX(112), said_y, lw * u, said_h, HUD_SHOP + 102);   /* (a click turns the page) */
     /* the buttons */
     float bth = 52 * u, by = LY(612), gap = 16 * u;
     if (v->talking) {
@@ -3487,6 +3680,87 @@ static void place_ledger(const ShopView *v, int kept) {
         blit(P->px, P->w, P->h, (P->w - cw) / 2, 0, cw, ch, LX(117), LY(87), fw, fh, 256, 13 * u, 0, 0);
     }
     if (box) ROLE(R2D_UI, blit(box, bw, bh, 0, 0, bw, bh, LX(112), said_y, bw * bs, said_h, 256, 0, 0, 1));
+    if (st_say) {   /* (Spirit Tracks: the words on a parchment card under the shopkeeper, in the game's font) */
+        bordered(LX(112), said_y, lw * u, said_h, 14 * u, 4 * u, 0xFF8A6A3Au, 0xFFFBF3DCu, 256);
+        int nl = 0; for (const char *q = say; *q; q++) nl += *q == '\n' && q[1] && q[1] != '\n';
+        nl++;
+        float lh = 33 * u; if (nl > 4) lh = (said_h - 28 * u) / nl;   /* (two pages of the game's: one card) */
+        float px = (lh < 33 * u ? lh / 33.0f * 25.0f : 25.0f) * u / 14.0f, ty = said_y + 14 * u;
+        char ln[256]; const char *q = say;
+        for (int l = 0; *q && l < 8; l++) {
+            int k = 0; while (*q && *q != '\n' && k < 255) ln[k++] = *q++;
+            ln[k] = 0; if (*q == '\n') q++;
+            if (!k) continue;   /* (a blank line: the game's next page; here the words simply go on) */
+            remark_seg(LX(130), ty, px, ln, 1); ty += lh;
+        }
+    }
+    /* Spirit Tracks: the highlighted ware turns in its row; a picked ware comes forward, enlarged and turning, over the list
+     * (2026-12-19: "I want the currently selected/hovered over item to spin ... when the player presses to select an
+     * item, it focuses the item, enlarging it"). Both turn together (one clock), so a ware keeps its angle as it grows. */
+    {
+        enum { STEPS = 72 };   /* (one turn in 144 frames: 2.4 s) */
+        int step = (int)((g_frames / 2) % STEPS);
+        static float zt; static int zrow = -1;   /* (0: in its row .. 1: enlarged; the ware it is) */
+        char mdl[16];
+        int want = (v->picked || v->going) && ware_model(v, v->pick, mdl) ? v->pick : -1;
+        if (want >= 0 && want != zrow) { zrow = want; if (zt > 0.5f) zt = 0.5f; }
+        static u64 zlast; float dt = g_frames > zlast && g_frames - zlast < 8 ? (float)(g_frames - zlast) : 1; zlast = g_frames;
+        zt += (want >= 0 ? 1 : -1) * dt / 12.0f; if (zt > 1) zt = 1;
+        if (zt <= 0) { zt = 0; if (want < 0) zrow = -1; }
+        float ich = rowh - 22, icw = ich * 1.25f, side0 = (ich < icw ? ich : icw) * u;
+        /* the highlighted ware, turning in its row */
+        int hov = !v->picked && ware_model(v, v->focus, mdl) && !(zrow == v->focus && zt > 0) ? v->focus : -1;
+        /* (the enlarged pictures: drawn at most 384 px and scaled, on the background thread, from the moment a ware is
+         * highlighted, so they are ready, or nearly, when it is picked) */
+        float area_h = bottom - top - 104, big = (rw < area_h ? rw : area_h) * u;
+        int bigpx = ceil_i(big) < 384 ? ceil_i(big) : 384;
+        { int pre = want >= 0 ? want : hov;
+          if (pre >= 0 && ware_model(v, pre, mdl)) itemicon_spin_prefetch(mdl, bigpx, STEPS, 0.30f, 0.86f, step + 3); }
+        if (hov >= 0 && ware_model(v, hov, mdl)) {
+            float x = LX(rx + 8) + (icw * u - side0) * 0.5f, y = LY(top + hov * rowh + 6) + (ich * u - side0) * 0.5f;
+            int n = 0; const u32 *px = itemicon_spin(mdl, ceil_i(side0), step, STEPS, 0.30f, 0.86f, &n);
+            if (!px) { px = itemicon_get(mdl, ceil_i(side0), 0, 0.30f, 0, 0.86f); n = px ? itemicon_size_of(px) : 0; }
+            if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, x, y, side0, side0, 256, 0, 0, 1));
+        }
+        /* the picked ware, coming forward */
+        if (zrow >= 0 && zt > 0 && zrow < v->n && ware_model(v, zrow, mdl)) {
+            float e = zt * zt * (3 - 2 * zt);
+            float bx = LX(rx + rw * 0.5f) - big * 0.5f, byy = LY(top + 4) + (area_h * u - big) * 0.5f;
+            float sx0 = LX(rx + 8) + (icw * u - side0) * 0.5f, sy0 = LY(top + zrow * rowh + 6) + (ich * u - side0) * 0.5f;
+            float sd = side0 + (big - side0) * e, x = sx0 + (bx - sx0) * e, y = sy0 + (byy - sy0) * e;
+            /* the list behind it fades back */
+            fill(LX(rx - 8), LY(top - 8), (rw + 16) * u, (bottom - top + 8) * u, 0xFFF1E3C0u, (int)(250 * e), 18 * u);
+            fill(x + sd * 0.12f, y + sd * 0.12f, sd * 0.76f, sd * 0.76f, 0xFFFFF8E2u, (int)(200 * e), sd * 0.38f);   /* (a soft light behind it) */
+            /* (only sharp pictures here, never the row's enlarged (playtest 2026-12-19: "a low quality version of the
+             * item initially"): the clock's angle when it is drawn, else the next one along from the last shown, else the
+             * nearest drawn before the clock (PH: the background draws every 8th angle first), else the last shown again;
+             * the very first, drawn now if the background has none yet) */
+            static int bstep = -1; static char bmdl[8];
+            if (strcmp(bmdl, mdl)) { bstep = -1; snprintf(bmdl, sizeof bmdl, "%s", mdl); }
+            int n = 0; const u32 *px = itemicon_spin_ready(mdl, bigpx, step, STEPS, 0.30f, 0.86f, &n);
+            if (px) bstep = step;
+            else if (bstep >= 0 && (px = itemicon_spin_ready(mdl, bigpx, bstep + 1, STEPS, 0.30f, 0.86f, &n))) bstep = (bstep + 1) % STEPS;
+            else if ((px = itemicon_spin_near(mdl, bigpx, step, STEPS, 0.30f, 0.86f, &n))) {}
+            else if (bstep >= 0) px = itemicon_spin_ready(mdl, bigpx, bstep, STEPS, 0.30f, 0.86f, &n);
+            if (!px) { px = itemicon_spin_now(mdl, bigpx, step, STEPS, 0.30f, 0.86f, &n); if (px) bstep = step; }
+            if (!px) { px = itemicon_get(mdl, ceil_i(side0), 0, 0.30f, 0, 0.86f); n = px ? itemicon_size_of(px) : 0; }
+            if (px) ROLE(R2D_NONE, blit(px, n, n, 0, 0, n, n, x, y, sd, sd, 256, 0, 0, 1));
+            if (e > 0.6f) {   /* its name and price under it */
+                int a = (int)(256 * (e - 0.6f) / 0.4f);
+                const char *name = ware_name(v, zrow);
+                float tp = 34 * u / 14.0f, ty = byy + big + 8 * u;
+                float tw = text_width(name, tp);
+                draw_text(LX(rx + rw * 0.5f) - tw * 0.5f, ty, tp, name, 0xFF2E2416u, a);
+                if (v->price[zrow] > 0) {
+                    char t[16]; snprintf(t, sizeof t, "%d", v->price[zrow]);
+                    float pp = 30 * u / 14.0f, pw = text_width(t, pp), rh = 28 * u, rwid = 8 * floorf(rh / 13.0f);
+                    float px0 = LX(rx + rw * 0.5f) - (rwid + 8 * u + pw) * 0.5f, py = ty + 14 * tp + 10 * u;
+                    rupee(px0, py + (14 * pp - rh) * 0.5f, rh, a);
+                    draw_text(px0 + rwid + 8 * u, py, pp, t, 0xFF2E7D32u, a);
+                }
+            }
+        }
+    }
 #undef LX
 #undef LY
 }
@@ -3498,8 +3772,8 @@ static int ledger_keep_ok(const ShopView *v, u32 *key_out) {
     const LedgerPic *P = &g_lpic[0];
     int portrait = P->px && g_frames - P->frame < 30;
     int bw = 0, bh = 0; const u32 *box = NULL;
-    for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh);
-    if (!box) bw = bh = 0;
+    if (g_game_ph) { for (int eng = 0; eng < 2 && !box; eng++) box = text_box_of(g_s2d[eng][0], &bw, &bh); if (!box) bw = bh = 0; }
+    else { static char say[1024]; if (st_shop_say(say, sizeof say)) { bw = (int)str_hash(say); bh = 1; } }
     return ledger_key(v, bw, bh, portrait) == g_lkeep.key;
 }
 /* MARKING A PICTURE (the torch painting on the Isle of Ember, assist.c): the DS
@@ -3712,7 +3986,10 @@ void single_compose(void) {
     memcpy(g_s2d[1][a_top ? 1 : 0], g_job_b2d, sizeof g_s2d[0][0]);
     /* a shop (assist.c knows its wares): the ledger; kept from frame to frame while nothing on it changes */
     ShopView shop;
-    int ledger = capture && assist_shop_view(&shop) && shop.n > 0;
+    /* (Spirit Tracks: also while the game's camera is coming down onto the counter, before its shop screen is up and
+     * the screens are captured: assist_st.c, the counter coming) */
+    int ledger = g_game_ph ? capture && assist_shop_view(&shop) && shop.n > 0
+                           : assist_shop_view(&shop) && (shop.n > 0 || assist_st_shop_early()) && (capture || assist_st_shop_early());
     if (getenv("PH_LEDGERLOG") && !ledger && g_frames % 20 == 0) { ShopView t; int sv = assist_shop_view(&t); fprintf(stderr, "[ledger] f%llu none: capture %d shop %d n %d picked %d\n", (unsigned long long)g_frames, capture, sv, sv ? t.n : -1, sv ? t.picked : -1); }
     if (ledger) {
         /* steadied for the eye: the "waiting for a press" flag is read on alternate
@@ -3793,6 +4070,11 @@ void single_compose(void) {
         /* (PH too: its lower screen's list has Link; the upper one's view cut him off) */
         if (g_seam_force_k >= 0) g_seam_k = g_seam_force_k;
         if (!g_game_ph && !st_title && g_seam_cam && st_halves_scene()) one_cam = g_seam_cam = 0;
+        /* Spirit Tracks' shop counter (UI 16; nightly 7): the two screens are two shots, the shopkeeper over a close-up
+         * of the wares on the counter, and the game takes a ware's tap where the close-up draws it. The seam camera's
+         * view of the lower list (scale 2) showed the counter at half the size, so a ware had to be clicked about twice
+         * as far from the screen's foot as it was drawn (the red potion halfway up the screen). The DS's two shots */
+        if (!g_game_ph && !st_title && game_mode() == 2 && game_ui_mode() == 16) one_cam = g_seam_cam = 0;
         {   /* halves that aren't one camera (the shop's portrait over its counter): the
              * DS's two halves, until the scene changes (a new course or map) */
             extern int g_union_good; static int bad, off, good_seen; static u32 scene;
@@ -4052,6 +4334,7 @@ void single_compose(void) {
             if (g_peek) minimap(top, 1, alpha);
             else if ((course_is("sea") || (!halted && !cine && !g_iris)) && alpha > 0 && !g_mini_hidden && play) minimap(top, 0, (int)(alpha * g_mini_fade));
             if (!g_peek) top_remark(top);
+            if (!g_game_ph && !g_peek) top_look(top, alpha, cine);
             /* (at sea the DS keeps the chart up through talk and the spyglass view:
              * Ciela adding a newly found island to it, Linebeck's remarks; it stays
              * in the corner) */
@@ -4160,23 +4443,14 @@ void single_compose(void) {
         float s = (float)g_ch / 192.0f, mw = 256 * s;
         float colx = mw, colw = g_cw - mw;
         if (!g_game_ph && game_ui_mode() == 9) {
-            /* THE SPIRIT FLUTE: Link playing (the upper screen, with its row of pipes) is the picture;
-             * the pipes to slide with the pointer sit framed at the side; the buttons are the notes
-             * (the legend under the picture, assist_st.c) */
+            /* THE SPIRIT FLUTE: Link playing (the upper screen, with its row of pipes) is the picture; the
+             * buttons are the notes (the legend over the picture, single_draw_flute; assist_st.c plays them) */
+            /* (as a single-screen game shows it: the whole picture, Link playing in the wide view at the chosen resolution,
+             * the pipes at its foot. The upper screen here is engine A's picture, 3D and all, so it is placed as the field
+             * is: high resolution and wide. It was the DS's 256 x 192 picture, 4:3 and blocky: playtest) */
             g_ctx_name = "flute";
-            backdrop_blur(top, 256, 192, 150);
-            float tw = 256 * s, tx = (g_cw - tw) * 0.5f;
-            if (g_cw - tw > g_ch * 0.5f) tx = g_ch * 0.03f;
-            blit(top, 256, 192, 0, 0, 256, 192, tx, 0, tw, (float)g_ch, 256, 0, 0, 0);
-            g_touch_place = (Placed){tx, 0, s, 256, 192, 1, 0};   /* (the pointer slides the pipes on the picture) */
-            g_touch_ok = 1;
-            float pw = g_cw - (tx + tw) - g_ch * 0.06f, ph = pw * 192 / 256;
-            if (pw > g_ch * 0.2f) {
-                float px0 = tx + tw + g_ch * 0.03f, py0 = (g_ch - ph) * 0.35f;
-                ROLE(R2D_UI, framed(g_job_touch, 256, 192, 0, 0, 256, 192, px0, py0, pw, ph, 256));
-                g_touch_place = (Placed){px0, py0, pw / 256.0f, 256, 192, 1, 0};
-                g_touch_ok = 1;
-            }
+            (void)colx; (void)colw; (void)s;
+            place_flute(touch);
         } else {
         backdrop_blur(top, 256, 192, 150);   /* the game, blurred, behind everything */
         ROLE(R2D_UI, blit(g_job_touch, 256, 192, 0, 0, 256, 192, 0, 0, mw, (float)g_ch, 256, 0, 0, 0));
@@ -4315,6 +4589,12 @@ void single_compose(void) {
              * goes where they are, not on the view's own mapping of the touch screen. Spirit Tracks' Tower lobby, "Do you
              * want to go back to the entrance?": the ring sat on the message's words) */
             const Placed *p = g_hud_ok ? &g_hud_place : &g_touch_place;
+            /* (... unless nothing of the HUD is there: a target in the touch screen's 3D, the shop's wares on its counter
+             * (nightly 7), is where the scene draws that screen) */
+            if (g_hud_ok && g_touch_ok && g_hud_img) {
+                int cx = (x0 + x1) / 2 + (g_hud_place.wide ? dx : 0), cy = (y0 + y1) / 2;
+                if (cx >= 0 && cy >= 0 && cx < g_hud_place.w && cy < 192 && !(g_hud_img[cy * g_hud_place.w + cx] >> 24)) p = &g_touch_place;
+            }
             float X0 = p->x + (x0 + (p->wide ? dx : 0)) * p->s, Y0 = p->y + y0 * p->s, s = p->s;
             for (int i = 0; i < g_nmoved; i++) {   /* a piece drawn elsewhere (menu corner buttons) */
                 const Moved *m = &g_moved[i];
@@ -4350,6 +4630,7 @@ void single_compose(void) {
             if (kind == TOP_TEXT) g_need |= a_top ? NEED_A2D : NEED_B2D; /* the message box */
             if (!strcmp(g_ctx_name, "storybook")) g_need |= a_top ? NEED_A2D : NEED_B2D;   /* (the narration, however short) */
             if (g_bar_linger && !a_top) g_need |= NEED_A2D;              /* Spirit Tracks' menu bar, carried to the edges */
+            if (!strcmp(g_ctx_name, "flute")) g_need |= NEED_FLUTE | NEED_A2D | NEED_B2D;   /* the flute's pipes over its own 3D; each screen's 2D (the touch screen's text box) */
             g_wide_touch_off = 0;
         }
     }

@@ -751,6 +751,43 @@ two side planes out to the wide picture's edges: the half angle's tangent times 
 own tile bounds were already widened (`hle_map_view_bounds`, hle_wide.c). `PH_NOWIDECULL=1` keeps the DS's planes.
 A test in Mercay: Linebeck just past the left edge counts as in view with it, off without.
 
+## The shop board's models
+
+The shop board (`single.c place_ledger`) draws each ware's item-get model (`itemicons.c`, `Player/get/gd_*` from the
+player's ROM) instead of the cut-out from the counter view: `ware_model()` maps the shop item kind (ActorShopItem +0x158,
+`ShopItem_*` in the decomp) to a model (bombs `gd_bmset`, arrows `gd_arrowset`, Bombchus `gd_bomchu`, Heart Container
+`gd_heart_utu`, bags `gd_bmbagM/L`, quivers `gd_arrowpod/L`, Bombchu bags `gd_bcbagM/L`, Spirit Gems `gd_minaY/P/C` for
+Courage / Power / Wisdom (not `gd_force_*`, Battle mode's Force Gems), shield `gd_shA`, potions `gd_rev_bin`, `gd_rev_binP`, `gd_rev_binY`); a treasure's own ItemId (+0x164,
+`mItemId`, 0x30..0x37) gives its model and name. Ship parts and Sold out keep the counter cut-outs (`PH_SHOPCROPS=1`
+uses them for every row). The highlighted ware turns (`itemicon_spin`, 72 steps, one turn in 2.4 s) and a picked one
+grows into the middle of the list (pictures drawn ahead on a worker thread, every 8th angle first, then 4th, 2nd,
+all; `itemicon_spin_near` shows the nearest angle drawn big, so the picture never drops to the row's size while the
+set fills). It grows once the game has taken the Action press or click (`ShopView.going`: assist.c `g_pick_frame` and the shop
+manager's chosen ware, pointer 02183DE0, state 1, +0x14 >= 0, set ~9 frames after the press and ~30 before Buy / Put back
+come up; it stays set while a put-back ware goes home, hence the press's frame too; a press taken by her words never sets
+it). The focus is kept by ware (`g_focus_ware`), not by its place on the screen, and after Put back it starts on the ware
+last picked (`g_shop_pref` from `g_pick_actor`). The board's `talking` is held 3 frames (with 3D on both screens the
+message state reads every other frame, which flickered Continue / Pick). Drawing: the texel's alpha decides the pass
+before any lighting, only materials with see-through texels go through the second pass, sp^24 by squaring, and pictures
+of 160 px and more are drawn at 2x instead of 3x: about 3x faster (288 px: 50-75 ms -> 16-23 ms natively). Harness:
+`iconbench MODEL SIZE N` times N turning pictures; `PH_ICONPHASE=1` logs load / draw / outline times. The models' materials are cel shaded (polygon
+attribute mode 2, toon): `itemicons.c` lights them as the toon table does (light brightness divided by the diffuse
+colour, so the texture keeps its own colour) instead of modulating by the grey diffuse (`PH_ICONMODULATE=1` for the
+old way; `PH_ICONLOG=1` logs each material). Shared with Spirit Tracks, whose rows
+come from its ItemId table. Harness: `iconpng MODEL FILE [SIZE]` writes a model's picture.
+
+## Signing for a letter
+
+The postman's letters (Jolene's challenge on Zauz's island, and every letter after) end with a signature panel: a pad
+with the last signature, OK on the left and Rewrite on the right along the bottom of the touch screen. The postman's
+request (`field` message 24) stays up the whole time, so the game counts as talking and the touch-screen mode stays
+the field's (1): the button layer took Action as "turn the page" and tapped the text box, which does nothing there.
+`assist.c sign_buttons()` recognises the panel by that message plus two 70-120 px buttons below DS y 150, one each
+side of the middle, and turns the focus ring on for it, starting on OK (`g_sign_pref`). An empty pad shows Rewrite
+alone until something is drawn, so then the map's pen comes up inside the pad (draw kind 5: the stick moves it within
+DS 48..203 x 101..144, Action held draws, Spin makes straight lines, roll is "Done" and gives the ring back). Found
+with the HTW test saves (23-2: Zauz's house before the Pure Metals), at the mailbox by the dock.
+
 ## Pull handles, crested doors, the sun crest tablet
 
 - Pull handle: map object 71 on a wall (ToOK B2). A tap takes hold (Link's state 3); the game then shows a 32x32

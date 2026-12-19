@@ -198,6 +198,18 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             extern int g_frame_rate; g_frame_rate = atoi(a1); reply("ok %d", g_frame_rate);
         } else if (!strcmp(cmd, "sun")) {   /* sun 0|1: Settings > Display > Sun shadows */
             extern int g_sun_shadows; g_sun_shadows = atoi(a1); reply("ok %d", g_sun_shadows);
+        } else if (!strcmp(cmd, "iconpng")) {   /* iconpng MODEL FILE [SIZE]: an item-get model's picture (itemicons.c), for checks */
+            const u32 *itemicon_get(const char *, int, float, float, float, float); int itemicon_size_of(const u32 *);
+            int write_png_alpha(const char *, const u32 *, int, int);
+            const u32 *px = itemicon_get(a1, a3[0] ? atoi(a3) : 128, 0, 0.30f, 0, 0.86f);
+            if (px) { int n = itemicon_size_of(px); write_png_alpha(a2, px, n, n); reply("ok %d", n); } else reply("err no model %s", a1);
+        } else if (!strcmp(cmd, "iconbench")) {   /* iconbench MODEL SIZE N: N turning pictures drawn (itemicon_spin), ms each; FILE written as the last */
+            const u32 *itemicon_spin(const char *, int, int, int, float, float, int *); double host_seconds(void);
+            int sz = a2[0] ? atoi(a2) : 288, nn = a3[0] ? atoi(a3) : 8, got = 0; double t0 = host_seconds();
+            static int bk; int st = 40 + (bk++ % 50); for (int i = 0; i < nn; i++) itemicon_spin(a1, sz, i * 3, st, 0.30f, 0.86f, &got);
+            reply("ok %.1f ms each at %d", (host_seconds() - t0) * 1e3 / (nn > 0 ? nn : 1), got);
+        } else if (!strcmp(cmd, "textfont")) {   /* textfont 0|1: Settings > Display > Text font (the DS's, RocknRoll One) */
+            extern int g_text_font; g_text_font = atoi(a1); reply("ok %d", g_text_font);
         } else if (!strcmp(cmd, "hd2dstyle")) {   /* hd2dstyle 0|1|2|3: the 2D filter's scaler (HD, xBR 4x, HQ4x, Crisp) */
             extern int g_hd2d_style; g_hd2d_style = atoi(a1); reply("ok %d", g_hd2d_style);
         } else if (!strcmp(cmd, "hd2d")) {   /* hd2d 0|1|2: Settings > Display > 2D filter (off, all, all but the HUD) */

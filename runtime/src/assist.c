@@ -919,9 +919,14 @@ static Target g_tg[MAX_TG];
 typedef struct { u32 actor; int id, price, tg; float sx, sy; } ShopWare;
 static ShopWare g_wares[16]; static int g_nwares;   /* (shops, below) */
 static u32 g_pick_actor;   /* the ware last picked (it is lifted to the camera: the ledger marks it) */
+static u64 g_pick_frame;   /* when it was picked (0: no pick on its way): the board enlarges it at once, not when Buy / Quit come */
+static u32 g_focus_ware;   /* shops: the ware the focus is on (kept by the ware, not by its place: the wares' places on the
+                            * screen shift as the counter view moves, and a ring kept by overlap could jump to a neighbour) */
 static int g_shop_lifted;   /* a ware is off its place */
 static int g_shop, g_shop_picked, g_nwares; extern int g_shop_ledger; static int ledger_step(int from, int d);   /* (shops, below) */
 static int g_shop_pref = -1;   /* shops: the target to start the focus on (the first ware) */
+static int g_sign_pref = -1;   /* the postman's signature panel: start the focus on OK (sign_panel) */
+static int g_sign_draw;        /* its pad is being drawn on with the pen (sign_buttons) */
 static int g_ntg, g_focus = -1, g_nav, g_bar;
 static int g_bar_bx = -1, g_bar_by;   /* the open bar's close arrow (DS), -1 none */
 extern int g_screen_wide_ext;
@@ -1387,7 +1392,10 @@ static int assist_nav(u16 *keys, AssistInput *in, AssistInput *prev, int active)
             if (n >= 0 && fabsf(tcx(&g_tg[n]) - tcx(&g_focus_rect)) + fabsf(tcy(&g_tg[n]) - tcy(&g_focus_rect)) < 14) same = n;
         }
     }
+    if (g_shop && !g_shop_picked && g_focus_ware)
+        for (int i = 0; i < g_nwares; i++) if (g_wares[i].actor == g_focus_ware && g_wares[i].tg >= 0 && g_wares[i].tg < g_ntg) same = g_wares[i].tg;
     if (same < 0 && g_shop_pref >= 0 && g_shop_pref < g_ntg) same = g_shop_pref;
+    if (same < 0 && g_sign_pref >= 0 && g_sign_pref < g_ntg) same = g_sign_pref;
     if (same < 0) {   /* the first of the main buttons in reading order (not the corner back button) */
         float best = 1e9f;
         int amax = 0;
@@ -1429,10 +1437,11 @@ static int assist_nav(u16 *keys, AssistInput *in, AssistInput *prev, int active)
     prev_dir = dir < 0 ? -dir : dir;
     *keys |= 0xF0;
     g_focus_rect = g_tg[g_focus];
+    if (g_shop && !g_shop_picked) { g_focus_ware = 0; for (int i = 0; i < g_nwares; i++) if (g_wares[i].tg == g_focus) g_focus_ware = g_wares[i].actor; }
     if (in->action && !prev->action) {
         if (!g_ring) g_ring = 1;   /* first press after using the mouse: show the focus */
         else {
-            if (g_shop && !g_shop_picked && !g_shop_lifted) for (int i = 0; i < g_nwares; i++) if (g_wares[i].tg == g_focus) g_pick_actor = g_wares[i].actor;   /* (not the press that turns her page while the ware is already in her hand) */
+            if (g_shop && !g_shop_picked && !g_shop_lifted) for (int i = 0; i < g_nwares; i++) if (g_wares[i].tg == g_focus) { g_pick_actor = g_wares[i].actor; g_pick_frame = g_frames; }   /* (not the press that turns her page while the ware is already in her hand) */
             int r = g_yard_list ? yard_row_of(g_focus) : -1;
             if (r >= 0 && g_yard_row_st[r] == 2 && g_yard_attach >= 0) tap(tcx(&g_tg[g_yard_attach]), tcy(&g_tg[g_yard_attach]));   /* (the chosen part again: Attach it) */
             else tap(tcx(&g_focus_rect), tcy(&g_focus_rect));
@@ -1701,13 +1710,14 @@ static int frog_keys(int *touch, int *tx, int *ty, AssistInput *in, AssistInput 
 static int map_pen(u16 *keys, int *touch, int *tx, int *ty, AssistInput *in, AssistInput *prev) {
     (void)keys;
     int want = g_draw_kind ? 3 : 1;
-    if (g_pen.on != want) { g_pen.on = want; g_pen.line = 0; g_pen.drawing = 0; if (want == 3) { g_pen.x = 128; g_pen.y = 96; } }
+    if (g_pen.on != want) { g_pen.on = want; g_pen.line = 0; g_pen.drawing = 0; if (want == 3 && g_draw_kind != 5) { g_pen.x = 128; g_pen.y = 96; } }
     if (g_game_ph && frog_keys(touch, tx, ty, in, prev)) { g_pen.drawing = 0; return 0; }   /* (the Slate's frog chooser) */
     float wx = in->walk_x, wy = in->walk_y, m = sqrtf(wx * wx + wy * wy);
     if (m > 0.12f) {
         float mm = m > 1 ? 1 : m, sp = 0.35f + 4.2f * powf(mm, 2.2f);   /* DS px a frame */
         g_pen.x += wx / m * sp; g_pen.y += wy / m * sp;
         g_pen.x = fminf(fmaxf(g_pen.x, 1), 254); g_pen.y = fminf(fmaxf(g_pen.y, 1), 190);
+        if (g_draw_kind == 5) { g_pen.x = fminf(fmaxf(g_pen.x, 48), 203); g_pen.y = fminf(fmaxf(g_pen.y, 101), 144); }   /* (the pad) */
     }
     if (g_nscript) return 0;   /* a straight line / tool tap is being drawn */
     if (in->slash && !prev->slash) { if (!g_draw_kind) toggle_tool(); return 0; }
@@ -1728,6 +1738,7 @@ static int map_pen(u16 *keys, int *touch, int *tx, int *ty, AssistInput *in, Ass
     }
     if (in->roll && !prev->roll) {
         if (g_pen.line) g_pen.line = 0;
+        else if (g_draw_kind == 5) { g_sign_draw = 0; g_ring = 1; g_focus = -1; }   /* (done: back to OK / Rewrite; an empty pad takes the pen again) */
         else if (g_draw_kind == 4) tap(g_pen.x, g_pen.y);   /* (a crested door: any touch is read as the try; a dot
                                                             * fails, the game says so and hands Link back) */
         else map_back_tap();
@@ -1825,10 +1836,10 @@ void assist_shop_prices(Cpu *c) {   /* (from the adventure update, in the game's
 }
 static struct { u32 actor; float sx, sy; } g_home[16]; static int g_nhome, g_shop_age;   /* the wares' places (shop_targets) */
 static int g_shop_req;     /* a click on the ledger, done on the next frame (assist_shop_click) */
-void assist_shop_click(int what) { g_shop_req = what + 1; }
+void assist_shop_click(int what) { if (!g_game_ph) { void assist_st_shop_click(int); assist_st_shop_click(what); return; } g_shop_req = what + 1; }
 static int shop_btn(int quit), shop_page_btn(void);
 static int msg_waiting(void);
-int assist_shop_view(ShopView *v) { if (!g_game_ph) return 0;   /* Spirit Tracks: not yet */
+int assist_shop_view(ShopView *v) { if (!g_game_ph) { int assist_st_shop_view(ShopView *); return assist_st_shop_view(v); }   /* (Spirit Tracks: assist_st.c) */
     if (!g_shop) return 0;
     memset(v, 0, sizeof *v);
     v->picked = g_shop_picked; v->pick = -1; v->focus = -1; v->focus_btn = -1;
@@ -1838,11 +1849,22 @@ int assist_shop_view(ShopView *v) { if (!g_game_ph) return 0;   /* Spirit Tracks
         if (!g_shop_picked && g_wares[i].tg == g_focus) v->focus = i;
     }
     v->n = g_nwares;
-    if (g_shop_picked) v->focus_btn = g_focus == shop_btn(0) ? 0 : g_focus == shop_btn(1) ? 1 : -1;
-    else v->pick = -1;
+    /* a pick on its way: the board shows the ware coming forward once the game has taken the press (the shop's manager,
+     * pointer at 02183DE0, state 1 choosing, +0x14 the chosen ware: set ~9 frames after the press, ~30 before Buy / Put back
+     * come up; it stays set while a put-back ware goes home, hence the press's own frame too). A press the game ignores
+     * (one while her words are still coming) never sets it, so nothing comes forward then. */
+    { u32 sm = rd32(0x02183DE0); int chosen = in_ram(sm) && rd32(sm) == 1 ? (int)rd32(sm + 0x14) : -1;
+      if (getenv("PH_SHOPLOG")) { static int lc = 99; if (chosen != lc) fprintf(stderr, "[shop] f%llu chosen %d (press f%llu)\n", (unsigned long long)g_frames, chosen, (unsigned long long)g_pick_frame); lc = chosen; }
+      if (g_shop_picked) g_pick_frame = 0;
+      else if (g_pick_frame && (g_frames - g_pick_frame > 180 || (chosen < 0 && g_frames - g_pick_frame > 30))) g_pick_frame = 0;
+      if (g_shop_picked) v->focus_btn = g_focus == shop_btn(0) ? 0 : g_focus == shop_btn(1) ? 1 : -1;
+      else if (g_pick_frame && chosen >= 0 && v->pick >= 0) v->going = 1;
+      else v->pick = -1; }
     u32 im = rd32(0x027E0FB4);
     v->rupees = in_ram(im) ? rd16(im + 0x22) : -1;
-    v->talking = msg_waiting() || shop_page_btn() >= 0;
+    { static u64 tk; if (msg_waiting() || shop_page_btn() >= 0) tk = g_frames + 1;   /* (held 3 frames: with 3D on both screens the
+                                                                                      * message state can read every other frame) */
+      v->talking = tk && g_frames + 1 - tk <= 3; }
     v->still = !g_shop_lifted && g_shop_age > 20;
     return 1;
 }
@@ -1902,7 +1924,7 @@ static void shop_targets(void) {
         if (in_ram(a) && rd8(a + 0x118) && (rd32(a + 4) >> 16) == ('I' << 8 | 'T')) { had_items = 1; break; }
     }
     if (!had_items && getenv("PH_SHOPLOG") && g_frames % 30 == 0) fprintf(stderr, "[shop] f%llu no items\n", (unsigned long long)g_frames);
-    if (!had_items) { g_shop_picked = 0; g_nwares = 0; return; }
+    if (!had_items) { g_shop_picked = 0; g_nwares = 0; g_pick_actor = 0; g_pick_frame = 0; g_focus_ware = 0; return; }
     memcpy(g_tg, keep, sizeof(Target) * (size_t)nk); g_ntg = nk;
     g_shop = 1; g_shop_age++;
     g_shop_picked = nk >= 2;
@@ -1958,6 +1980,7 @@ static void shop_targets(void) {
         g_wares[j] = w;
     }
     for (int i = g_nwares - 1; i >= 0; i--) if (g_wares[i].tg >= 0) g_shop_pref = g_wares[i].tg;
+    for (int i = 0; i < g_nwares; i++) if (g_wares[i].tg >= 0 && g_wares[i].actor == g_pick_actor) g_shop_pref = g_wares[i].tg;   /* (put back: the focus stays on it) */
     static int log = -1; if (log < 0) log = getenv("PH_SHOPLOG") != NULL;
     if (log && g_frames % 30 == 0) {
         fprintf(stderr, "[shop] f%llu picked=%d keep=%d prices=%d:", (unsigned long long)g_frames, g_shop_picked, nk, g_nprices);
@@ -2642,6 +2665,27 @@ static int name_screen(void) {
     int m = mp ? dialogue_message_at(rd32(mp + 0x12C), &f) : -1;
     return tabs >= 4 && m == 12 && f && !strcmp(f, "mainselect");
 }
+/* The postman's signature panel (a letter to sign for: Jolene's, and every letter he brings). His request
+ * (field 24) stays up while the panel shows the signature pad and two buttons along the bottom, OK on the left and
+ * Rewrite on the right, so the game counts as talking and the touch screen's mode stays the field's (1): Action
+ * tapped the text box, which does nothing here, and buttons alone could never get past it (only a click on OK).
+ * While it is up the focus ring works on the panel and starts on OK. Returns OK's target, or -1. */
+static int sign_buttons(int *ok, int *rw) {   /* the panel is up: 1, with OK's and Rewrite's targets (-1 if not shown) */
+    *ok = *rw = -1;
+    u32 mp = msg_proc(); const char *f = NULL;
+    int m = mp ? dialogue_message_at(rd32(mp + 0x12C), &f) : -1;
+    if (m != 24 || !f || strcmp(f, "field")) return 0;
+    for (int i = 0; i < g_ntg; i++) {
+        const Target *t = &g_tg[i]; int w = t->x1 - t->x0, h = t->y1 - t->y0;
+        if (t->y0 < 150 || w < 70 || w > 120 || h < 20 || h > 40) continue;
+        if (t->x1 <= 128) *ok = i; else if (t->x0 >= 128) *rw = i;
+    }
+    return *rw >= 0;
+}
+static int sign_panel(void) { int ok, rw; return sign_buttons(&ok, &rw) ? ok : -1; }
+/* An empty pad (the first letter of a new game, or after Rewrite) shows Rewrite alone: OK comes back once something
+ * is drawn. The map's pen draws there (draw kind 5): the stick moves it inside the pad, Action held draws, Spin
+ * makes straight lines, and roll goes back to the buttons once there is something to send. */
 static const NameKey *name_key_at(int x, int y) {
     for (int i = 0; i < N_NAME_KEYS; i++) {
         const NameKey *k = &k_name_keys[i];
@@ -3332,8 +3376,9 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     int touch_2d = bottom3d == ~0ull || g_frames - bottom3d > 2;
     /* (a panel of the game's own up while it holds the field: the shipyard's, with or
      * without a line from the shipwright waiting on it; not a page to turn) */
-    int panel_talk = talking && !g_nchoice && ui_panel() && !msg_waiting();
-    int nav_on = (!talking || (g_shop && !g_nchoice) || panel_talk) && g_nscript == 0 && (!field || touch_2d || g_bar || g_shop || ui_panel() || paused());
+    g_sign_pref = talking && !g_nchoice ? sign_panel() : -1;
+    int panel_talk = talking && !g_nchoice && ((ui_panel() && !msg_waiting()) || g_sign_pref >= 0);
+    int nav_on = (!talking || (g_shop && !g_nchoice) || panel_talk) && g_nscript == 0 && (!field || touch_2d || g_bar || g_shop || ui_panel() || paused() || g_sign_pref >= 0);
     if (getenv("PH_NAVLOG") && g_frames % 30 == 0) fprintf(stderr, "[nav] f%llu field %d talking %d choice %d shop %d t2d %d bar %d panel %d ui %d nav_on %d script %d\n", (unsigned long long)g_frames, field, talking, g_nchoice, g_shop, touch_2d, g_bar, ui_panel(), game_ui_mode(), nav_on, g_nscript);
     if (field && !talking && !nav_on && in.menu && !prev.menu && !*touch && g_nscript == 0) tap(24, 184);   /* the Menu button */
     {   /* the switch-character key / button taps the game's own Link / Gongoron button. On a
@@ -3742,8 +3787,12 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         }
     }
     int door = field && crest_door();
-    g_draw_kind = door ? 4 : draw_scene_now(field, talking);   /* (4: a crested door; it has no Back of its own) */
-    int pen_on = field && (door || (!talking && (map_screen() || g_draw_kind)));
+    {   /* the postman's signature pad, empty: the pen (sign_buttons) */
+        int sok, srw, sign = field && talking && !g_nchoice && sign_buttons(&sok, &srw);
+        if (!sign) g_sign_draw = 0; else if (sok < 0 && !g_sign_draw) { g_sign_draw = 1; g_pen.x = 125; g_pen.y = 122; }
+    }
+    g_draw_kind = door ? 4 : g_sign_draw ? 5 : draw_scene_now(field, talking);   /* (4: a crested door; it has no Back of its own) */
+    int pen_on = field && (door || g_sign_draw || (!talking && (map_screen() || g_draw_kind)));
     if (*touch) g_pen.on = 0;   /* the mouse draws itself */
     else if (!pen_on) { g_pen.on = 0; g_pen.line = 0; }
     if (!*touch && pen_on) {
@@ -3813,7 +3862,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         g_shop_req = 0;
         if (w == 102) { b = shop_page_btn(); if (b < 0) talk_tap(1); }   /* Continue / the words: turn the page */
         else if (w >= 100) b = shop_btn(w == 101);
-        else if (w < g_nwares && !g_shop_picked) { b = g_wares[w].tg; g_pick_actor = g_wares[w].actor; }
+        else if (w < g_nwares && !g_shop_picked) { b = g_wares[w].tg; g_pick_actor = g_wares[w].actor; g_pick_frame = g_frames; }
         if (b >= 0 && b < g_ntg) { g_focus = b; g_focus_rect = g_tg[b]; tap(tcx(&g_tg[b]), tcy(&g_tg[b])); }
     }
     else if (!*touch && g_nscript == 0 && nav_on && g_shop && in.roll && !prev.roll) {   /* Quit (or put the picked ware back) */

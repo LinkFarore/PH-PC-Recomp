@@ -69,6 +69,9 @@ static inline int ds_px(const DsGlyph *g, int i, int j) {   /* the cell's pixel 
     return (v >> (8 - g->bpp - (bit & 7))) & ((1 << g->bpp) - 1);
 }
 
+/* (Spirit Tracks: work that must run in the game's own context, called after a letter is drawn; assist_st.c sets it:
+ * the shop's prices, from the game's own price function while the shopkeeper speaks) */
+void (*g_tf_ctx_cb)(Cpu *c);
 void hle_canvas_draw_char_orig(Cpu *c);   /* (the wrapped original by the hook's name: PH main 020296e0, ST 02008a0c) */
 void hle_canvas_draw_char(Cpu *c) {
     u32 cv = c->r[0], font = c->r[1], sp = c->r[13];
@@ -97,6 +100,7 @@ void hle_canvas_draw_char(Cpu *c) {
         g_tf_change++;
     }
     hle_canvas_draw_char_orig(c);
+    if (g_tf_ctx_cb) g_tf_ctx_cb(c);
 }
 
 /* ---------------------------------------------------------------- the new font */
@@ -167,6 +171,15 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
     int idx[24], n = 0;
     for (int i = g_ngl - 1; i >= 0 && n < 24; i--) if (g_gl[i].canvas == canvas) idx[n++] = i;
     if (!n) return 0;
+    /* (only this run of letters: a message box's earlier page stays in the list until a letter of the new page lands on
+     * each of its letters, but the page itself was cleared, so those letters are in no picture; a pause of more than 40
+     * frames before a letter (the player reading the page) starts a new run. Their misses made a box that was still
+     * typing fail the test below, and the DS font showed until the page was done: playtest) */
+    for (int k = 1; k < n; k++) if (g_gl[idx[k - 1]].frame - g_gl[idx[k]].frame > 40) { n = k; break; }
+    /* (and the letters drawn in the last two frames aren't in this picture yet: the picture is a frame behind the
+     * letters noted; they are neither looked for nor held against a place) */
+    u8 fresh[24];
+    for (int k = 0; k < n; k++) fresh[k] = g_frames - g_gl[idx[k]].frame <= 2;
     Where *w = NULL, *old = &g_where[0];
     for (int i = 0; i < 32; i++) {
         if (g_where[i].pic == s && g_where[i].canvas == canvas) { w = &g_where[i]; break; }
@@ -181,20 +194,32 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
     if (w && w->found) {
         int good = 0, bad = 0; u32 col;
         for (int k = 0; k < n && good + bad < 6; k++) {
-            if (!g[k].cw) continue;
+            if (!g[k].cw || fresh[k]) continue;
             int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], w->ox, w->oy, &col);
             if (r > 0) good++; else if (r == 0) bad++;
         }
-        if (good && good >= bad * 2) { w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }
+        if ((good && good >= bad * 2) || (!good && !bad)) { w->frame = g_frames; *ox = w->ox; *oy = w->oy; return 1; }   /* (no letter to judge by yet: as before) */
     }
     /* searched for: the newest letter with ink, its first full pixel against every pixel of the picture */
     int r0 = -1, i0 = 0, j0 = 0;
     for (int k = 0; k < n && r0 < 0; k++) {
-        if (!g[k].cw) continue;
+        if (!g[k].cw || fresh[k]) continue;
         int full = (1 << g[k].bpp) - 1;
         for (int j = 0; j < g[k].chh && r0 < 0; j++)
             for (int i = 0; i < g[k].cw; i++) if (ds_px(&g[k], i, j) == full) { r0 = k; i0 = i; j0 = j; break; }
     }
+    /* (a line's first frames: every letter of it is that new, so none could anchor and the DS's letters showed for a
+     * moment before the new font (playtest 2026-12-19). A letter drawn a frame or two ago is in the picture already
+     * (the picture lags the letters by about one), so it may anchor the place when nothing older can, if it has enough
+     * ink not to be found by chance (12+ full pixels); the frames after check the place against older letters) */
+    if (r0 < 0)
+        for (int k = 0; k < n && r0 < 0; k++) {
+            if (!g[k].cw || g_frames - g_gl[idx[k]].frame < 1) continue;
+            int full = (1 << g[k].bpp) - 1, ink = 0, fi = -1, fj = 0;
+            for (int j = 0; j < g[k].chh; j++)
+                for (int i = 0; i < g[k].cw; i++) if (ds_px(&g[k], i, j) == full) { ink++; if (fi < 0) { fi = i; fj = j; } }
+            if (ink >= 12) { r0 = k; i0 = fi; j0 = fj; }
+        }
     if (r0 < 0) return 0;
     const TfGlyph *t0 = &g_gl[idx[r0]];
     for (int y = cy; y < cy + ch; y++)
@@ -205,11 +230,12 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
             if (match_glyph(s, sw, cx, cy, cw, ch, t0, &g[r0], tx, ty, &col) <= 0) continue;
             int good = 1, bad = 0;
             for (int k = 0; k < n && good + bad < 8; k++) {
-                if (k == r0 || !g[k].cw) continue;
+                if (k == r0 || !g[k].cw || fresh[k]) continue;
                 int r = match_glyph(s, sw, cx, cy, cw, ch, &g_gl[idx[k]], &g[k], tx, ty, &col);
                 if (r > 0) good++; else if (r == 0) bad++;
             }
-            if (bad * 3 > good || good < (ng < 3 ? ng : 3)) continue;
+            int nold = 0; for (int k = 0; k < n; k++) nold += g[k].cw && !fresh[k];
+            if (bad * 3 > good || good < (nold < 3 ? nold : 3)) continue;
             if (!w) { w = old; }
             *w = (Where){s, canvas, tx, ty, 1, g_frames, 0, g_tf_change};
             *ox = tx; *oy = ty;

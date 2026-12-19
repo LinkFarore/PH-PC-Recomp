@@ -87,7 +87,8 @@ u64 g_hd_cpu_used;
     X(void, EnableVertexAttribArray, (GLuint)) \
     X(void, TexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *)) \
     X(void, ClearColor, (GLfloat, GLfloat, GLfloat, GLfloat)) X(void, Uniform1f, (GLint, GLfloat)) \
-    X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) X(void, ReadBuffer, (GLenum))
+    X(void, Uniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat)) X(void, ReadBuffer, (GLenum)) \
+    X(void, PolygonOffset, (GLfloat, GLfloat))
 #define X(ret, name, args) static ret (APIENTRY *q##name) args;
 GLFUNCS
 #undef X
@@ -638,6 +639,13 @@ int g_sun_shadows;
  * sky and the far sea are left alone (fitted to everything, the sun's view at sea took in the sky: dark wedges
  * across it, and a coarse map). g_sun_game 0: the fixed default below. */
 float g_sun_clip[3], g_sun_reach; int g_sun_game;
+/* A game layer may also say where a fixed point of the world is in clip space this frame (Spirit Tracks: assist_st.c); the
+ * map's texel grid is then laid from it, so it moves with the world as the camera follows the player (else it stays put
+ * on the screen while the world slides through it, and shadows' edges crawl) */
+int (*g_sun_anchor)(float clip[3]);
+/* and a game layer may give the sun's way in clip space this frame, from a way kept in the world (Spirit Tracks:
+ * assist_st.c), so shadows stay put when the camera turns; else the fixed way below, across the picture */
+int (*g_sun_dir)(float clip[3]);
 enum { SMAP = 2048 };
 static GLuint g_sfbo, g_stex;
 static float g_lm[12];
@@ -651,7 +659,7 @@ static CTex *texture(const Poly *p, const GlFrame *f);
 static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
     static float L[3] = { 0.85f, -0.65f, 0.45f }; static int got;   /* the way the light goes (PH_SUNDIR=x,y,z for tests) */
     if (!got) { got = 1; const char *e = getenv("PH_SUNDIR"); if (e) sscanf(e, "%f,%f,%f", &L[0], &L[1], &L[2]); }
-    const float *Ls = g_sun_game ? g_sun_clip : L;
+    float Lw[3]; const float *Ls = g_sun_game ? g_sun_clip : g_sun_dir && g_sun_dir(Lw) ? Lw : L;
     float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : 0;
     float ln = sqrtf(Ls[0] * Ls[0] + Ls[1] * Ls[1] + Ls[2] * Ls[2]); if (ln < 1e-6f) return 0;
     float d[3] = { Ls[0] / ln, Ls[1] / ln, Ls[2] / ln };
@@ -673,9 +681,59 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
         }
     }
     if (!any) return 0;
+    /* Casters are drawn whole, as they were before the DS clipped them to the view (Poly.in): a thing half out of the
+     * picture (the train's front, a pillar at the edge) still casts all of its shadow, which stays the same while the
+     * camera moves. Clipped, its shadow changed shape with every step of the camera and vanished with the thing
+     * (playtest: "jittery and flickering", the left side of the train's shadow in the Tower). Where the map lies across
+     * the sun's view stays fitted to what is seen (a shadow falls along the sun's way, so the casters that matter are
+     * over it); its depth takes in the whole casters over it. */
+    int whole = !getenv("PH_SUNCLIPPED");
+    if (whole)
+        for (int i = 0; i < n; i++) {
+            const Poly *p = order[i];
+            if (p->nin < 3 || !p->clipped || !persp(p)) continue;
+            for (int k = 0; k < p->nin; k++) {
+                float P[3] = { p->in[k].x / 4096.0f, p->in[k].y / 4096.0f, p->in[k].w / 4096.0f };
+                float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
+                if (a[0] < lo[0] || a[0] > hi[0] || a[1] < lo[1] || a[1] > hi[1]) continue;
+                if (a[2] < lo[2]) lo[2] = a[2]; if (a[2] > hi[2]) hi[2] = a[2];
+            }
+        }
     const float *ax[3] = { r, u, d };
+    /* The map's square across the sun's view, kept steady (playtest, Spirit Tracks' Tower by the train: "the shadows are
+     * very jittery and flickering"). Fitted afresh to the polygons each frame, the map's size and place followed every
+     * polygon that came or went and every step of the camera, so each shadow's edge was cut from a different grid of
+     * map texels every frame: edges crawled and stepped. Now one size for both directions, changed only when what is
+     * drawn no longer fits or has shrunk well inside it (steps of 15%), and the square's middle moved in whole texels,
+     * so a still scene keeps its grid and a moving one slides by whole texels. */
+    static float s_half[2];
+    float A[3], an[3] = {0, 0, 0}, texel[2];
+    for (int j = 0; j < 2; j++) {
+        float ex = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f;
+        if (s_half[j] <= 0 || ex > s_half[j] || ex < s_half[j] * 0.6f) {   /* (the next of the steps 1.15^n at or above it; no new maths
+                                                                            * imports: they would move the save states' memory, twin-notes 111) */
+            float q = 1.0f;
+            while (q < ex) q *= 1.15f;
+            while (q / 1.15f >= ex) q /= 1.15f;
+            s_half[j] = q;
+        }
+        texel[j] = 2.0f * s_half[j] / SMAP;
+    }
+    if (g_sun_anchor && !getenv("PH_SUNNOANCHOR") && g_sun_anchor(A))
+        for (int j = 0; j < 2; j++) an[j] = A[0] * ax[j][0] + A[1] * ax[j][1] + A[2] * ax[j][2];
     for (int j = 0; j < 3; j++) {
         float c = (lo[j] + hi[j]) * 0.5f, h = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f;
+        if (j < 2 && !getenv("PH_SUNFREE")) { h = s_half[j]; c = an[j] + (float)lrintf((c - an[j]) / texel[j]) * texel[j]; }
+        if (j == 2 && !getenv("PH_SUNFREE")) {   /* (the depth range held the same way: every change of it moved where each surface's
+                                                  * depth fell between the map's steps, and the self-shadowing pattern swam) */
+            static float s_dh, s_dc;
+            if (s_dh <= 0 || h > s_dh || h < s_dh * 0.6f || fabsf(c - s_dc) > s_dh * 0.25f) {
+                float q = 1.0f; while (q < h * 1.1f) q *= 1.15f; while (q / 1.15f >= h * 1.1f) q /= 1.15f;
+                s_dh = q; s_dc = c;
+            }
+            if (c - h < s_dc - s_dh || c + h > s_dc + s_dh) { s_dc = c; }   /* (what is drawn left the range: centred again) */
+            h = s_dh; c = s_dc;
+        }
         g_lm[j * 4] = ax[j][0] / h; g_lm[j * 4 + 1] = ax[j][1] / h; g_lm[j * 4 + 2] = ax[j][2] / h; g_lm[j * 4 + 3] = -c / h;
     }
     if (!g_sfbo) {
@@ -695,12 +753,49 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
     qDisable(GL_SCISSOR_TEST); qDisable(GL_CULL_FACE); qDisable(GL_BLEND); qDisable(GL_STENCIL_TEST); qDisable(GL_MULTISAMPLE);
     qEnable(GL_DEPTH_TEST); qDepthFunc(GL_LESS); qDepthMask(1);
     qClear(GL_DEPTH_BUFFER_BIT);
+    /* (depths pushed back by the polygon's slope: surfaces facing away from the sun no longer shadow themselves in a dotted,
+     * crawling pattern) */
+    if (qPolygonOffset) { qEnable(0x8037 /* GL_POLYGON_OFFSET_FILL */); qPolygonOffset(2.0f, 4.0f); }
     qUseProgram(g_prog);
     gs_reset();
     qUniform1i(U.light, 1); qUniform1i(U.sun, 0); qUniform4fv(U.lm, 3, g_lm);
     qUniform1i(U.tex, 0); qUniform4i(U.strect, 1, 0, 0, 0); qUniform2f(U.yr, -1e9f, 1e9f);
     qActiveTexture(GL_TEXTURE0);
     u32 disp = f->disp3d;
+    /* the casters' corners (whole where the DS clipped them) in a buffer of their own */
+    static GLuint svao, svbo; static float *sv; static int svcap;
+    if (!svao) {
+        qGenVertexArrays(1, &svao); qBindVertexArray(svao);
+        qGenBuffers(1, &svbo); qBindBuffer(GL_ARRAY_BUFFER, svbo);
+        qVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)0);
+        qVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(4 * 4));
+        qVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(7 * 4));
+        qVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, VTXF * 4, (void *)(9 * 4));
+        qEnableVertexAttribArray(0); qEnableVertexAttribArray(1); qEnableVertexAttribArray(2); qEnableVertexAttribArray(3);
+    }
+    int ns = 0;
+    for (int i = 0; i < n; i++) ns += order[i]->nv > 4 ? order[i]->nv : 4;
+    if (ns * VTXF > svcap) { free(sv); svcap = ns * VTXF + VTXF * 1024; sv = malloc((size_t)svcap * 4); if (!sv) { svcap = 0; qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo); return 0; } }
+    static int *sfirst, *scount; static int scap;
+    if (n > scap) { free(sfirst); free(scount); scap = n + 1024; sfirst = malloc(sizeof(int) * (size_t)scap); scount = malloc(sizeof(int) * (size_t)scap); if (!sfirst || !scount) { scap = 0; return 0; } }
+    {
+        float *q = sv; int at = 0;
+        for (int i = 0; i < n; i++) {
+            const Poly *p = order[i];
+            int use_in = whole && p->clipped && p->nin >= 3;
+            const Vtx *vv = use_in ? p->in : p->v; int nv = use_in ? p->nin : p->nv;
+            sfirst[i] = at; scount[i] = nv;
+            for (int k = 0; k < nv; k++) {
+                const Vtx *v = &vv[k];
+                *q++ = v->sx; *q++ = v->sy; *q++ = v->sz; *q++ = (float)v->w;
+                *q++ = (float)v->r; *q++ = (float)v->g; *q++ = (float)v->b; *q++ = (float)v->s; *q++ = (float)v->t;
+                *q++ = (float)v->x / 4096.0f; *q++ = (float)v->y / 4096.0f; *q++ = (float)v->w / 4096.0f;
+            }
+            at += nv;
+        }
+        qBindVertexArray(svao); qBindBuffer(GL_ARRAY_BUFFER, svbo);
+        qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)at * VTXF * 4, sv, GL_STREAM_DRAW);
+    }
     int first = 0;
     for (int i = 0; i < n; first += order[i]->nv, i++) {
         const Poly *p = order[i];
@@ -720,12 +815,15 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
             u1(K_SMOOTH, U.smooth, 0);
             u1(K_HARD, U.hard, 1);
         }
-        draw(p, first, 6, GL_TRIANGLE_FAN);
+        g_draws++; u1(K_PASS, U.pass, 6); qDrawArrays(GL_TRIANGLE_FAN, sfirst[i], scount[i]);
+        (void)first;
     }
+    qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);   /* (the picture's own corners again) */
     qUniform1i(U.light, 0);
+    if (qPolygonOffset) qDisable(0x8037);
     qEnable(GL_MULTISAMPLE);
-    { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_SUNDBG") != NULL;
-      if (dbg && g_frames % 60 == 0) {
+    { static int dbg = -1; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? (atoi(e) > 1 ? 2 : 1) : 0; }
+      if (dbg && (dbg > 1 || g_frames % 60 == 0)) {
           int na = 0, nm = 0, no = 0, nc = 0;
           for (int i = 0; i < n; i++) { const Poly *p = order[i]; int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
               if (alpha != 31) na++; else if (mode == 3) nm++; else if (!persp(p)) no++; else nc++;
@@ -1000,7 +1098,12 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
         int wire = alpha == 0; if (wire) alpha = 31;
         int is_mask = mode == 3 && id == 0, is_shadow = mode == 3 && id != 0;
         if (sun && mode == 3) continue;   /* (the DS's round shadows: the sun's take their place) */
-        u1(K_SUN, U.sun, sun && persp(p));
+        /* (light and see-through things take no shadow: a glow, a beam or a haze is light itself, and what is behind a
+         * see-through surface has had its own shadow already, so it was darkened twice. Playtest, the Tower: the glowing
+         * light below the rim had the shadows of a pole and the rim across it. PH_SUNALL gives the old way) */
+        { static int all = -1; if (all < 0) all = getenv("PH_SUNALL") != NULL;
+          int see = alpha != 31 || fmt == 1 || fmt == 6;
+          u1(K_SUN, U.sun, sun && persp(p) && (all || !see)); }
         int depth_eq = (p->attr >> 14) & 1;
         GLenum prim = wire ? GL_LINE_LOOP : GL_TRIANGLE_FAN;
         u1(K_MODE, U.mode, mode); u1(K_ALPHA, U.alpha, alpha); u1(K_ID, U.polyid, id);
