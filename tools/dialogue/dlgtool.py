@@ -91,8 +91,20 @@ KEYS = {"up": "Up", "down": "Down", "left": "Left", "right": "Right", "action": 
         "movekeys": "arrow keys", "movekey": "arrow key", "downkey": "Down arrow key"}
 
 
-def expand(lines: list[str], scheme: str) -> list[str]:
+# key and button names in French and Spanish (as dialogue.c dlg_loc puts them in those languages' pages)
+LOC = {"French": {"Space": "Espace", "Shift": "Maj", "Right Shift": "Maj droite", "Backspace": "Retour arrière",
+                  "Enter": "Entrée", "Up": "Haut", "Down": "Bas", "Left": "Gauche", "Right": "Droite",
+                  "arrow keys": "flèches", "arrow key": "flèche", "Down arrow key": "flèche du bas",
+                  "D-pad Up": "croix haut"},
+       "Spanish": {"Space": "Espacio", "Shift": "Mayús", "Right Shift": "Mayús der.", "Backspace": "Retroceso",
+                   "Enter": "Intro", "Up": "Arriba", "Down": "Abajo", "Left": "Izquierda", "Right": "Derecha",
+                   "arrow keys": "flechas", "arrow key": "flecha", "Down arrow key": "flecha abajo",
+                   "D-pad Up": "cruceta arriba"}}
+
+
+def expand(lines: list[str], scheme: str, lang: str = "English") -> list[str]:
     out = []
+    loc = LOC.get(lang, {})
     for ln in lines:
         def key(m):
             if scheme != "kbm":
@@ -100,7 +112,7 @@ def expand(lines: list[str], scheme: str) -> list[str]:
             if m.group(2) not in KEYS:
                 raise ValueError(f"unknown key {m.group(0)}")
             k = KEYS[m.group(2)]
-            return k.upper() if m.group(1) == "KU" else k
+            return k.upper() if m.group(1) == "KU" else loc.get(k, k)
         ln = re.sub(r"\{(KU?):([a-z_]+)\}", key, ln)
         def sub(m):
             t = m.group(1)
@@ -112,7 +124,7 @@ def expand(lines: list[str], scheme: str) -> list[str]:
                 return m.group(0)
             if scheme == "kbm":
                 raise ValueError(f"controller token {{{t}}} in the keyboard text")
-            return PADS[scheme][t]
+            return loc.get(PADS[scheme][t], PADS[scheme][t])
         out.append(re.sub(r"\{([A-Za-z0-9]+)\}", sub, ln))
     return out
 
@@ -125,8 +137,9 @@ def apply(rules, file: str, msgs: list[str], scheme: str, drawn: bool = False) -
         pages = bmg.pages(text)
         lines, pg = [], 0
         while pg < len(pages):
-            r = next((r for r in rules if r["file"] == file and r["msg"] == m and r["p0"] == pg), None)
-            if r and r["p1"] < len(pages) and bmg.crc("\n".join(pages[pg:r["p1"] + 1])) == r["crc"]:
+            r = next((r for r in rules if r["file"] == file and r["msg"] == m and r["p0"] == pg and r["p1"] < len(pages)
+                      and bmg.crc("\n".join(pages[pg:r["p1"] + 1])) == r["crc"]), None)   # (the rule whose page this is: one per language)
+            if r:
                 src = r["kbm"] if scheme == "kbm" or r["pad"] is None else r["pad"]
                 new = expand(src, scheme)
                 if r["p1"] < len(pages) - 1:
@@ -151,7 +164,25 @@ def main():
     ap.add_argument("--st-rom", default=str(ROOT / "build/rom_st.nds"))
     ap.add_argument("--fill", action="store_true")
     ap.add_argument("--show", default="")
+    ap.add_argument("--no-rom", action="store_true", help="no ROM at hand (CI): only the rules' syntax, tokens and duplicates")
     a = ap.parse_args()
+    if a.no_rom:
+        rules = parse_rules(RULES.read_text(encoding="utf-8"))
+        errors, seen = 0, set()
+        for r in rules:
+            where = f"line {r['line']} ({r['file']} {r['msg']} {r['p0']}-{r['p1']})"
+            key = (r["file"], r["msg"], r["p0"], r["crc"], "drawn" in r["flags"], "free" in r["flags"])
+            if key in seen: print(f"{where}: duplicate rule"); errors += 1
+            seen.add(key)
+            if not re.fullmatch(r"[0-9a-f]{8}", r["crc"]) or r["crc"] == "00000000": print(f"{where}: no CRC"); errors += 1
+            for scheme in ("kbm", "xbox", "ps"):
+                src = r["kbm"] if scheme == "kbm" or r["pad"] is None else r["pad"]
+                try:
+                    expand(src, scheme)
+                except (ValueError, KeyError) as ex:
+                    print(f"{where} [{scheme}]: {ex}"); errors += 1
+        print(f"{len(rules)} rules read (no ROM: their pages and widths not checked), {errors} problems")
+        sys.exit(1 if errors else 0)
     import nftr  # noqa: E402  (font widths, read from the ROM)
     games = {}   # "ph" / "st" -> (files, glyph advances)
     if Path(a.rom).exists():
@@ -175,18 +206,28 @@ def main():
             skipped += 1; continue
         fs, adv = games[game]
         fname = r["file"][3:] if game == "st" else r["file"]
-        key = (r["file"], r["msg"], r["p0"], "drawn" in r["flags"], "free" in r["flags"])   # (free / drawn: Phantom Zelda's two ways)
+        key = (r["file"], r["msg"], r["p0"], r["crc"], "drawn" in r["flags"], "free" in r["flags"])   # (free / drawn: Phantom Zelda's two ways; the CRC: each language's page has its own rule)
         if key in seen:
             print(f"{where}: duplicate rule"); errors += 1
         seen.add(key)
-        if r["file"] not in cache:
-            cache[r["file"]] = bmg.parse(fs[f"English/Message/{fname}.bmg"])
-        msgs = cache[r["file"]]
-        if r["msg"] >= len(msgs):
-            print(f"{where}: no such message"); errors += 1; continue
-        pages = bmg.pages(msgs[r["msg"]])
-        if r["p1"] >= len(pages):
-            print(f"{where}: the message has {len(pages)} pages"); errors += 1; continue
+        # the page in each language the cartridge carries (Spirit Tracks: English, French, Spanish); the rule is for the
+        # one whose page has its CRC (English when none has, for the messages below)
+        found = None
+        for lang in (("English", "French", "Spanish") if game == "st" else ("English",)):
+            ck = (r["file"], lang)
+            if ck not in cache:
+                path = f"{lang}/Message/{fname}.bmg"
+                cache[ck] = bmg.parse(fs[path]) if path in fs else []
+            msgs = cache[ck]
+            if r["msg"] >= len(msgs): continue
+            pages = bmg.pages(msgs[r["msg"]])
+            if r["p1"] >= len(pages): continue
+            if found is None or bmg.crc("\n".join(pages[r["p0"]:r["p1"] + 1])) == r["crc"]:
+                found = (lang, pages)
+                if bmg.crc("\n".join(pages[r["p0"]:r["p1"] + 1])) == r["crc"]: break
+        if found is None:
+            print(f"{where}: no such message or page"); errors += 1; continue
+        lang, pages = found
         orig = "\n".join(pages[r["p0"]:r["p1"] + 1])
         c = bmg.crc(orig)
         if r["crc"] != c:
@@ -199,7 +240,7 @@ def main():
         for scheme in ("kbm", "xbox", "ps"):
             src = r["kbm"] if scheme == "kbm" or r["pad"] is None else r["pad"]
             try:
-                lines = expand(src, scheme)
+                lines = expand(src, scheme, lang)
             except (ValueError, KeyError) as ex:
                 print(f"{where} [{scheme}]: {ex}"); errors += 1; continue
             got = codes("\n".join(lines))

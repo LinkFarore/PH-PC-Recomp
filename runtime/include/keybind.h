@@ -10,12 +10,15 @@ enum {
     KB_DSA, KB_DSB, KB_DSX, KB_DSY, KB_DSL, KB_DSR, KB_START, KB_SELECT,
     KB_CAML, KB_CAMR, KB_CAMU, KB_CAMD,   /* the free camera (settings) */
     KB_PARTNER,                           /* switch character (PH: Link / Gongoron) */
+    KB_TR_FAST, KB_TR_SLOW, KB_TR_LEFT, KB_TR_RIGHT, KB_TR_WHISTLE, KB_TR_CANNON, KB_TR_ROUTE,   /* Spirit Tracks' train (none: as on foot) */
     KB_COUNT
 };
 
 extern int g_keybind[KB_COUNT][2];   /* SDL keycodes, two per action (0 = none) */
 
 void keybind_defaults(void);
+void keybind_defaults_train(int train);     /* the on-foot keys (0) or the train's (1) back to how the game came */
+int keybind_is_train(int action);
 const char *keybind_label(int action);       /* "Walk up", "Action", ... */
 const char *keybind_name(int action);        /* the key, short: "Space", "F", "Shift" */
 const char *keybind_names(int action);       /* both keys: "Right Shift / Backspace" */

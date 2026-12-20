@@ -14,6 +14,9 @@ typedef struct {
     float cam_x;            /* camera orbit (at sea), -1..1: right stick / Q, W */
     float cam_y;            /* the free camera on land: up / down (higher-farther / lower-closer) */
     int partner;            /* switch character (PH: Link <-> Gongoron) */
+    /* Spirit Tracks' train, by its own keys and buttons (Settings > Controls > Train keys / Train buttons; none
+     * bound: the on-foot ones do these): lever up / down, switch left / right, whistle, cannon, Route */
+    int tr_fast, tr_slow, tr_left, tr_right, tr_whistle, tr_cannon, tr_route;
 } AssistInput;
 
 extern AssistInput g_assist;          /* frontends write it every frame (held state) */

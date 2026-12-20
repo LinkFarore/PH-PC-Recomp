@@ -78,7 +78,7 @@ int perf_line(char *out, int n) {
         if (g_pf_avg[i] >= 0.05) k += snprintf(out + k, (size_t)(n - k), ", %s %.1f", k_pf_name[i], g_pf_avg[i]);
     return k;
 }
-static void cpu_name(char *out, size_t n) {
+void cpu_name(char *out, size_t n) {
     snprintf(out, n, "unknown processor");
 #if defined(__x86_64__) || defined(__i386__)
     unsigned int r[12] = {0}, a, b, c, d;

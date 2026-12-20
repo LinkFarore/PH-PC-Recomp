@@ -13,6 +13,7 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <ctype.h>
 #include <SDL2/SDL.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -316,4 +317,175 @@ void selftest_setup(char *save, size_t n) {
     if (in) fclose(in);
     if (out) fclose(out);
     if (save) snprintf(save, n, "%s", copy);
+}
+
+/* ---- Report a bug (Settings > Game) --------------------------------------------------------------------------------
+ * One text file with what a bug report needs, written next to the save as bug-report-<date>.txt: the version, which
+ * ROM (its game code, revision and SHA-1, never the ROM itself), the computer and graphics card, the settings (paths
+ * left out: they name the player's folders), the end of the program's log (st-native.log) and of the frame-time log
+ * (perf-log.txt: where each stretch of play's time went). Then the folder opens, and the GitHub "new issue" page with
+ * a short summary filled in, so the player only describes what happened and drags the file in. Nothing is sent by
+ * the program itself. (Phantom Tracks has the same; asked for 2026-12-19.) */
+static void sha1_block(u32 h[5], const u8 *p) {
+    u32 w[80];
+    for (int i = 0; i < 16; i++) w[i] = (u32)p[4 * i] << 24 | (u32)p[4 * i + 1] << 16 | (u32)p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 80; i++) { u32 v = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = v << 1 | v >> 31; }
+    u32 a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+        u32 f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        u32 t = (a << 5 | a >> 27) + f + e + k + w[i];
+        e = d; d = c; c = b << 30 | b >> 2; b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+}
+static void sha1_hex(const u8 *data, u64 n, char out[41]) {
+    u32 h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    u64 i = 0;
+    for (; i + 64 <= n; i += 64) sha1_block(h, data + i);
+    u8 last[128] = {0}; u64 rem = n - i;
+    memcpy(last, data + i, (size_t)rem); last[rem] = 0x80;
+    int blocks = rem + 9 > 64 ? 2 : 1; u64 bits = n * 8;
+    for (int k = 0; k < 8; k++) last[blocks * 64 - 1 - k] = (u8)(bits >> (8 * k));
+    for (int b = 0; b < blocks; b++) sha1_block(h, last + 64 * b);
+    for (int k = 0; k < 5; k++) snprintf(out + 8 * k, 9, "%08x", h[k]);
+}
+/* the last `lines` lines of a file into f, under a heading */
+static void tail_into(FILE *f, const char *title, const char *path, int lines) {
+    const char *base = path, *q;   /* (the file's name only: its folder would name the player) */
+    for (q = path; *q; q++) if (*q == '/' || *q == '\\') base = q + 1;
+    fprintf(f, "\n==== %s (%s, the last %d lines) ====\n", title, base, lines);
+    FILE *in = fopen(path, "rb");
+    if (!in) { fprintf(f, "(not there)\n"); return; }
+    fseek(in, 0, SEEK_END); long sz = ftell(in);
+    if (sz < 0) { fclose(in); fprintf(f, "(not readable)\n"); return; }
+    long from = sz > 512 * 1024 ? sz - 512 * 1024 : 0;
+    fseek(in, from, SEEK_SET);
+    char *buf = malloc((size_t)(sz - from) + 1);
+    size_t got = buf ? fread(buf, 1, (size_t)(sz - from), in) : 0;
+    fclose(in);
+    if (!buf) return;
+    buf[got] = 0;
+    long k = (long)got, nl = 0;
+    while (k > 0 && nl <= lines) { k--; if (buf[k] == '\n') nl++; }
+    if (k > 0) k++;
+    {   /* (the player's home folder, which names them, is written as ~; fwrite: no new imports, which would move the
+         * states' memory) */
+#ifdef _WIN32
+        const char *home = getenv("USERPROFILE");
+#else
+        const char *home = getenv("HOME");
+#endif
+        size_t hl = home ? strlen(home) : 0;
+        const char *p = buf + k, *end = buf + got;
+        while (p < end) {
+            const char *h = NULL;   /* (on Windows any letter case and either slash: the log spells paths both ways) */
+            for (const char *c = p; hl >= 3 && c + hl <= end && !h; c++) {
+                size_t j = 0;
+                for (; j < hl; j++) {
+                    char a = c[j], b = home[j];
+#ifdef _WIN32
+                    if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32;
+                    if (a == '/') a = '\\'; if (b == '/') b = '\\';
+#endif
+                    if (a != b) break;
+                }
+                if (j == hl) h = c;
+            }
+            if (!h) { fwrite(p, 1, (size_t)(end - p), f); break; }
+            fwrite(p, 1, (size_t)(h - p), f); fwrite("~", 1, 1, f); p = h + hl;
+        }
+    }
+    if (got && buf[got - 1] != '\n') fputc('\n', f);
+    free(buf);
+}
+static void url_add(char *u, size_t n, const char *s) {   /* percent-encoded, as a URL's query wants */
+    size_t k = strlen(u);
+    for (; *s && k + 4 < n; s++) {
+        u8 c = (u8)*s;
+        if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') u[k++] = (char)c;
+        else { snprintf(u + k, n - k, "%%%02X", c); k += 3; }
+    }
+    u[k] = 0;
+}
+int bug_report(char *msg, size_t n) {
+    const char *gl3d_info(void), *save_dir(void), *exe_dir(void);
+    int language_ds(void);
+    char when[32], whenf[32]; time_t t = time(NULL); struct tm *tm = localtime(&t);
+    strftime(when, sizeof when, "%Y-%m-%d %H:%M", tm); strftime(whenf, sizeof whenf, "%Y%m%d-%H%M%S", tm);
+    char path[1200]; snprintf(path, sizeof path, "%sbug-report-%s.txt", save_dir(), whenf);
+    FILE *f = fopen(path, "w");
+    if (!f) { snprintf(msg, n, "Couldn't write the bug report next to the save"); return 0; }
+    char sha[41] = "?"; if (g_rom && g_rom_size) sha1_hex(g_rom, g_rom_size, sha);
+    char code[5] = "????"; int rev = -1;
+    if (g_rom && g_rom_size >= 0x20) { memcpy(code, g_rom + 0xC, 4); rev = g_rom[0x1E]; }
+    char os[96] = "?";
+#ifdef _WIN32
+    {   typedef LONG (WINAPI *Fn)(OSVERSIONINFOW *);
+        HMODULE nt = GetModuleHandleA("ntdll.dll"); Fn fn = nt ? (Fn)(void *)GetProcAddress(nt, "RtlGetVersion") : NULL;
+        OSVERSIONINFOW v; memset(&v, 0, sizeof v); v.dwOSVersionInfoSize = sizeof v;
+        if (fn && !fn(&v)) snprintf(os, sizeof os, "Windows %lu.%lu build %lu", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+        else snprintf(os, sizeof os, "Windows"); }
+#else
+    {   FILE *r = fopen("/etc/os-release", "r"); char ln[160];
+        snprintf(os, sizeof os, "Linux");
+        while (r && fgets(ln, sizeof ln, r)) if (!strncmp(ln, "PRETTY_NAME=", 12)) { char *e = strchr(ln, '\n'); if (e) *e = 0; char *v = ln + 12; if (*v == '"') { v++; e = strchr(v, '"'); if (e) *e = 0; } snprintf(os, sizeof os, "%s", v); }
+        if (r) fclose(r); }
+#endif
+    fprintf(f, "%s bug report, %s\n\n", GAME_PRODUCT, when);
+    fprintf(f, "Version:   %s\n", ph_version());
+    fprintf(f, "ROM:       %.4s revision %d, SHA-1 %s (the ROM itself is never included)\n", code, rev, sha);
+    fprintf(f, "Language:  %s\n", language_ds() == 2 ? "French" : language_ds() == 5 ? "Spanish" : "English");
+    {   void cpu_name(char *out, size_t n); char cpu[64] = "?"; cpu_name(cpu, sizeof cpu);
+        fprintf(f, "System:    %s, %s\n", os, cpu); }
+    fprintf(f, "Graphics:  %s\n", gl3d_info());
+    fprintf(f, "Where:     %s (frame %llu)\n", gs_course(), (unsigned long long)g_frames);
+    {   /* the settings, as in settings.ini, without the lines that name the player's folders */
+        char sp[1200]; snprintf(sp, sizeof sp, "%ssettings.ini", exe_dir());
+        FILE *in = fopen(sp, "r"); char ln[600];
+        fprintf(f, "\n==== settings.ini (folders left out) ====\n");
+        if (!in) fprintf(f, "(not there)\n");
+        while (in && fgets(ln, sizeof ln, in)) {
+            char *eq = strchr(ln, '='); const char *val = eq ? eq + 1 : ln;   /* (only values that look like paths: "16:9" stays) */
+            if (strchr(val, '/') || strchr(val, '\\') || strstr(val, ":\\") || strstr(val, ":/")) { if (eq) { eq[1] = 0; fprintf(f, "%s (a folder)\n", ln); } continue; }
+            if (!strncmp(ln, "microphone_device", 17)) { if (eq) { eq[1] = 0; fprintf(f, "%s (a device)\n", ln); } continue; }   /* (its name can name the player) */
+            fwrite(ln, 1, strlen(ln), f);
+        }
+        if (in) fclose(in);
+    }
+    {   char lp[1200]; snprintf(lp, sizeof lp, "%s" GAME_LOG_FILE, exe_dir()); fflush(stderr); tail_into(f, "the program's log", lp, 300); }
+    {   char pp[1200]; snprintf(pp, sizeof pp, "%sperf-log.txt", save_dir()); tail_into(f, "frame times", pp, 120); }
+    fclose(f);
+    fprintf(stderr, "[report] a bug report: %s\n", path);
+    /* GitHub's bug form (.github/ISSUE_TEMPLATE/bug_report.yml), its fields filled in by name (blank issues are off
+     * there, so the form's own link); the file holds the rest */
+    char url[2400] = "https://github.com/" GAME_REPO "/issues/new?template=bug_report.yml&title=", fld[600];
+    url_add(url, sizeof url, "Bug: (what happened)");
+    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, "&version="); } url_add(url, sizeof url, ph_version());
+    snprintf(fld, sizeof fld, "%s", gl3d_info());
+    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, "&hardware="); } url_add(url, sizeof url, fld);
+    snprintf(fld, sizeof fld, "bug-report-%s.txt (Settings > Game > Report a bug) is in the folder that just opened: drag it into this box. "
+                              "%.4s revision %d, %s.", whenf, code, rev, os);
+    { size_t k = strlen(url); snprintf(url + k, sizeof url - k, "&files="); } url_add(url, sizeof url, fld);
+    fprintf(stderr, "[report] the bug form: %s\n", url);
+#ifdef _WIN32
+    {   char sel[1300]; snprintf(sel, sizeof sel, "/select,\"%s\"", path);
+        for (char *q = sel; *q; q++) if (*q == '/' && q != sel) *q = '\\';
+        ShellExecuteA(NULL, "open", "explorer.exe", sel, NULL, SW_SHOWNORMAL);
+        if (!getenv("PH_NO_BROWSER")) ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL); }
+#else
+    if (!getenv("PH_NO_BROWSER")) {
+        char cmd[3000]; snprintf(cmd, sizeof cmd, "xdg-open '%s' >/dev/null 2>&1 &", url); if (system(cmd)) {}
+        {   char dq[2400]; size_t n = 0; const char *sd = save_dir()[0] ? save_dir() : ".";   /* (a ' in the folder's name: '\'') */
+            for (const char *c = sd; *c && n + 5 < sizeof dq; c++) { if (*c == '\'') { memcpy(dq + n, "'\\''", 4); n += 4; } else dq[n++] = *c; }
+            dq[n] = 0;
+            snprintf(cmd, sizeof cmd, "xdg-open '%s' >/dev/null 2>&1 &", dq); if (system(cmd)) {} }
+    }
+#endif
+    const char *b = strrchr(path, '/'), *b2 = strrchr(path, '\\'); if (b2 > b) b = b2;
+    snprintf(msg, n, "Bug report saved: %s", b ? b + 1 : path);
+    return 1;
 }

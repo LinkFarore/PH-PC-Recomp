@@ -650,6 +650,47 @@ enum { SMAP = 2048 };
 static GLuint g_sfbo, g_stex;
 static float g_lm[12];
 static int persp(const Poly *p) { for (int k = 0; k < p->nv; k++) if (p->v[k].w != 4096) return 1; return 0; }
+
+/* Polygons wholly outside the view, kept as sun-shadow casters (gpu3d.c hands each one here as it drops it). The DS
+ * drops them, so a house just off the picture cast no shadow, and parts of it came and went as the camera moved: its
+ * shadow on the ground in view changed shape near the picture's edges (playtest 2026-12-19, walking in Castle Town).
+ * Kept per polygon list (the game builds one while the other is drawn), only while sun shadows are on, and drawn into
+ * the shadow map only; the picture, the DS's counts and everything else never see them. */
+#define OFFMAX 6144
+static Poly *g_off[2]; static int g_noff[2], g_off_use = -1;
+/* (and the sun's way and the world's origin for each list, taken from the game's camera when the list is finished (the
+ * swap), not when it is drawn: by then the game may have moved its camera on for the next picture, and a shadow map
+ * placed by the next picture's camera but filled with this picture's polygons slid by the camera's step, back and forth
+ * as Link walked: the shadows' edges jumped) */
+static float g_list_dir[2][3], g_list_anchor[2][3]; static int g_list_has[2];
+void gl3d_offview_begin(int list) {
+    list &= 1; g_noff[list] = 0;
+    int prev = list ^ 1; g_list_has[prev] = 0;   /* (the list just finished: its camera now) */
+    if (g_sun_shadows && !getenv("PH_SUNLATE")) {
+        if (g_sun_dir && g_sun_dir(g_list_dir[prev])) g_list_has[prev] |= 1;
+        if (g_sun_anchor && g_sun_anchor(g_list_anchor[prev])) g_list_has[prev] |= 2;
+    }
+}
+void gl3d_offview_use(int list) { g_off_use = list & 1; }
+void gl3d_offview(const Vtx *in, int n, u32 attr, u32 tex, u32 pltt, int list) {
+    list &= 1;
+    if (!g_sun_shadows || n < 3 || n > 4 || g_noff[list] >= OFFMAX) return;
+    int alpha = (attr >> 16) & 31, mode = (attr >> 4) & 3;
+    if (alpha != 31 || mode == 3) return;   /* (only what would cast: solid, not the DS's own shadows) */
+    int flat = 1; for (int k = 0; k < n; k++) if (in[k].w != 4096) flat = 0;
+    if (flat) return;
+    /* (only what lies beside the view, in front of the camera and before the far plane, within three times the view's
+     * width: never what is behind the camera (a room's wall behind it would shade the whole room) nor far away) */
+    for (int k = 0; k < n; k++) {
+        s32 w = in[k].w;
+        if (w <= 0 || in[k].z < -w || in[k].z > w) return;
+        if (in[k].x > 3 * w || in[k].x < -3 * w || in[k].y > 3 * w || in[k].y < -3 * w) return;
+    }
+    if (!g_off[list] && !(g_off[list] = calloc(OFFMAX, sizeof(Poly)))) return;
+    Poly *p = &g_off[list][g_noff[list]++];
+    p->nv = 0; p->nin = (u8)n; memcpy(p->in, in, sizeof(Vtx) * (size_t)n);
+    p->attr = attr; p->tex = tex; p->pltt = pltt; p->repl = NULL; p->clipped = 1; p->translucent = 0;
+}
 #ifndef GL_TEXTURE_COMPARE_MODE
 #define GL_TEXTURE_COMPARE_MODE 0x884C
 #define GL_TEXTURE_COMPARE_FUNC 0x884D
@@ -659,7 +700,8 @@ static CTex *texture(const Poly *p, const GlFrame *f);
 static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
     static float L[3] = { 0.85f, -0.65f, 0.45f }; static int got;   /* the way the light goes (PH_SUNDIR=x,y,z for tests) */
     if (!got) { got = 1; const char *e = getenv("PH_SUNDIR"); if (e) sscanf(e, "%f,%f,%f", &L[0], &L[1], &L[2]); }
-    float Lw[3]; const float *Ls = g_sun_game ? g_sun_clip : g_sun_dir && g_sun_dir(Lw) ? Lw : L;
+    float Lw[3]; int lu = g_off_use;
+    const float *Ls = g_sun_game ? g_sun_clip : lu >= 0 && (g_list_has[lu] & 1) ? g_list_dir[lu] : g_sun_dir && g_sun_dir(Lw) ? Lw : L;
     float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : 0;
     float ln = sqrtf(Ls[0] * Ls[0] + Ls[1] * Ls[1] + Ls[2] * Ls[2]); if (ln < 1e-6f) return 0;
     float d[3] = { Ls[0] / ln, Ls[1] / ln, Ls[2] / ln };
@@ -699,6 +741,15 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
                 if (a[2] < lo[2]) lo[2] = a[2]; if (a[2] > hi[2]) hi[2] = a[2];
             }
         }
+    int noff = g_off_use >= 0 && g_off[g_off_use] && !getenv("PH_SUNNOOFF") ? g_noff[g_off_use] : 0;
+    const Poly *off = noff ? g_off[g_off_use] : NULL;
+    for (int i = 0; i < noff; i++)   /* (the casters outside the view: the same for the depth) */
+        for (int k = 0; k < off[i].nin; k++) {
+            float P[3] = { off[i].in[k].x / 4096.0f, off[i].in[k].y / 4096.0f, off[i].in[k].w / 4096.0f };
+            float a[3] = { P[0] * r[0] + P[1] * r[1] + P[2] * r[2], P[0] * u[0] + P[1] * u[1] + P[2] * u[2], P[0] * d[0] + P[1] * d[1] + P[2] * d[2] };
+            if (a[0] < lo[0] || a[0] > hi[0] || a[1] < lo[1] || a[1] > hi[1]) continue;
+            if (a[2] < lo[2]) lo[2] = a[2]; if (a[2] > hi[2]) hi[2] = a[2];
+        }
     const float *ax[3] = { r, u, d };
     /* The map's square across the sun's view, kept steady (playtest, Spirit Tracks' Tower by the train: "the shadows are
      * very jittery and flickering"). Fitted afresh to the polygons each frame, the map's size and place followed every
@@ -706,12 +757,19 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
      * map texels every frame: edges crawled and stepped. Now one size for both directions, changed only when what is
      * drawn no longer fits or has shrunk well inside it (steps of 15%), and the square's middle moved in whole texels,
      * so a still scene keeps its grid and a moving one slides by whole texels. */
-    static float s_half[2];
+    /* (2026-12-19, playtest in Castle Town: "the shadows jumping near the edges of the screen" while walking. Each change
+     * of size moves every shadow edge by part of a texel, and walking among the town's houses brought things in and out
+     * of the picture's edges, so the size stepped up and down every few seconds. Now it grows at once when what is drawn
+     * needs it, and shrinks only after 4 seconds of needing less than half: once a place has been walked about a little
+     * the size stays) */
+    static float s_half[2]; static int s_small[2]; float exd[2];
     float A[3], an[3] = {0, 0, 0}, texel[2];
     for (int j = 0; j < 2; j++) {
-        float ex = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f;
-        if (s_half[j] <= 0 || ex > s_half[j] || ex < s_half[j] * 0.6f) {   /* (the next of the steps 1.15^n at or above it; no new maths
+        float ex = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f; exd[j] = ex;
+        s_small[j] = s_half[j] > 0 && ex < s_half[j] * 0.5f ? s_small[j] + 1 : 0;
+        if (s_half[j] <= 0 || ex > s_half[j] || s_small[j] > 240) {   /* (the next of the steps 1.15^n at or above it; no new maths
                                                                             * imports: they would move the save states' memory, twin-notes 111) */
+            s_small[j] = 0;
             float q = 1.0f;
             while (q < ex) q *= 1.15f;
             while (q / 1.15f >= ex) q /= 1.15f;
@@ -719,15 +777,18 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
         }
         texel[j] = 2.0f * s_half[j] / SMAP;
     }
-    if (g_sun_anchor && !getenv("PH_SUNNOANCHOR") && g_sun_anchor(A))
+    if (lu >= 0 && (g_list_has[lu] & 2) && !getenv("PH_SUNNOANCHOR")) { for (int j = 0; j < 2; j++) an[j] = g_list_anchor[lu][0] * ax[j][0] + g_list_anchor[lu][1] * ax[j][1] + g_list_anchor[lu][2] * ax[j][2]; }
+    else if (g_sun_anchor && !getenv("PH_SUNNOANCHOR") && g_sun_anchor(A))
         for (int j = 0; j < 2; j++) an[j] = A[0] * ax[j][0] + A[1] * ax[j][1] + A[2] * ax[j][2];
     for (int j = 0; j < 3; j++) {
         float c = (lo[j] + hi[j]) * 0.5f, h = (hi[j] - lo[j]) * 0.5f * 1.02f + 1e-3f;
         if (j < 2 && !getenv("PH_SUNFREE")) { h = s_half[j]; c = an[j] + (float)lrintf((c - an[j]) / texel[j]) * texel[j]; }
         if (j == 2 && !getenv("PH_SUNFREE")) {   /* (the depth range held the same way: every change of it moved where each surface's
                                                   * depth fell between the map's steps, and the self-shadowing pattern swam) */
-            static float s_dh, s_dc;
-            if (s_dh <= 0 || h > s_dh || h < s_dh * 0.6f || fabsf(c - s_dc) > s_dh * 0.25f) {
+            static float s_dh, s_dc; static int s_dsmall;
+            s_dsmall = s_dh > 0 && h < s_dh * 0.5f ? s_dsmall + 1 : 0;
+            if (s_dh <= 0 || h > s_dh || s_dsmall > 240) {
+                s_dsmall = 0;
                 float q = 1.0f; while (q < h * 1.1f) q *= 1.15f; while (q / 1.15f >= h * 1.1f) q /= 1.15f;
                 s_dh = q; s_dc = c;
             }
@@ -736,6 +797,10 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
         }
         g_lm[j * 4] = ax[j][0] / h; g_lm[j * 4 + 1] = ax[j][1] / h; g_lm[j * 4 + 2] = ax[j][2] / h; g_lm[j * 4 + 3] = -c / h;
     }
+    { static int dbg = -1; if (dbg < 0) { const char *e = getenv("PH_SUNDBG"); dbg = e ? atoi(e) : 0; }
+      if (dbg > 1) { float A2[3] = {0, 0, 0}; if (g_sun_anchor) g_sun_anchor(A2);
+          fprintf(stderr, "[sunfit] f%llu need %.3f %.3f half %.3f %.3f list %d anchor %.3f %.3f %.3f now %.3f %.3f %.3f\n", (unsigned long long)g_frames, exd[0], exd[1], s_half[0], s_half[1], lu,
+                  lu >= 0 ? g_list_anchor[lu][0] : 0, lu >= 0 ? g_list_anchor[lu][1] : 0, lu >= 0 ? g_list_anchor[lu][2] : 0, A2[0], A2[1], A2[2]); } }
     if (!g_sfbo) {
         qGenTextures(1, &g_stex); qBindTexture(GL_TEXTURE_2D, g_stex);
         qTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SMAP, SMAP, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
@@ -775,13 +840,14 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
     }
     int ns = 0;
     for (int i = 0; i < n; i++) ns += order[i]->nv > 4 ? order[i]->nv : 4;
+    ns += noff * 4;
     if (ns * VTXF > svcap) { free(sv); svcap = ns * VTXF + VTXF * 1024; sv = malloc((size_t)svcap * 4); if (!sv) { svcap = 0; qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo); return 0; } }
     static int *sfirst, *scount; static int scap;
-    if (n > scap) { free(sfirst); free(scount); scap = n + 1024; sfirst = malloc(sizeof(int) * (size_t)scap); scount = malloc(sizeof(int) * (size_t)scap); if (!sfirst || !scount) { scap = 0; return 0; } }
+    if (n + noff > scap) { free(sfirst); free(scount); scap = n + noff + 1024; sfirst = malloc(sizeof(int) * (size_t)scap); scount = malloc(sizeof(int) * (size_t)scap); if (!sfirst || !scount) { scap = 0; return 0; } }
     {
         float *q = sv; int at = 0;
-        for (int i = 0; i < n; i++) {
-            const Poly *p = order[i];
+        for (int i = 0; i < n + noff; i++) {
+            const Poly *p = i < n ? order[i] : &off[i - n];
             int use_in = whole && p->clipped && p->nin >= 3;
             const Vtx *vv = use_in ? p->in : p->v; int nv = use_in ? p->nin : p->nv;
             sfirst[i] = at; scount[i] = nv;
@@ -796,12 +862,12 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
         qBindVertexArray(svao); qBindBuffer(GL_ARRAY_BUFFER, svbo);
         qBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)at * VTXF * 4, sv, GL_STREAM_DRAW);
     }
-    int first = 0;
-    for (int i = 0; i < n; first += order[i]->nv, i++) {
-        const Poly *p = order[i];
+    for (int i = 0; i < n + noff; i++) {
+        const Poly *p = i < n ? order[i] : &off[i - n];
         int alpha = (p->attr >> 16) & 31, mode = (p->attr >> 4) & 3;
-        if (alpha != 31 || mode == 3 || !persp(p)) continue;   /* (solid ones cast: not see-through, not the DS's shadows) */
-        if (reach > 0) { int far_ = 0; for (int k = 0; k < p->nv; k++) if (p->v[k].w / 4096.0f > reach) far_ = 1; if (far_) continue; }
+        if (alpha != 31 || mode == 3 || (i < n && !persp(p))) continue;   /* (solid ones cast: not see-through, not the DS's shadows) */
+        if (reach > 0) { int far_ = 0; const Vtx *rv = i < n ? p->v : p->in; int rn = i < n ? p->nv : p->nin;
+                         for (int k = 0; k < rn; k++) if (rv[k].w / 4096.0f > reach) far_ = 1; if (far_) continue; }
         int fmt = (disp & 1) ? (p->tex >> 26) & 7 : 0;
         CTex *t = NULL;
         if (fmt) { int up = g_uploads; t = texture(p, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu; }
@@ -816,7 +882,6 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
             u1(K_HARD, U.hard, 1);
         }
         g_draws++; u1(K_PASS, U.pass, 6); qDrawArrays(GL_TRIANGLE_FAN, sfirst[i], scount[i]);
-        (void)first;
     }
     qBindVertexArray(g_vao); qBindBuffer(GL_ARRAY_BUFFER, g_vbo);   /* (the picture's own corners again) */
     qUniform1i(U.light, 0);
@@ -912,7 +977,108 @@ static int glow_ready(void) {
     }
     return 1;
 }
-static void glow_pass(int slot, int PW, int PH, int S) {
+/* ---------------------------------------------------------------- focus in cutscenes
+ * An enhancement (Settings > Display > Cutscene focus, Off by default; the graphics card only): in the game's own
+ * letterboxed scenes (single.c says when: g_cine_now) what is far nearer or farther than the point the scene looks at
+ * is softly blurred, as a film camera's focus does; play itself is never blurred. The focus is the depth at the middle
+ * of the nearest thing over the middle of the picture (who the scene looks at); the blur grows with the distance
+ * in depth from it. Done after the picture is finished (and after the glow): the picture is shrunk to a quarter and
+ * blurred (the glow's own blur), then mixed back by each pixel's distance from the focus, and packed again as the
+ * rest of the port reads it. Phantom Tracks has the same idea (cinema bars and depth of field); our widescreen
+ * cutscenes already have the game's bars across the width (2.37:1), so only the focus is added. */
+int g_dof, g_cine_now;
+static GLuint g_dfbo, g_dtex, g_dprog_down, g_dprog_apply;
+static int g_dw, g_dh, g_dok = -1;
+static struct { GLint pic; } DD;
+static struct { GLint pic, blur, z, focus, k, gsz; } DA;
+static const char *k_dof_down_fs =
+    "#version 330 core\n"
+    "uniform sampler2D u_pic;\n"
+    "out vec4 o;\n"
+    "vec3 dec(vec4 t) { ivec4 b = ivec4(t * 255.0 + 0.5); int v = b.r | (b.g << 8); return vec3(v & 31, (v >> 5) & 31, (v >> 10) & 31) / 31.0; }\n"
+    "void main() {\n"   /* a quarter-size picture: the mean of a 4 x 4 block */
+    "  ivec2 p = ivec2(gl_FragCoord.xy) * 4; vec3 a = vec3(0.0);\n"
+    "  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) a += dec(texelFetch(u_pic, p + ivec2(i, j), 0));\n"
+    "  o = vec4(a / 16.0, 1.0);\n"
+    "}\n";
+static const char *k_dof_apply_fs =
+    "#version 330 core\n"
+    "uniform sampler2D u_pic, u_blur; uniform sampler2DMS u_z; uniform ivec2 u_focus; uniform float u_k; uniform vec2 u_gsz;\n"
+    "out vec4 o;\n"
+    "void main() {\n"
+    "  ivec2 p = ivec2(gl_FragCoord.xy);\n"
+    "  vec4 t = texelFetch(u_pic, p, 0);\n"
+    "  ivec4 b = ivec4(t * 255.0 + 0.5);\n"
+    "  int v = b.r | (b.g << 8);\n"
+    "  if ((v & 0x8000) == 0) { o = t; return; }\n"
+    "  vec3 c = vec3(v & 31, (v >> 5) & 31, (v >> 10) & 31) / 31.0;\n"
+    "  float z = texelFetch(u_z, p, 0).r, fz = 1.0;\n"
+    /* the focus: the nearest thing on a 5 x 5 grid over the middle of the picture (the sky and what the scene's
+     * clear depth leaves are skipped): whoever the scene is looking at is usually the nearest thing there */
+    "  for (int j = 0; j < 5; j++) for (int i = 0; i < 5; i++) {\n"
+    "    ivec2 q = ivec2(u_gsz * vec2(0.25 + 0.125 * float(i), 0.20 + 0.14 * float(j)));\n"
+    "    float d = texelFetch(u_z, q, 0).r; if (d < 0.999 && d < fz) fz = d;\n"
+    "  }\n"
+    "  if (fz >= 1.0) fz = texelFetch(u_z, u_focus, 0).r;\n"
+    "  float coc = clamp((abs(z - fz) - 0.002) * u_k, 0.0, 1.0);\n"
+    "  vec3 bl = texture(u_blur, (vec2(p) + 0.5) / u_gsz).rgb;\n"
+    "  c = mix(c, bl, coc);\n"
+    "  ivec3 q = clamp(ivec3(c * 31.0 + 0.5), 0, 31);\n"
+    "  int w = q.r | (q.g << 5) | (q.b << 10) | 0x8000;\n"
+    "  o = vec4(float(w & 255) / 255.0, float(w >> 8) / 255.0, t.b, t.a);\n"
+    "}\n";
+static int glow_ready(void);
+static int dof_ready(void) {
+    if (g_dok == 0 || !glow_ready()) return 0;   /* (the glow's quarter-size buffers and blur are shared) */
+    if (g_dok < 0) {
+        g_dprog_down = link(k_post_vs, k_dof_down_fs); g_dprog_apply = link(k_post_vs, k_dof_apply_fs);
+        if (!g_dprog_down || !g_dprog_apply) { fprintf(stderr, "[gl3d] the focus's shaders didn't compile: no cutscene focus\n"); g_dok = 0; return 0; }
+        DD.pic = qGetUniformLocation(g_dprog_down, "u_pic");
+        DA.pic = qGetUniformLocation(g_dprog_apply, "u_pic"); DA.blur = qGetUniformLocation(g_dprog_apply, "u_blur");
+        DA.z = qGetUniformLocation(g_dprog_apply, "u_z"); DA.focus = qGetUniformLocation(g_dprog_apply, "u_focus");
+        DA.k = qGetUniformLocation(g_dprog_apply, "u_k"); DA.gsz = qGetUniformLocation(g_dprog_apply, "u_gsz");
+        g_dok = 1;
+    }
+    if (g_dw != g_tw || g_dh != g_th) {   /* the finished picture, kept for the mix */
+        if (g_dfbo) { qDeleteFramebuffers(1, &g_dfbo); qDeleteTextures(1, &g_dtex); }
+        qGenFramebuffers(1, &g_dfbo); qGenTextures(1, &g_dtex);
+        qBindTexture(GL_TEXTURE_2D, g_dtex);
+        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_tw, g_th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        qBindFramebuffer(GL_FRAMEBUFFER, g_dfbo);
+        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_dtex, 0);
+        GLenum b0 = GL_COLOR_ATTACHMENT0; qDrawBuffers(1, &b0);
+        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "[gl3d] no focus buffer on this card: no cutscene focus\n"); g_dok = 0; return 0; }
+        g_dw = g_tw; g_dh = g_th;
+    }
+    return 1;
+}
+static void dof_pass(GLuint dst, int PW, int PH, int S) {
+    int qw = (PW + 3) / 4, qh = (PH + 3) / 4;
+    qBindVertexArray(g_vao);
+    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qViewport(0, 0, qw, qh);   /* a quarter the size */
+    qUseProgram(g_dprog_down);
+    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_dtex); qUniform1i(DD.pic, 0);
+    qDrawArrays(GL_TRIANGLES, 0, 3);
+    qUseProgram(g_gprog_blur);   /* blurred, across then down (the glow's bell, a little narrower) */
+    qUniform1i(GL_.src, 0); qUniform2f(GL_.sz, (float)qw, (float)qh);
+    float k = (float)S / 4.0f; if (k < 0.5f) k = 0.5f;
+    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[2]); qBindTexture(GL_TEXTURE_2D, g_gtex[1]); qUniform2f(GL_.dir, k, 0.0f); qDrawArrays(GL_TRIANGLES, 0, 3);
+    qBindFramebuffer(GL_FRAMEBUFFER, g_gfbo[1]); qBindTexture(GL_TEXTURE_2D, g_gtex[2]); qUniform2f(GL_.dir, 0.0f, k); qDrawArrays(GL_TRIANGLES, 0, 3);
+    qBindFramebuffer(GL_FRAMEBUFFER, dst); qViewport(0, 0, PW, PH);   /* mixed by the distance from the focus */
+    qUseProgram(g_dprog_apply);
+    qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_dtex);
+    qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
+    qActiveTexture(GL_TEXTURE2); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_tz);
+    qActiveTexture(GL_TEXTURE0);
+    static float kk = -1; if (kk < 0) { const char *e = getenv("PH_DOFK"); kk = e ? (float)atof(e) : 40.0f; }
+    qUniform1i(DA.pic, 0); qUniform1i(DA.blur, 1); qUniform1i(DA.z, 2);
+    qUniform2i(DA.focus, PW / 2, PH * 45 / 100);   /* (GL rows start at the bottom: 55% down the picture) */
+    qUniform1f(DA.k, kk); qUniform2f(DA.gsz, (float)qw * 4.0f, (float)qh * 4.0f);
+    qDrawArrays(GL_TRIANGLES, 0, 3);
+}
+static void glow_pass(GLuint dst, int PW, int PH, int S) {
     int qw = (PW + 3) / 4, qh = (PH + 3) / 4;
     qBindVertexArray(g_vao);
     /* the light, a quarter the size */
@@ -933,7 +1099,7 @@ static void glow_pass(int slot, int PW, int PH, int S) {
         qUniform2f(GL_.dir, 0.0f, k); qDrawArrays(GL_TRIANGLES, 0, 3);
     }
     /* added onto the picture */
-    qBindFramebuffer(GL_FRAMEBUFFER, g_ofbo[slot]); qViewport(0, 0, PW, PH);
+    qBindFramebuffer(GL_FRAMEBUFFER, dst); qViewport(0, 0, PW, PH);
     qUseProgram(g_gprog_apply);
     qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D, g_gtex[0]);
     qActiveTexture(GL_TEXTURE1); qBindTexture(GL_TEXTURE_2D, g_gtex[1]);
@@ -1220,7 +1386,10 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
     qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_BLEND);
     qColorMask(1, 1, 1, 1);
     int slot = f->slot == 2 ? 2 : f->slot & 1;
-    qBindFramebuffer(GL_FRAMEBUFFER, glow ? g_gfbo[0] : g_ofbo[slot]);   /* (with the glow: a picture between, see glow_pass) */
+    { static int de = -2; if (de == -2) { const char *e = getenv("PH_DOF"); de = e ? atoi(e) : -1; } if (de >= 0) { g_dof = de != 0; if (de == 2) g_cine_now = 1; } }   /* (tests; 2: as if a cutscene) */
+    int dof = g_dof && g_cine_now && dof_ready();
+    GLuint out1 = dof ? g_dfbo : g_ofbo[slot];   /* (with the focus: the finished picture goes to its buffer first, see dof_pass) */
+    qBindFramebuffer(GL_FRAMEBUFFER, glow ? g_gfbo[0] : out1);   /* (with the glow: a picture between, see glow_pass) */
     qViewport(0, 0, PW, PH);
     qUseProgram(g_post);
     qActiveTexture(GL_TEXTURE0); qBindTexture(GL_TEXTURE_2D_MULTISAMPLE, g_t0);
@@ -1236,7 +1405,8 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
       u32 fc = reg32(f, 0x358); float c[4] = {fc & 31, (fc >> 5) & 31, (fc >> 10) & 31, (fc >> 16) & 31}; qUniform4fv(P.fogc, 1, c);
       qUniform1i(P.fogshift, (disp >> 8) & 15); qUniform1i(P.fogofs, reg16(f, 0x35C) & 0x7FFF); }
     qDrawArrays(GL_TRIANGLES, 0, 3);
-    if (glow) glow_pass(slot, PW, PH, S);
+    if (glow) glow_pass(out1, PW, PH, S);
+    if (dof) dof_pass(g_ofbo[slot], PW, PH, S);
 
     /* back to the CPU: row y of the picture is row y of the DS's screen */
     g_opic[slot].w = PW; g_opic[slot].h = PH; g_opic[slot].S = S; g_opic[slot].ext = f->ext; g_opic[slot].frame = g_frames;

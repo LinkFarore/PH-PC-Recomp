@@ -13,8 +13,12 @@ fullscreen, 3D resolution, scaling, corner map and its size, frame counter, V-sy
 the window), Sound (volume as a slider: click or drag it, or left / right; mute,
 mute in the background, your microphone), Controls (button prompts, stick dead zone, sea camera
 direction and speed, keyboard keys), Gameplay (text speed, the route chart on leaving
-port, sailing speed: Normal / Fast 1.5x / Faster 2x) and Game (save states, save
-profiles, importing a save, quit). Controls also has Rumble (off until you turn it
+port, sailing speed: Normal / Fast 1.5x / Faster 2x, Dizziness: Off stops Link
+getting dizzy from rolls and spin attacks in a row) and Game (save states, save
+profiles, language: Automatic / English / French / Spanish, Menu look: the
+game's art or plain, importing a save, Report a bug, quit). Display also has Cinema bars and Cutscene focus (both off
+until you turn them on): film-style black bars over the whole picture while the
+game letterboxes a cutscene, and a soft film-camera focus in those cutscenes. Controls also has Rumble (off until you turn it
 on): the controller shakes when Link is hurt and when the ship's cannon fires.
 Changes apply at once and are saved in settings.ini.
 
@@ -24,7 +28,10 @@ of the game comes with this program.
 
 Something wrong? Run "Run self-test.bat" (or ph-native.exe --selftest): the game
 plays itself for about a minute on a copy of your save and writes selftest\report.html.
-Attach that folder and ph-native.log to a bug report.
+Esc > Game > Report a bug writes bug-report-<date>.txt next to your save (version,
+which ROM, your computer, settings, the end of the log) and opens GitHub's page for
+a new issue: add that file (and the self-test folder, if you ran it) and say what
+happened.
 
 Updates: Esc > Game > Updates asks GitHub for a newer version and installs it on
 your word (saves, save states, settings and texture packs stay). The game also
@@ -269,6 +276,9 @@ Shouting: when someone asks Link to shout (the Salvage Arm, calling out to
 someone you can't see), "Mash to shout!" appears with a meter. Mash the action
 button (Space / A [Cross]) as fast as you can - the faster, the louder Link
 shouts. It ends when the game answers or when you walk off.
+Sword clashes (Jolene, Bellumbeck): when swords lock and the game asks you to
+rub the touch screen, "Mash to rub!" appears with a bar. Mash the action button
+(or Sword, Roll or Spin) to rub; the mouse can still rub the touch screen.
 Blowing (candles, windmills, dust): hold B on the keyboard or L3 on a controller.
 Walk up to a burning candle or a windmill and "Blow" shows above it: the action
 button blows there too (hold it a moment). Link has to face what he blows at,

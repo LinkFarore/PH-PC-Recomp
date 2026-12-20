@@ -191,6 +191,10 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
     for (int k = 0; k < n; k++) if (ds_glyph(g_gl[idx[k]].font, g_gl[idx[k]].ch, &g[k])) ng++; else g[k].cw = 0;
     if (!ng) return 0;
     if (w && !w->found && g_frames < w->retry && w->change == g_tf_change) return 0;   /* (not here a moment ago, nothing new) */
+    if (w && !w->found && g_frames < w->frame + 3) return 0;   /* (and not more than once every 3 frames while letters keep
+                                                                * coming: the file screen's letters change every frame, and
+                                                                * a full search of each picture each frame was a tenth of
+                                                                * its time) */
     if (w && w->found) {
         int good = 0, bad = 0; u32 col;
         for (int k = 0; k < n && good + bad < 6; k++) {

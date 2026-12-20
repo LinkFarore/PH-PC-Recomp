@@ -10,7 +10,7 @@
 # (a state whose stacks point into it is good for its own build only). Text keeps this order only without GCC's
 # hot / cold function sections: build.sh / build_win.sh compile the runtime with -fno-reorder-functions
 # -fno-reorder-blocks-and-partition.
-STATE_OUT := state arena ui_begin update selftest interp3d texfilter texfilter_hd itemicons textfont texfilter_hq2 texfilter_hq3 texfilter_hq4 control font gl3d interp9 keybind padbind frontend_headless frontend_sdl hostmic launcher mapobj pool prof romfs settings single texpack assist assist_st ph_orig_stubs_late ui_end
+STATE_OUT := state arena ui_begin update selftest interp3d texfilter texfilter_hd itemicons menuart textfont texfilter_hq2 texfilter_hq3 texfilter_hq4 control font gl3d interp9 keybind padbind frontend_headless frontend_sdl hostmic launcher mapobj pool prof romfs settings single texpack assist assist_st ph_orig_stubs_late ui_end
 STATE_OUTOBJS := $(addprefix rt_,$(addsuffix .o,$(STATE_OUT)))
 LINKOBJS := rt_snap_begin.o $(GOBJS) $(filter-out $(STATE_OUTOBJS) rt_snap_begin.o rt_snap_end.o,$(ROBJS)) rt_snap_end.o $(STATE_OUTOBJS)
 # The movable part's constants must not land among the core's either (2026-12-16, PH 0.9.8: a state from the build

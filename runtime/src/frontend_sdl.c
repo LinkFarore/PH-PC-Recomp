@@ -371,6 +371,7 @@ static void pads_poll(void) {
     vpad_drive();
     u16 keys = 0x3FF, ext = 0x7F;
     int any = 0, tap = 0, fast = 0, peek = 0, act = 0, slash = 0, spinb = 0, rollb = 0, itemb = 0, blowb = 0, lid = 0, menub = 0, menu_chord = 0, partnerb = 0;
+    int trb_all[7] = {0};   /* the train's own buttons (padbind.c), from every pad */
     float wx = 0, wy = 0, camx = 0, camy = 0;
     for (int i = 0; i < MAX_PADS; i++) {
         SDL_GameController *p = g_pads[i];
@@ -387,6 +388,13 @@ static void pads_poll(void) {
         held[PS_RT] = axis(p, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 0.5f;
         if (held[PS_BACK] && held[PS_START]) { menu_chord = 1; reserved[PS_BACK] = reserved[PS_START] = 1; }   /* Back + Start: the settings menu */
         padbind_resolve(held, reserved, on);
+        int trb[7] = {0}; (void)trb;
+        if (st_train_look())   /* the train's own buttons: while it is driven they do that alone */
+            for (int t = PB_TR_FAST; t <= PB_TR_ROUTE; t++) if (on[t]) {
+                trb[t - PB_TR_FAST] = 1; trb_all[t - PB_TR_FAST] = 1;
+                for (int o = 0; o < PB_COUNT; o++)
+                    if (o != t && !padbind_is_train(o) && on[o] && g_padbind[o][1] < 0 && g_padbind[o][0] == g_padbind[t][0]) on[o] = 0;
+            }
         /* a message pointing at the map ("look at your map"): D-pad down shows it */
         int map_icon = single_map_icon();
         if (map_icon && on[PB_DOWN]) { peek = 1; on[PB_DOWN] = 0; }
@@ -433,7 +441,8 @@ static void pads_poll(void) {
     { static int was; if (menu_chord && !was) g_menu_request = 1; was = menu_chord; }
     if (!any) { g_pad_keys = 0x3FF; g_pad_ext = 0x7F; g_pad_touch = 0; g_pad_fast = 0; memset(&g_pad_assist, 0, sizeof g_pad_assist); return; }
     g_pad_keys = keys; g_pad_ext = ext; g_pad_fast = fast;
-    g_pad_assist = (AssistInput){wx, wy, act, slash, rollb, spinb, itemb, blowb, menub, camx, camy, partnerb};
+    g_pad_assist = (AssistInput){wx, wy, act, slash, rollb, spinb, itemb, blowb, menub, camx, camy, partnerb,
+                                 trb_all[0], trb_all[1], trb_all[2], trb_all[3], trb_all[4], trb_all[5], trb_all[6]};
     g_pad_lid = lid;
     { static int was; if (peek != was) { single_set_peek(peek); was = peek; } }
     g_pad_touch = 0;
@@ -679,6 +688,13 @@ static void set_action(int act, int down) {
     case KB_BLOW: g_kb_assist.blow = down; return;
     case KB_MENU: if (g_layout == LAYOUT_SINGLE) g_kb_assist.menu = down; return;
     case KB_PARTNER: g_kb_assist.partner = down; return;
+    case KB_TR_FAST: g_kb_assist.tr_fast = down; return;
+    case KB_TR_SLOW: g_kb_assist.tr_slow = down; return;
+    case KB_TR_LEFT: g_kb_assist.tr_left = down; return;
+    case KB_TR_RIGHT: g_kb_assist.tr_right = down; return;
+    case KB_TR_WHISTLE: g_kb_assist.tr_whistle = down; return;
+    case KB_TR_CANNON: g_kb_assist.tr_cannon = down; return;
+    case KB_TR_ROUTE: g_kb_assist.tr_route = down; return;
     case KB_DSR: bit = 8; break;
     case KB_DSL: bit = 9; break;
     case KB_DSX: ext = 0; break;
@@ -736,8 +752,14 @@ static void set_key(SDL_Keycode k, int down) {
     case SDLK_F6: case SDLK_F7: if (down) { state_set_slot(state_slot() + (k == SDLK_F7 ? 1 : -1)); state_slot_toast(); } return;
     default: break;
     }
+    /* the train's own keys (Spirit Tracks): while the train is driven a key bound to one of them does that and nothing
+     * else; elsewhere it does its on-foot job. Let go: everything it was bound to lets go. */
+    int train_key = 0;
+    if (down && st_train_look())
+        for (int a = 0; a < KB_COUNT; a++)
+            if (keybind_is_train(a) && (g_keybind[a][0] == (int)k || g_keybind[a][1] == (int)k)) train_key = 1;
     for (int a = 0; a < KB_COUNT; a++)   /* the player's keys (keybind.c) */
-        if (g_keybind[a][0] == (int)k || g_keybind[a][1] == (int)k) set_action(a, down);
+        if ((g_keybind[a][0] == (int)k || g_keybind[a][1] == (int)k) && (!down || keybind_is_train(a) == train_key)) set_action(a, down);
 }
 
 static void mouse_to_touch(int mx, int my, int down) {
@@ -823,6 +845,8 @@ void frontend_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         a.action |= g_kb_assist.action; a.slash |= g_kb_assist.slash; a.roll |= g_kb_assist.roll;
         a.spin |= g_kb_assist.spin; a.item |= g_kb_assist.item; a.blow |= g_kb_assist.blow; a.menu |= g_kb_assist.menu;
         a.partner |= g_kb_assist.partner;
+        a.tr_fast |= g_kb_assist.tr_fast; a.tr_slow |= g_kb_assist.tr_slow; a.tr_left |= g_kb_assist.tr_left; a.tr_right |= g_kb_assist.tr_right;
+        a.tr_whistle |= g_kb_assist.tr_whistle; a.tr_cannon |= g_kb_assist.tr_cannon; a.tr_route |= g_kb_assist.tr_route;
         if ((assist_free_camera() || assist_ship_view() || st_train_look()) && g_kb_cam) {   /* the free camera: J / L round, I / K lower-closer / higher-farther */
             a.cam_x = ((g_kb_cam & 2) ? 1.0f : 0.0f) - ((g_kb_cam & 1) ? 1.0f : 0.0f);
             a.cam_y = ((g_kb_cam & 8) ? 1.0f : 0.0f) - ((g_kb_cam & 4) ? 1.0f : 0.0f);
@@ -937,8 +961,40 @@ static void subshot(int k) {
     free(buf);
 }
 
+static double g_t_enter;   /* (this frame: when the window's part began) */
+/* The program's CPU time and page faults so far, for the slow-frame line: a stall with little CPU time was a wait
+ * (the disk, another program holding a file, a lock), one with the CPU busy was work; many page faults mean the
+ * program's own code or data being read in from disk. (No new imports: GetProcessTimes is already linked, the page
+ * faults come by GetProcAddress; on Linux clock_gettime and /proc/self/stat.) */
+static double cpu_seconds(void) {
+#ifdef _WIN32
+    FILETIME c0, e0, k, u;
+    if (!GetProcessTimes(GetCurrentProcess(), &c0, &e0, &k, &u)) return 0;
+    return ((double)(((unsigned long long)k.dwHighDateTime << 32) | k.dwLowDateTime) + (double)(((unsigned long long)u.dwHighDateTime << 32) | u.dwLowDateTime)) * 1e-7;
+#else
+    struct timespec t; if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t)) return 0;
+    return t.tv_sec + t.tv_nsec * 1e-9;
+#endif
+}
+static long page_faults(void) {
+#ifdef _WIN32
+    typedef struct { DWORD cb, PageFaultCount; SIZE_T a[8]; } Pmc;
+    typedef BOOL (WINAPI *Fn)(HANDLE, Pmc *, DWORD);
+    static Fn fn; static int tried;
+    if (!tried) { tried = 1; HMODULE k = GetModuleHandleA("kernel32.dll"); if (k) fn = (Fn)(void *)GetProcAddress(k, "K32GetProcessMemoryInfo"); }
+    Pmc m; memset(&m, 0, sizeof m); m.cb = sizeof m;
+    return fn && fn(GetCurrentProcess(), &m, sizeof m) ? (long)m.PageFaultCount : -1;
+#else
+    FILE *f = fopen("/proc/self/stat", "r"); if (!f) return -1;
+    char b[1024]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0;
+    char *p = strrchr(b, ')'); if (!p) return -1;
+    long v[10] = {0}; char st; if (sscanf(p + 2, "%c %ld %ld %ld %ld %ld %lu %ld %ld %ld", &st, &v[0], &v[1], &v[2], &v[3], &v[4], (unsigned long *)&v[5], &v[6], &v[7], &v[8]) < 10) return -1;
+    return v[8];   /* (majflt: read from disk) */
+#endif
+}
 void frontend_frame(void) {
     if (g_headless) return;
+    g_t_enter = host_seconds();
     {   /* a new version found by the check at start: say so once */
         static int told; int update_state(void); const char *update_status(void); void single_toast_long(const char *msg);
         if (!told && update_state() == 3) { told = 1; char m[96]; snprintf(m, sizeof m, "%s is out: Esc > Game > Updates", update_status() + 8); single_toast_long(m); }
@@ -1166,11 +1222,27 @@ drawn:
     frame_show();
     {   /* where the frame's time went (perf.h): showing the picture, and the whole
          * frame before the wait; a line in perf-log.txt now and then */
-        static double t_after; double t = host_seconds();
+        static double t_after, cpu_after; static long pf_after; double t = host_seconds();
         perf_add(PF_PRESENT, (t - t_show) - perf_pending(PF_UPLOAD));
         g_perf_window = 1;
+        if (t_after > 0 && t - t_after > 0.5) {   /* a frame of over half a second, in st-native.log: where its time went (the game's
+                                                   * own run before the window's part, the window's part before the picture, and the
+                                                   * measured parts), to find stalls a player sees (2026-12-19: a 50-second stop in the
+                                                   * opening, on one launch) */
+            static int told; char where[96]; game_where(where, sizeof where);
+            if (told++ < 40) {
+                static const char *const k_nm[PF_N] = {"2D", "3D", "HD 3D", "card draw", "card read", "HD picture", "screen", "upload", "show"};
+                char parts[320]; int k = 0; parts[0] = 0;
+                for (int i = 0; i < PF_N && k < (int)sizeof parts - 32; i++) if (perf_pending(i) >= 0.001) k += snprintf(parts + k, sizeof parts - (size_t)k, ", %s %.0f", k_nm[i], perf_pending(i) * 1e3);
+                long pf = page_faults();
+                fprintf(stderr, "[perf] slow frame %.0f ms (frame %llu, %s): game %.0f, window %.0f%s; CPU busy %.0f ms, page faults %ld\n", (t - t_after) * 1e3, (unsigned long long)g_frames, where,
+                        (g_t_enter - t_after) * 1e3, (t_show - g_t_enter) * 1e3, parts, (cpu_seconds() - cpu_after) * 1e3, pf >= 0 && pf_after >= 0 ? pf - pf_after : -1);
+                fflush(stderr);
+            }
+        }
         perf_frame(t_after > 0 ? t - t_after : 0);
         g_after_wait = &t_after;
+        cpu_after = cpu_seconds(); pf_after = page_faults();   /* (the next frame's start, for the slow-frame line) */
         static float fps; static double t_prev;
         if (t_prev > 0 && t > t_prev) fps += (1.0f / (float)(t - t_prev) - fps) * 0.05f;
         t_prev = t;

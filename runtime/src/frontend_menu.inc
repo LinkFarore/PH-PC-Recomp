@@ -17,7 +17,7 @@ static int hd_max(void) { return g_gl3d && gl3d_available() != 0 ? HD_SMAX : (HD
 int state_resume_available(void); int state_info(int k, char *buf, int n); const u32 *state_thumbnail(int k, int *w, int *h);
 
 extern int g_free_cam;
-extern int g_sea_cam_invert, g_sea_cam_speed, g_keep_chart, g_text_speed, g_hd_scale, g_sail_speed, g_tok_timer_hud;
+extern int g_sea_cam_invert, g_sea_cam_speed, g_keep_chart, g_text_speed, g_hd_scale, g_sail_speed, g_tok_timer_hud, g_no_dizzy;
 static const char *k_text_speeds[] = {"Normal", "Fast", "Faster"};
 void single_set_minimap_hidden(int h);
 int single_minimap_hidden(void);
@@ -55,6 +55,29 @@ const char *hostmic_chosen(void); const char *hostmic_open_name(void);
 static int g_dev_tools, g_dev_place, g_dev_item;
 static int g_auto_update = 1;   /* look for updates at start (update.c) */   /* the Developer page is shown / the place chosen there */
 static int g_profile_now = 1, g_profile_pick = 1;   /* the save profile in use / chosen on the Game page */
+/* The game's language (Settings > Game): the USA cartridges carry English, French and Spanish, and the game picks one
+ * from the DS's own setting (the firmware's user settings, which the boot leaves at 027FFC80: +0x64 bits 0-2,
+ * 1 English, 2 French, 5 Spanish). settings.c says which (language_ds(): the player's choice, or the computer's
+ * language for Automatic); set at start, before the game reads it, in both copies in the firmware (each with its
+ * CRC-16) and the copy in memory. Changing it restarts the game. The port's PC wording of messages follows in French
+ * and Spanish (dialogue.txt); the port's own menus stay English. */
+static const char k_lang_names[4][12] = {"Automatic", "English", "Français", "Español"};
+static int g_lang_pick, g_lang_confirmed;   /* the Language row's choice; set once Enter takes it (only then is it saved) */
+static void language_apply(void) {
+    int language_ds(void); int code = language_ds();
+    const u8 *fw_user_settings(void);
+    u8 *u = (u8 *)fw_user_settings();
+    for (int copy = 0; copy < 2; copy++) {
+        u8 *q = u + copy * 0x100;
+        u16 v; memcpy(&v, q + 0x64, 2); v = (u16)((v & ~7u) | code); memcpy(q + 0x64, &v, 2);
+        u16 crc = 0xFFFF;
+        for (int i = 0; i < 0x70; i++) { crc ^= q[i]; for (int k = 0; k < 8; k++) crc = (crc & 1) ? (u16)((crc >> 1) ^ 0xA001) : (u16)(crc >> 1); }
+        memcpy(q + 0x72, &crc, 2);
+    }
+    u16 v; memcpy(&v, &g_main[0x3FFC80 + 0x64], 2);
+    v = (u16)((v & ~7u) | code);
+    memcpy(&g_main[0x3FFC80 + 0x64], &v, 2);
+}
 /* settings.ini -> the running game (at start) */
 static void settings_apply(void) {
     settings_load();
@@ -88,7 +111,9 @@ static void settings_apply(void) {
     { extern int g_train_speed; g_train_speed = clampi(setting_int("train_speed", 100), 100, 200); }
     g_free_cam = setting_int("free_camera", 0) ? 1 : 0;
     g_tok_timer_hud = setting_int("ocean_king_timer_hud", 0);
+    g_no_dizzy = setting_int("no_dizziness", 0) != 0;
     g_text_speed = clampi(setting_int("text_speed", 0), 0, 2);
+    { extern int g_item_toggle, g_aim_speed; g_item_toggle = setting_int("item_button_toggle", 0) != 0; g_aim_speed = clampi(setting_int("aim_speed", 1), 0, 2); }
     { extern int g_zelda_drawn; g_zelda_drawn = setting_int("zelda_movement", 0) ? 1 : 0; }
     g_gl3d = setting_int("renderer_gpu", 1);
     g_hd_scale = clampi(setting_int("3d_resolution", 2), 1, hd_max());
@@ -97,7 +122,11 @@ static void settings_apply(void) {
     { extern int g_hd2d_style; g_hd2d_style = clampi(setting_int("filter_2d_style", 0), 0, 3); }
     { extern int g_sun_shadows; g_sun_shadows = setting_int("sun_shadows", 0) != 0; }
     { extern int g_glow; g_glow = clampi(setting_int("glow", 0), 0, 2); }
+    { extern int g_menu_look; g_menu_look = setting_int("menu_look", 0) != 0; }
+    { extern int g_dof; g_dof = setting_int("cutscene_focus", 0) != 0; }
     { extern int g_item_icons; g_item_icons = setting_int("item_icons", 0) != 0; }
+    { extern int g_cinema_bars; g_cinema_bars = setting_int("cinema_bars", 0) != 0; }
+    { extern int g_language_boot; language_apply(); g_lang_pick = g_language_boot; }
     { extern int g_text_font; g_text_font = setting_int("text_font", 0) != 0; }
     g_frame_rate = clampi(setting_int("frame_rate", 0), 0, FR_COUNT - 1);
     g_tex_packs = setting_int("texture_pack", 1);
@@ -142,7 +171,12 @@ static void settings_store(void) {
     { extern int g_train_speed; setting_set_int("train_speed", g_train_speed); }
     setting_set_int("free_camera", g_free_cam);
     setting_set_int("ocean_king_timer_hud", g_tok_timer_hud);
+    setting_set_int("no_dizziness", g_no_dizzy);
     setting_set_int("text_speed", g_text_speed);
+    { const char *language_setting_name(int); extern int g_language_boot;   /* (a choice not taken with Enter isn't kept) */
+      setting_set("language", language_setting_name(g_lang_confirmed ? g_lang_pick : g_language_boot)); }
+    { extern int g_dof; setting_set_int("cutscene_focus", g_dof); }
+    { extern int g_item_toggle, g_aim_speed; setting_set_int("item_button_toggle", g_item_toggle); setting_set_int("aim_speed", g_aim_speed); }
     { extern int g_zelda_drawn; setting_set_int("zelda_movement", g_zelda_drawn); }
     setting_set_int("3d_resolution", g_hd_scale);
     { extern int g_tex_filter; setting_set_int("texture_filter", g_tex_filter); }
@@ -150,7 +184,9 @@ static void settings_store(void) {
     { extern int g_hd2d_style; setting_set_int("filter_2d_style", g_hd2d_style); }
     { extern int g_sun_shadows; setting_set_int("sun_shadows", g_sun_shadows); }
     { extern int g_glow; setting_set_int("glow", g_glow); }
+    { extern int g_menu_look; setting_set_int("menu_look", g_menu_look); }
     { extern int g_item_icons; setting_set_int("item_icons", g_item_icons); }
+    { extern int g_cinema_bars; setting_set_int("cinema_bars", g_cinema_bars); }
     { extern int g_text_font; setting_set_int("text_font", g_text_font); }
     setting_set_int("frame_rate", g_frame_rate);
     setting_set_int("renderer_gpu", g_gl3d);
@@ -170,7 +206,7 @@ static void settings_store(void) {
 }
 
 /* ---- the keyboard keys (keybind.c): three pages under Controls ---- */
-static int g_keys_page;      /* 0: the Controls page; 1..3: the key pages; 4..6: the controller pages */
+static int g_keys_page;      /* 0: the Controls page; 1..3: the key pages; 4..6: the controller pages; 7 / 8: the train's keys / buttons */
 static int g_capture = -1;   /* the action waiting for its new key */
 static int g_pcapture = -1;  /* the action waiting for its new controller button */
 static const int k_pad_pages[3][8] = {
@@ -178,6 +214,136 @@ static const int k_pad_pages[3][8] = {
     {PB_MENU, PB_START, PB_BLOW, PB_MAP, PB_FAST, PB_TAP, -1},
     {PB_LID, PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT, PB_PARTNER, -1},
 };
+/* Spirit Tracks: the train's own keys and buttons (page 7: keys, 8: buttons; keybind.c / padbind.c) */
+static const int k_train_keys[8] = {KB_TR_FAST, KB_TR_SLOW, KB_TR_LEFT, KB_TR_RIGHT, KB_TR_WHISTLE, KB_TR_CANNON, KB_TR_ROUTE, -1};
+static const int k_train_pads[8] = {PB_TR_FAST, PB_TR_SLOW, PB_TR_LEFT, PB_TR_RIGHT, PB_TR_WHISTLE, PB_TR_CANNON, PB_TR_ROUTE, -1};
+static const int k_train_onfoot_keys[7] = {KB_UP, KB_DOWN, KB_LEFT, KB_RIGHT, KB_ROLL, KB_ACTION, KB_ITEM};
+static const int k_train_onfoot_pads[7] = {PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT, PB_ROLL, PB_ACTION, PB_ITEM};
+/* every scene, by the decomp's name and note (include/Course/Course.hpp; generated 2026-12-19) */
+static const struct { char name[48]; unsigned char scene; } k_all_scenes[] = {
+    {"test_trn", 0},
+    {"test_trn2", 1},
+    {"test_pre", 2},
+    {"test_iwa", 3},
+    {"t_area0 (Forest Realm)", 4},
+    {"t_area1 (Snow Realm)", 5},
+    {"t_area2 (Ocean Realm)", 6},
+    {"t_area3 (Fire Realm)", 7},
+    {"t_tutorial", 8},
+    {"t_forest", 9},
+    {"t_smarine", 10},
+    {"t_smount (rocktite scene?)", 11},
+    {"t_smount2 (rocktite scene?)", 12},
+    {"t_smount3 (rocktite fire realm scene?)", 13},
+    {"t_minigame (goron target range minigame)", 14},
+    {"t_dark (Dark Realm)", 15},
+    {"t_eviltrain (train cole fight)", 16},
+    {"t_eviltrain2 (same as above)", 17},
+    {"t_eviltrain3 (same as above)", 18},
+    {"d_main (Tower Of Spirits)", 19},
+    {"d_main_f (ToS base)", 20},
+    {"d_main_s (ToS top stairs)", 21},
+    {"d_main_a (ToS altar)", 22},
+    {"d_main_w (ToS inner Stairs)", 23},
+    {"d_tutorial (Tunnel to ToS)", 24},
+    {"d_forest (Forest Temple)", 25},
+    {"d_snow26 (Snow Temple)", 26},
+    {"d_water27 (Water Temple)", 27},
+    {"d_flame (Fire Temple)", 28},
+    {"d_sand (Sand Temple)", 29},
+    {"b_forest (Stagnox)", 30},
+    {"b_snow (Fraaz)", 31},
+    {"b_water (Phytops)", 32},
+    {"b_flame (Cragma)", 33},
+    {"b_sand (Skeldritch)", 34},
+    {"b_deago (Byrne)", 35},
+    {"b_last1 (demon zelda train)", 36},
+    {"b_last2 (malladus beast 1)", 37},
+    {"b_last22 (malladus song)", 38},
+    {"b_last23 (mallasdus beast 2)", 39},
+    {"f_hyral (hyrule castle)", 40},
+    {"f_htown (castle town)", 41},
+    {"f_forest1 (Whittleton)", 42},
+    {"f_snow (Anouki Village)", 43},
+    {"f_water (Papuchia Village)", 44},
+    {"f_flame (Goron Village)", 45},
+    {"f_first (Aboda Village)", 47},
+    {"f_forest2 (Forest Sanctuary)", 48},
+    {"f_snow2 (Snow Sanctuary)", 49},
+    {"f_water2 (Water Sanctuary)", 50},
+    {"f_flame2 (Fire Sanctuary)", 51},
+    {"f_sand (Sand Sanctuary)", 52},
+    {"f_tetsuo (Icy Spring)", 53},
+    {"f_bridge (Bridge Worker's House)", 54},
+    {"f_bridge2 (Trading Post)", 55},
+    {"f_forest3 (whittleton forest)", 56},
+    {"f_water3 (papuchia south and lost at sea stati", 57},
+    {"f_ajito (Pirate Hideout)", 58},
+    {"f_ajito2 (same as above)", 59},
+    {"f_flame3 (Goron Target Range)", 60},
+    {"f_flame4 (Dark Ore Mine)", 61},
+    {"f_rabbit (Rabbit Haven)", 62},
+    {"f_kakushi1 (Snowdrift Station)", 63},
+    {"f_kakushi2 (Disorientation Station)", 64},
+    {"f_kakushi3 (Ends of the Earth Station)", 65},
+    {"f_kakushi4 (train required?)", 66},
+    {"f_pirate (Train passenger pirate attack (inclu", 67},
+    {"f_passenger (Anjean force gem)", 68},
+    {"f_trnnpc (Ferrus encounter)", 69},
+    {"tekiya00 (take em all on?)", 70},
+    {"tekiya01 (take em all on?)", 71},
+    {"tekiya02 (take em all on?)", 72},
+    {"tekiya03 (take em all on?)", 73},
+    {"tekiya04 (take em all on?)", 74},
+    {"tekiya05 (take em all on?)", 75},
+    {"tekiya06 (take em all on?)", 76},
+    {"tekiya07 (take em all on?)", 77},
+    {"tekiya08 (take em all on - fire boss)", 78},
+    {"tekiya09 (take em all on - sand boss)", 79},
+    {"demo_train (title screen?)", 80},
+    {"e3_train (?)", 81},
+    {"e3_dungeon (?)", 82},
+    {"e3_boss (forest temple boss)", 83},
+    {"e3_bossm (fake forest temple room)", 84},
+    {"e3_smount (?)", 85},
+    {"test_hiratsu (?)", 86},
+    {"test_sik (?)", 87},
+    {"test_fuj (?)", 88},
+    {"test_nit (?)", 89},
+    {"test_mri (?)", 90},
+    {"test_morita (?)", 91},
+    {"test_yamaz (?)", 92},
+    {"test_sako (?)", 93},
+    {"test_kita (?)", 94},
+    {"test_take (?)", 95},
+    {"test_suzuki (?)", 96},
+    {"test_okane (?)", 97},
+    {"test_dera (?)", 98},
+    {"test_hosaka (?)", 99},
+    {"test_hosaka_f (?)", 100},
+    {"test_kato (?)", 101},
+    {"test_okane_f (?)", 102},
+    {"test_yamaz_f (?)", 103},
+    {"test_sako_f (?)", 104},
+    {"test_take_f (?)", 105},
+    {"test_kiuchi (?)", 106},
+    {"test_dera_f (?)", 107},
+    {"test_slope (?)", 108},
+    {"battle01 (battle mode?)", 109},
+    {"battle02 (battle mode?)", 110},
+    {"battle03 (battle mode?)", 111},
+    {"battle04 (battle mode?)", 112},
+    {"battle05 (battle mode?)", 113},
+    {"battle06 (battle mode?)", 114},
+    {"battle07 (battle mode?)", 115},
+    {"battle08 (battle mode?)", 116},
+    {"battle09 (battle mode?)", 117},
+    {"battle10 (battle mode?)", 118},
+    {"battle11 (battle mode?)", 119},
+    {"battle12 (battle mode?)", 120},
+};
+
+static int g_dev_scene;
 static const int k_key_pages[3][12] = {
     {KB_UP, KB_DOWN, KB_LEFT, KB_RIGHT, KB_ACTION, KB_ROLL, KB_SLASH, KB_SPIN, -1},
     {KB_ITEM, KB_MENU, KB_BLOW, KB_LID, KB_MAP, KB_FAST, KB_DSA, KB_DSB, -1},
@@ -205,13 +371,13 @@ static int tab_shown(int id) { tabs_build(); for (int i = 0; i < g_ntab_ids; i++
 enum { ACT_NONE, ACT_RESUME, ACT_QUIT };
 enum {
     R_NONE,
-    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_GLOW, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
+    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_GLOW, R_DOF, R_CINEMA, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
     R_VOLUME, R_MUSIC, R_SFX, R_MUTE, R_MUTEBG, R_MIC, R_MICDEV, R_MICGAIN,
-    R_PAGE, R_BIND, R_RESETBINDS,
+    R_PAGE, R_BIND, R_RESETBINDS, R_TRAINKEYS, R_TRAINPADS,
     R_PROMPTS, R_NSLAYOUT, R_DEADZONE, R_MOVEMENT, R_SEACAM, R_SEACAMSPD, R_KEYS, R_PADS, R_RUMBLE,
-    R_TEXTSPD, R_PORT, R_SAILSPD, R_TRAINSPD, R_TOKTIMER, R_FREECAM, R_ZELDAMOVE,
-    R_BACK, R_RESUMEQ, R_SLOT, R_SAVESTATE, R_LOADSTATE, R_PROFILE, R_IMPORT, R_DEVTOOLS, R_UPDATES, R_AUTOUPDATE, R_QUIT,
-    R_GOTO, R_GIVE, R_REFILL, R_EQUIP,
+    R_TEXTSPD, R_ITEMHOLD, R_AIMSPD, R_PORT, R_SAILSPD, R_TRAINSPD, R_TOKTIMER, R_FREECAM, R_NODIZZY, R_ZELDAMOVE,
+    R_BACK, R_RESUMEQ, R_SLOT, R_SAVESTATE, R_LOADSTATE, R_PROFILE, R_LANGUAGE, R_MENULOOK, R_IMPORT, R_BUGREPORT, R_DEVTOOLS, R_UPDATES, R_AUTOUPDATE, R_QUIT,
+    R_GOTO, R_GOSCENE, R_INSPECT, R_GIVE, R_REFILL, R_EQUIP,
 };
 static int g_rid[MENU_MAX_ITEMS];   /* each shown row's id */
 static int g_cursor_to;             /* put the cursor on this row when the page is next built */
@@ -248,9 +414,14 @@ static void menu_rows(MenuView *v) {
         { extern int g_glow;
           ROW(R_GLOW, "Glow", "Light glows: fairies, sparkles, flames, orbs and magic softly light up what is around them. Needs the graphics card.", 1, "%s",
               g_glow == 2 ? "Strong" : g_glow ? "Soft" : "Off"); }
+        { extern int g_dof;
+          ROW(R_DOF, "Cutscene focus", "In the game's own cutscenes, what is far in front of or behind the one the scene looks at is softly blurred, as a film camera's focus does. Play itself stays sharp. Needs the graphics card.", 1, "%s",
+              g_dof ? "On" : "Off"); }
         if (ph) { extern int g_item_icons;
           ROW(R_ITEMICONS, "Item icons", "The items on the Items bar and the item button drawn from the game's own 3D models of them (shaded, outlined) instead of the DS's small pictures.", 1, "%s",
               g_item_icons ? "3D models" : "DS pictures"); }
+        if (ph) { extern int g_cinema_bars;   /* (Phantom Hourglass: Spirit Tracks' own letterbox is already about 2.37:1 at 16:9) */
+          ROW(R_CINEMA, "Cinema bars", "In cutscenes the game letterboxes, black bars frame the whole picture like a film (2.39:1). Single-screen layout.", 1, "%s", g_cinema_bars ? "On" : "Off"); }
         ROW(R_FRAMERATE, "Frame rate", "The game draws its 3D 30 times a second; more adds pictures in between (shown 1/30 s later). With V-sync on, choose your monitor's rate.", 1, "%s",
             k_frame_rate_names[g_frame_rate % FR_COUNT]);
         ROW(R_SMOOTH, "Scaling", "Sharp keeps the DS pixels crisp in the two-screen layouts; smooth blends them.", 1, "%s", g_smooth ? "Smooth" : "Sharp");
@@ -297,6 +468,24 @@ static void menu_rows(MenuView *v) {
         }
         break;
     case TAB_CONTROLS:
+        if (g_keys_page >= 7) {   /* the train's own keys (7) or buttons (8) */
+            int pads = g_keys_page == 8;
+            int ps = g_prompt_mode == 3 ? 1 : g_prompt_mode == 4 ? 2 : g_prompt_mode == 0 ? dlg_pad_style(dialogue_scheme()) : 0;
+            ROW(R_PAGE, pads ? "Train buttons" : "Train keys", "While you drive the train, these do the train's jobs (and nothing else). None chosen: the on-foot ones do, as they always have. Enter or Esc: back to the controls.", 0, "%s", "");
+            for (int i = 0; i < 7; i++) {
+                int a = pads ? k_train_pads[i] : k_train_keys[i];
+                int set = pads ? g_padbind[a][0] >= 0 : g_keybind[a][0] != 0;
+                char val[64];
+                if (pads ? g_pcapture == a : g_capture == a) snprintf(val, sizeof val, pads ? "press a button..." : "press a key...");
+                else if (set) snprintf(val, sizeof val, "%s", pads ? padbind_name(a, ps) : keybind_names(a));
+                else snprintf(val, sizeof val, "as on foot: %s%s", pads ? padbind_name(k_train_onfoot_pads[i], ps) : keybind_names(k_train_onfoot_keys[i]),
+                              pads && i < 4 ? " / stick" : "");
+                ROW(R_BIND, pads ? padbind_label(a) : keybind_label(a), pads ? "A (or click), then press the button; Guide or Esc cancels. It takes nothing from the on-foot buttons." :
+                    "Enter (or click), then press the key; Esc cancels. It takes nothing from the on-foot keys.", 0, "%s", val);
+            }
+            ROW(R_RESETBINDS, pads ? "Clear the train buttons" : "Clear the train keys", "Back to the on-foot ones driving the train.", 0, "%s", "");
+            break;
+        }
         if (g_keys_page >= 4) {
             const int *pg = k_pad_pages[g_keys_page - 4];
             int ps = g_prompt_mode == 3 ? 1 : g_prompt_mode == 4 ? 2 : g_prompt_mode == 0 ? dlg_pad_style(dialogue_scheme()) : 0;   /* name style */
@@ -327,6 +516,12 @@ static void menu_rows(MenuView *v) {
         }
         ROW(R_KEYS, "Keyboard keys", "Choose which key does what. The game's text and prompts name your keys.", 0, "%s", keybind_changed() ? "your own" : "as the game came");
         ROW(R_PADS, "Controller buttons", "Choose which button does what. The game's text and prompts name your buttons.", 0, "%s", padbind_changed() ? "your own" : "as the game came");
+        if (!ph) {
+            int tk = 0, tp = 0;
+            for (int i = 0; i < 7; i++) { tk |= g_keybind[k_train_keys[i]][0] != 0; tp |= g_padbind[k_train_pads[i]][0] >= 0; }
+            ROW(R_TRAINKEYS, "Train keys", "Keys of their own for driving the train (lever, switch, whistle, cannon, Route). None chosen: the on-foot keys drive it.", 0, "%s", tk ? "your own" : "as on foot");
+            ROW(R_TRAINPADS, "Train buttons", "Buttons of their own for driving the train. None chosen: the on-foot buttons drive it.", 0, "%s", tp ? "your own" : "as on foot");
+        }
         { extern int g_rumble; ROW(R_RUMBLE, "Rumble", ph ? "The controller shakes when Link is hurt and when the ship's cannon fires." : "The controller shakes when Link or the train is hurt.", 1, "%s", g_rumble ? "On" : "Off"); }
         break;
     case TAB_GAMEPLAY:
@@ -334,9 +529,17 @@ static void menu_rows(MenuView *v) {
         if (!ph) { extern int g_zelda_drawn;
             ROW(R_ZELDAMOVE, "Phantom Zelda", g_zelda_drawn ? "Default move: press the Zelda key, then steer to draw her path, as on the DS (or hold the key and steer). Let go of the stick and she walks it while you move Link." :
                 "Free move: a press of the Zelda key gives her the stick and another gives it back. For puzzles where both must move at once, use Default move.", 1, "%s", g_zelda_drawn ? "Default move" : "Free move");
+            { extern int g_item_toggle, g_aim_speed;
+              ROW(R_ITEMHOLD, "Item button", g_item_toggle ? "Toggle: press the item button once to ready the item and aim, press it again to use it (twice quickly: used straight ahead)." :
+                  "Hold: hold the item button to aim and let go to use it; a quick press uses it straight ahead.", 1, "%s", g_item_toggle ? "Toggle" : "Hold");
+              ROW(R_AIMSPD, "Aim speed", "How fast the stick or the arrow keys move the item's reticle while you aim.", 1, "%s",
+                  g_aim_speed == 0 ? "Slow" : g_aim_speed == 2 ? "Fast" : "Normal"); }
             { extern int g_train_speed;
               ROW(R_TRAINSPD, "Train speed", "How fast the Spirit Train runs in each gear on the realms' tracks (the Dark Realm and train fights keep the DS speed). Normal is the DS speed.", 1, "%s",
                   g_train_speed >= 200 ? "Faster (2x)" : g_train_speed >= 150 ? "Fast (1.5x)" : "Normal"); } }
+        /* (both games: Spirit Tracks' Link has the same meter, assist_st.c st_no_dizzy) */
+        ROW(R_NODIZZY, "Dizziness", g_no_dizzy ? "Off: Link never gets dizzy, however many rolls or spin attacks he does in a row." :
+            "As on the DS: too many rolls or spin attacks in a row leave Link dizzy for a moment.", 1, "%s", g_no_dizzy ? "Off" : "As on the DS");
         if (ph) {
             ROW(R_PORT, "Leaving port", "Sail straight off (steer with the stick), or draw a route on the chart first as on the DS.", 1, "%s", g_keep_chart ? "Show the route chart" : "Sail straight off");
             ROW(R_SAILSPD, "Sailing speed", "How fast the ship crosses the sea when you sail it. Normal is the DS speed.", 1, "%s",
@@ -371,7 +574,19 @@ static void menu_rows(MenuView *v) {
             else snprintf(pv, sizeof pv, "%d (Enter: switch)", g_profile_pick);
             ROW(R_PROFILE, "Save profile", "Three separate save files, each with the game's two files and its own save states. Switching restarts the game at the title.", 1, "%s", pv);
         }
+        {   extern int g_language_boot; static char lv[48]; int os_language(void);
+            const char *nm = k_lang_names[g_lang_pick];
+            char au[32]; int now = g_lang_pick == g_language_boot;
+            snprintf(au, sizeof au, now ? "Automatic (%s)" : "Auto (%s)", k_lang_names[os_language()]);
+            if (g_lang_pick == 0) nm = au;
+            if (now) snprintf(lv, sizeof lv, "%s", nm);
+            else snprintf(lv, sizeof lv, "%s - Enter", nm);   /* (short: the Game page's rows share the width with the slot picture) */
+            ROW(R_LANGUAGE, "Language", "The language of the game's text: English, French or Spanish, the three the cartridge carries. Automatic follows your computer's language. Choose one and press Enter to switch: the game restarts at the title; your saves are the same in every language. The port's own menus stay in English.", 1, "%s", lv);
+        }
+        { extern int g_menu_look; int menuart_load(void);
+          if (menuart_load()) ROW(R_MENULOOK, "Menu look", "This menu in the game's own art (read from your copy of the game), or plain.", 1, "%s", g_menu_look ? "Plain" : "The game's"); }
         ROW(R_IMPORT, "Import a save", "Use a save from another emulator or an Action Replay (.sav, .duc, .dsv) as this profile's save. The old one is kept as a .bak file; the game restarts.", 0, "%s", "");
+        ROW(R_BUGREPORT, "Report a bug", "Writes one file with what a report needs (the version, which ROM, your computer and graphics card, your settings, the end of the log), opens its folder and GitHub's new-issue page with a summary filled in. Nothing is sent by the game.", 0, "%s", "");
         ROW(R_DEVTOOLS, "Developer tools", ph ? "A Developer page for testing: go to any island or minigame, get every item, refill."
                                               : "A Developer page for testing: go to any village, sanctuary, temple or boss.", 1, "%s", g_dev_tools ? "Shown" : "Hidden");
         if (ph) {   /* the updater (update.c) */
@@ -384,6 +599,12 @@ static void menu_rows(MenuView *v) {
         break;
     case TAB_DEV:
         ROW(R_GOTO, "Go to", "Enter: travel there now (like going through a door). Left / right: choose the place.", 1, "%s", dev_place_name(g_dev_place));
+        if (!ph) {
+            extern int g_dev_inspect; int ns = (int)(sizeof k_all_scenes / sizeof k_all_scenes[0]);
+            ROW(R_GOSCENE, "Go to any scene", "Every scene the game has, by its own name (the decomp's notes in brackets); Enter goes there, to its first room. Test and unused scenes may not load.", 1, "%d: %s",
+                k_all_scenes[g_dev_scene % ns].scene, k_all_scenes[g_dev_scene % ns].name);
+            ROW(R_INSPECT, "Inspector", "A panel over the game: the scene, room and spawn, Link's place, hearts, rupees and item, and the story flags (with the ones changed since this scene began).", 1, "%s", g_dev_inspect ? "Shown" : "Hidden");
+        }
         if (ph) {
             ROW(R_GIVE, "Give every item", "Sword, shield, boomerang, shovel, bombs, bow, grappling hook, bombchus and hammer, with full ammo.", 0, "%s", "");
             ROW(R_REFILL, "Refill", "Full hearts and ammo, and 500 rupees.", 0, "%s", "");
@@ -428,7 +649,10 @@ static int menu_change(MenuView *v, int dir) {
     case R_HD2DSTYLE: { extern int g_hd2d_style; g_hd2d_style = (g_hd2d_style + step + 4) % 4; break; }
     case R_SUN: { extern int g_sun_shadows; g_sun_shadows ^= 1; break; }
     case R_GLOW: { extern int g_glow; g_glow = (g_glow + step + 3) % 3; break; }
+    case R_DOF: { extern int g_dof; g_dof ^= 1; break; }
+    case R_MENULOOK: { extern int g_menu_look; g_menu_look ^= 1; break; }
     case R_ITEMICONS: { extern int g_item_icons; g_item_icons ^= 1; break; }
+    case R_CINEMA: { extern int g_cinema_bars; g_cinema_bars ^= 1; break; }
     case R_TEXTFONT: { extern int g_text_font; g_text_font ^= 1; break; }
     case R_GL3D: g_gl3d ^= 1; if (g_hd_scale > hd_max()) g_hd_scale = hd_max(); break;
     case R_SMOOTH: g_smooth ^= 1; break;
@@ -466,13 +690,23 @@ static int menu_change(MenuView *v, int dir) {
     case R_MICGAIN: g_mic_gain = (g_mic_gain + step + 3) % 3; hostmic_set(g_mic_on, g_mic_gain); break;
 
     case R_PAGE:   /* the key / button pages' first row: left / right turn the page, select goes back */
+        if (g_keys_page >= 7) { if (!dir) { g_cursor_to = g_keys_page == 8 ? R_TRAINPADS : R_TRAINKEYS; g_keys_page = 0; } return ACT_NONE; }
         if (g_keys_page >= 4) { if (dir) g_keys_page = (g_keys_page - 4 + dir + 3) % 3 + 4; else { g_keys_page = 0; g_cursor_to = R_PADS; } }
         else { if (dir) g_keys_page = (g_keys_page - 1 + dir + 3) % 3 + 1; else { g_keys_page = 0; g_cursor_to = R_KEYS; } }
         return ACT_NONE;
     case R_BIND:
-        if (!dir) { if (g_keys_page >= 4) g_pcapture = k_pad_pages[g_keys_page - 4][row - 1]; else g_capture = k_key_pages[g_keys_page - 1][row - 1]; }
+        if (!dir) {
+            if (g_keys_page == 8) g_pcapture = k_train_pads[row - 1];
+            else if (g_keys_page == 7) g_capture = k_train_keys[row - 1];
+            else if (g_keys_page >= 4) g_pcapture = k_pad_pages[g_keys_page - 4][row - 1]; else g_capture = k_key_pages[g_keys_page - 1][row - 1];
+        }
         return ACT_NONE;
-    case R_RESETBINDS: if (!dir) { if (g_keys_page >= 4) padbind_defaults(); else keybind_defaults(); } return ACT_NONE;
+    case R_RESETBINDS:   /* (each page's own group: the on-foot pages leave the train's alone, and the other way round) */
+        if (!dir) { if (g_keys_page == 8) padbind_defaults_train(1); else if (g_keys_page == 7) keybind_defaults_train(1);
+                    else if (g_keys_page >= 4) padbind_defaults_train(0); else keybind_defaults_train(0); }
+        return ACT_NONE;
+    case R_TRAINKEYS: if (!dir) { g_keys_page = 7; v->cursor = 0; } return ACT_NONE;
+    case R_TRAINPADS: if (!dir) { g_keys_page = 8; v->cursor = 0; } return ACT_NONE;
     case R_KEYS: if (!dir) { g_keys_page = 1; v->cursor = 0; } return ACT_NONE;
     case R_PADS: if (!dir) { g_keys_page = 4; v->cursor = 0; } return ACT_NONE;
     case R_PROMPTS: g_prompt_mode = (g_prompt_mode + step + N_PROMPTS) % N_PROMPTS;
@@ -489,10 +723,13 @@ static int menu_change(MenuView *v, int dir) {
         break; }
 
     case R_TEXTSPD: g_text_speed = (g_text_speed + step + 3) % 3; break;
+    case R_ITEMHOLD: { extern int g_item_toggle; g_item_toggle ^= 1; break; }
+    case R_AIMSPD: { extern int g_aim_speed; g_aim_speed = (g_aim_speed + step + 3) % 3; break; }
     case R_PORT: g_keep_chart ^= 1; break;
     case R_SAILSPD: { int k = g_sail_speed >= 200 ? 2 : g_sail_speed >= 150 ? 1 : 0; k = (k + step + 3) % 3; g_sail_speed = k == 2 ? 200 : k == 1 ? 150 : 100; break; }
     case R_TRAINSPD: { extern int g_train_speed; int k = g_train_speed >= 200 ? 2 : g_train_speed >= 150 ? 1 : 0; k = (k + step + 3) % 3; g_train_speed = k == 2 ? 200 : k == 1 ? 150 : 100; break; }
     case R_TOKTIMER: g_tok_timer_hud ^= 1; break;
+    case R_NODIZZY: g_no_dizzy ^= 1; break;
     case R_FREECAM: g_free_cam ^= 1; break;
     case R_ZELDAMOVE: { extern int g_zelda_drawn; g_zelda_drawn ^= 1; break; }
 
@@ -505,6 +742,12 @@ static int menu_change(MenuView *v, int dir) {
         if (dir) { g_profile_pick = (g_profile_pick - 1 + dir + 3) % 3 + 1; return ACT_NONE; }
         if (g_profile_pick != g_profile_now) { setting_set_int("save_profile", g_profile_pick); settings_store(); void program_restart(void); program_restart(); }
         return ACT_NONE;
+    case R_LANGUAGE:   /* left / right choose, Enter switches (the Continue state holds the old language's text: forgotten) */
+        {   extern int g_language_boot; const char *language_setting_name(int);
+            if (dir) { g_lang_pick = (g_lang_pick + dir + 4) % 4; return ACT_NONE; }
+            if (g_lang_pick != g_language_boot) { g_lang_confirmed = 1; setting_set("language", language_setting_name(g_lang_pick)); settings_store();
+                void program_restart(void), state_forget_resume(void); state_forget_resume(); program_restart(); }
+            return ACT_NONE; }
     case R_IMPORT: {
         if (dir) return ACT_NONE;
         int launcher_pick_save(char *out, size_t n), save_import(const char *path, char *msg, size_t n);
@@ -523,6 +766,13 @@ static int menu_change(MenuView *v, int dir) {
         if (fs) set_fullscreen(1);
         return ACT_NONE;
     }
+    case R_BUGREPORT: {
+        if (dir) return ACT_NONE;
+        int bug_report(char *msg, size_t n); char m[200];
+        if (is_fullscreen()) set_fullscreen(0);   /* (the folder and the browser would open behind it) */
+        bug_report(m, sizeof m); single_toast(m);
+        return ACT_NONE;
+    }
     case R_DEVTOOLS: g_dev_tools ^= 1; return ACT_NONE;
     case R_UPDATES: {
         if (dir) return ACT_NONE;
@@ -537,6 +787,13 @@ static int menu_change(MenuView *v, int dir) {
     case R_AUTOUPDATE: g_auto_update ^= 1; return ACT_NONE;
     case R_QUIT: return dir ? ACT_NONE : ACT_QUIT;
 
+    case R_GOSCENE: {
+        int ns = (int)(sizeof k_all_scenes / sizeof k_all_scenes[0]);
+        if (dir) { g_dev_scene = (g_dev_scene + dir + ns) % ns; return ACT_NONE; }
+        void st_goto(int, int, int); st_goto(k_all_scenes[g_dev_scene % ns].scene, 255, 0);
+        return ACT_RESUME;
+    }
+    case R_INSPECT: { extern int g_dev_inspect; g_dev_inspect ^= 1; return ACT_NONE; }
     case R_GOTO: {
         int np = dev_place_count();
         if (dir) { g_dev_place = (g_dev_place + dir + np) % np; return ACT_NONE; }
@@ -690,7 +947,9 @@ static void menu_run(void) {
                     /* the left third of a value row steps back, the rest forward */
                     if (v.rows[i].arrows) change = mx < rows[i].x + rows[i].w * 0.62f ? 1 : 1;
                     else select = 1;
-                    if (v.rows[i].arrows && mx > rows[i].x + rows[i].w * 0.55f && mx < rows[i].x + rows[i].w * 0.72f) change = -1;
+                    extern MenuBox g_menu_larrow[];
+                    if (g_menu_larrow[i].w > 0) { if (v.rows[i].arrows && IN(g_menu_larrow[i])) change = -1; }   /* (the game's look: its left arrow) */
+                    else if (v.rows[i].arrows && mx > rows[i].x + rows[i].w * 0.55f && mx < rows[i].x + rows[i].w * 0.72f) change = -1;
                 }
 #undef IN
                 break;
@@ -716,7 +975,7 @@ static void menu_run(void) {
         }
         (void)pad_prev;
         if (tabd) { v.tab = (v.tab + tabd + NTABS) % NTABS; v.cursor = 0; g_keys_page = 0; }
-        if (back && g_keys_page) { back = 0; g_cursor_to = g_keys_page >= 4 ? R_PADS : R_KEYS; g_keys_page = 0; }   /* Esc / B on a key page: back to Controls */
+        if (back && g_keys_page) { back = 0; g_cursor_to = g_keys_page == 8 ? R_TRAINPADS : g_keys_page == 7 ? R_TRAINKEYS : g_keys_page >= 4 ? R_PADS : R_KEYS; g_keys_page = 0; }   /* Esc / B on a key page: back to Controls */
         if (move) v.cursor = (v.cursor + move + v.nrows) % (v.nrows ? v.nrows : 1);
         if (change) menu_change(&v, change);
         if (select) act = menu_change(&v, 0);
@@ -752,6 +1011,7 @@ static void menu_run(void) {
     last_tab = v.tab;
     if (!assist_name_entry()) SDL_StopTextInput();
     settings_store();
+    { extern int g_language_boot; if (!g_lang_confirmed) g_lang_pick = g_language_boot; }   /* (an untaken choice is forgotten) */
     /* the keys and buttons that closed the menu must not reach the game */
     g_kb_assist = (AssistInput){0}; g_host_keys = 0x3FF; g_host_ext = 0x7F; g_kb_arrows = 0; g_kb_fold = 0;
     g_esc_since = 0;
@@ -763,8 +1023,10 @@ void frontend_menu_preview(const char *path, int tab, int cursor) {
     MenuView v; memset(&v, 0, sizeof v);
     if (tab % NTABS_ALL == TAB_DEV) g_dev_tools = 1;
     v.tab = tab_shown(tab % NTABS_ALL); v.cursor = cursor; v.appear = 1;
-    if (tab >= 20 && tab < 26) { v.tab = tab_shown(TAB_CONTROLS); g_keys_page = tab - 20 + 1; }   /* 20..22: the key pages, 23..25: the controller pages */
-    if (cursor < 0 && g_keys_page >= 4) { v.cursor = -cursor; g_pcapture = k_pad_pages[g_keys_page - 4][-cursor - 1]; }
+    if (tab >= 20 && tab < 28) { v.tab = tab_shown(TAB_CONTROLS); g_keys_page = tab - 20 + 1; }   /* 20..22: the key pages, 23..25: the controller pages, 26 / 27: the train's */
+    if (cursor < 0 && g_keys_page == 8) { v.cursor = -cursor; g_pcapture = k_train_pads[-cursor - 1]; }
+    else if (cursor < 0 && g_keys_page == 7) { v.cursor = -cursor; g_capture = k_train_keys[-cursor - 1]; }
+    else if (cursor < 0 && g_keys_page >= 4) { v.cursor = -cursor; g_pcapture = k_pad_pages[g_keys_page - 4][-cursor - 1]; }
     else if (cursor < 0) { v.cursor = -cursor; g_capture = k_key_pages[g_keys_page ? g_keys_page - 1 : 0][-cursor - 1]; }   /* waiting for a key */
     menu_rows(&v);
     g_keys_page = 0; g_capture = g_pcapture = -1;

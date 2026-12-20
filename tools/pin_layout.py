@@ -117,6 +117,7 @@ def main():
             print(f"pin_layout: {exe}: states' memory and constants in place ({t[0]:x} / {t[1]:x} / {t[2]:x}; "
                   f"padding {pads[0]:#x} + {pads[1]:#x} + {pads[2]:#x})")
             return 0
+        if os.environ.get("PIN_DEBUG"): print("pin it", it, [hex(x) for x in p], [hex(x) for x in t], [hex(x) for x in pads])
         e0, e1, e2 = t[0] - p[0], t[1] - p[1], t[2] - p[2]   # each padding moves its own place and the ones after it
         pads = [pads[0] + e0, pads[1] + e1 - e0, pads[2] + e2 - e1]
         if min(pads) < 0: break

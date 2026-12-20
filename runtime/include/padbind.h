@@ -11,6 +11,7 @@ enum {
     PB_ACTION, PB_ROLL, PB_SLASH, PB_SPIN, PB_ITEM, PB_ITEMBAR, PB_MENU, PB_START,
     PB_BLOW, PB_MAP, PB_FAST, PB_TAP, PB_LID, PB_UP, PB_DOWN, PB_LEFT, PB_RIGHT,
     PB_PARTNER,   /* switch character (PH: Link / Gongoron); shares D-pad up, which it takes only while the game shows its switch button */
+    PB_TR_FAST, PB_TR_SLOW, PB_TR_LEFT, PB_TR_RIGHT, PB_TR_WHISTLE, PB_TR_CANNON, PB_TR_ROUTE,   /* Spirit Tracks' train (none: as on foot) */
     PB_COUNT
 };
 
@@ -22,6 +23,8 @@ extern int g_pad_ns_layout;
 void padbind_set_ns_layout(int on);
 
 void padbind_defaults(void);
+void padbind_defaults_train(int train);   /* the on-foot buttons (0) or the train's (1) back to how the game came */
+int padbind_is_train(int action);
 const char *padbind_label(int action);
 const char *padbind_button_name(int button, int ps);   /* ps: 0 Xbox "A" "LB", 1 PlayStation "×" "L1", 2 Nintendo "B" "L" */
 const char *padbind_name(int action, int ps);           /* "A", "LB+RB" */

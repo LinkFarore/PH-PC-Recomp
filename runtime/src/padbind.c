@@ -29,7 +29,20 @@ static const struct { const char *label, *ini; int b0, b1; } k_def[PB_COUNT] = {
     [PB_LEFT] = {"D-pad left", "left", PS_DLEFT, -1},
     [PB_RIGHT] = {"D-pad right", "right", PS_DRIGHT, -1},
     [PB_PARTNER] = {"Switch character (Gongoron)", "partner", PS_DUP, -1},
+    [PB_TR_FAST] = {"Lever up (faster)", "train_faster", -1, -1},
+    [PB_TR_SLOW] = {"Lever down (slower, reverse)", "train_slower", -1, -1},
+    [PB_TR_LEFT] = {"Switch the track left", "train_left", -1, -1},
+    [PB_TR_RIGHT] = {"Switch the track right", "train_right", -1, -1},
+    [PB_TR_WHISTLE] = {"Whistle (hold)", "train_whistle", -1, -1},
+    [PB_TR_CANNON] = {"Cannon", "train_cannon", -1, -1},
+    [PB_TR_ROUTE] = {"Route (rail map)", "train_route", -1, -1},
 };
+/* the train's own buttons (as keybind.c's train keys: unbound, the on-foot buttons drive the train) */
+int padbind_is_train(int a) { return a >= PB_TR_FAST && a <= PB_TR_ROUTE; }
+void padbind_defaults_train(int train) {
+    for (int i = 0; i < PB_COUNT; i++) if (padbind_is_train(i) == !!train) { g_padbind[i][0] = k_def[i].b0; g_padbind[i][1] = k_def[i].b1; }
+    g_gen++;
+}
 
 void padbind_defaults(void) {
     for (int i = 0; i < PB_COUNT; i++) { g_padbind[i][0] = k_def[i].b0; g_padbind[i][1] = k_def[i].b1; }
@@ -96,8 +109,9 @@ void padbind_assign(int a, int b) {
     init_once();
     if (a < 0 || a >= PB_COUNT || b < 0 || b >= PS_COUNT || b == PS_GUIDE) return;
     int o0 = g_padbind[a][0], o1 = g_padbind[a][1];
-    for (int i = 0; i < PB_COUNT; i++) {   /* the single-button action that had it gets this one's old button */
-        if (i == a || g_padbind[i][1] >= 0) continue;
+    for (int i = 0; i < PB_COUNT; i++) {   /* the single-button action that had it gets this one's old button (in its own group:
+                                            * the train's buttons and the on-foot ones apart) */
+        if (i == a || g_padbind[i][1] >= 0 || padbind_is_train(i) != padbind_is_train(a)) continue;
         if (g_padbind[i][0] == b) { g_padbind[i][0] = o1 >= 0 ? -1 : o0; }
     }
     g_padbind[a][0] = b; g_padbind[a][1] = -1;

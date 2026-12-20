@@ -248,6 +248,13 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             else if (!strcmp(a1, "blow")) g_ctl_assist.blow = (int)v;
             else if (!strcmp(a1, "menu")) g_ctl_assist.menu = (int)v;
             else if (!strcmp(a1, "partner")) g_ctl_assist.partner = (int)v;
+            else if (!strcmp(a1, "tr_fast")) g_ctl_assist.tr_fast = (int)v;
+            else if (!strcmp(a1, "tr_slow")) g_ctl_assist.tr_slow = (int)v;
+            else if (!strcmp(a1, "tr_left")) g_ctl_assist.tr_left = (int)v;
+            else if (!strcmp(a1, "tr_right")) g_ctl_assist.tr_right = (int)v;
+            else if (!strcmp(a1, "tr_whistle")) g_ctl_assist.tr_whistle = (int)v;
+            else if (!strcmp(a1, "tr_cannon")) g_ctl_assist.tr_cannon = (int)v;
+            else if (!strcmp(a1, "tr_route")) g_ctl_assist.tr_route = (int)v;
             else { reply("err unknown assist input"); continue; }
             g_assist = g_ctl_assist;   /* (with a window the frontend adds it to the keyboard's and the pad's) */
             { float lx, ly; assist_link_screen(&lx, &ly); const char *h = assist_action_hint();
@@ -265,6 +272,14 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "targets")) {
             extern int assist_targets_text(char *, int), assist_st_targets_text(char *, int);
             static char t[4096]; (g_game_ph ? assist_targets_text : assist_st_targets_text)(t, sizeof t); reply("ok %s", t);
+        } else if (!strcmp(cmd, "bugreport")) {   /* bugreport: Settings > Game > Report a bug (PH_NO_BROWSER=1 keeps the browser shut) */
+            int bug_report(char *msg, size_t n); char m[200]; bug_report(m, sizeof m); reply("ok %s", m);
+        } else if (!strcmp(cmd, "itemhold")) {   /* itemhold 0|1 [AIMSPEED 0-2]: Settings > Gameplay > Item button (1 Toggle), Aim speed */
+            extern int g_item_toggle, g_aim_speed; g_item_toggle = atoi(a1) != 0; if (a2[0]) g_aim_speed = atoi(a2); reply("ok");
+        } else if (!strcmp(cmd, "inspector")) {   /* inspector 0|1: Settings > Developer > Inspector */
+            extern int g_dev_inspect; g_dev_inspect = atoi(a1) != 0; reply("ok");
+        } else if (!strcmp(cmd, "answers")) {   /* answers: how many answers to a question are up (0: none) */
+            extern int assist_answers_up(void); reply("ok %d", assist_answers_up());
         } else if (!strcmp(cmd, "tgt")) {
             extern int assist_target_text(char *, int);
             static char t[2048]; assist_target_text(t, sizeof t); reply("ok %s", t);
@@ -354,10 +369,31 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             int w, h; const u32 *cv = single_canvas(&w, &h);
             if (cv) write_png(a1, cv, w, h);
             reply(cv ? "ok %s" : "err no canvas", single_context());
+        } else if (!strcmp(cmd, "menuart")) {   /* menuart DIR: the settings menu's pieces from the ROM (menuart.c) as DIR/N.png */
+            int menuart_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart(int); int write_png_alpha(const char *, const u32 *, int, int);
+            int ok = menuart_load(), n = 0; char f[600];
+            for (int i = 0; i < 64; i++) { const MP *p = menuart(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
+            reply("ok loaded %d pieces %d", ok, n);
+        } else if (!strcmp(cmd, "objpng")) {   /* objpng FILE E I: engine E's sprite I as the engine draws it */
+            int gpu2d_obj_image(int, int, u32 *, int, int, int *, int *); int write_png_alpha(const char *, const u32 *, int, int);
+            static u32 px[64 * 64]; int w, h;
+            if (gpu2d_obj_image(atoi(a2), atoi(a3), px, 64, 64, &w, &h)) { write_png_alpha(a1, px, w, h); reply("ok %dx%d", w, h); } else reply("err");
+        } else if (!strcmp(cmd, "bgcrop")) {   /* bgcrop E BG X Y W H FILE: that text background's own pixels (DS rectangle) as a PNG */
+            int single_bg_crop(int, int, int, int, int, int, u32 *); int write_png_alpha(const char *, const u32 *, int, int);
+            int x, y, w, h; char f[512]; static u32 px[256 * 192];
+            if (sscanf(line, "%*s %*s %*s %d %d %d %d %511s", &x, &y, &w, &h, f) == 5 && w > 0 && h > 0 && w * h <= 256 * 192
+                && single_bg_crop(atoi(a1), atoi(a2), x, y, w, h, px)) { write_png_alpha(f, px, w, h); reply("ok"); }
+            else { u32 dc; memcpy(&dc, &g_io9[atoi(a1) ? 0x400 : 0], 4); reply("err dispcnt %08x", dc); }
         } else if (!strcmp(cmd, "ljob")) {   /* debug: "ljob E MASK" renders that layer set next frame */
             extern void single_debug_job(int e, int mask); single_debug_job(atoi(a1), (int)strtol(a2, 0, 16)); reply("ok");
         } else if (!strcmp(cmd, "near")) {   /* near R: ST actors and map objects within R units of Link (id, distance, position, state, flags, params) */
             int assist_st_near(float r, char *out, int n); static char t[65536]; assist_st_near(a1[0] ? (float)atof(a1) : 4.0f, t, sizeof t); reply("ok %s", t);
+        } else if (!strcmp(cmd, "objimg")) {   /* objimg E I PATH: sprite I of engine E as its tiles and palette hold it now (PNG) */
+            int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph); int write_png_alpha(const char *, const u32 *, int, int);
+            static u32 img[64 * 64]; int w = 0, h = 0, ok = gpu2d_obj_image(atoi(a1), atoi(a2), img, 64, 64, &w, &h);
+            if (ok) write_png_alpha(a3, img, w, h); reply(ok ? "ok %dx%d" : "err not plain", w, h);
+        } else if (!strcmp(cmd, "perf")) {   /* perf: the F10 line (running averages of a frame's parts, ms) */
+            int perf_line(char *out, int n); char t[512]; perf_line(t, sizeof t); reply("ok %s", t);
         } else if (!strcmp(cmd, "where")) {   /* where the game is: the perf log's line (course, scene, room, mode, UI) */
             void game_where(char *out, int n); char w[128]; game_where(w, sizeof w); reply("ok %s", w);
         } else if (!strcmp(cmd, "menujob")) {   /* debug: menujob K PATH: a two-screen menu's layers (0/1 backdrops, 2/3 content, 4 sprites) */

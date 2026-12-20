@@ -770,7 +770,17 @@ last picked (`g_shop_pref` from `g_pick_actor`). The board's `talking` is held 3
 message state reads every other frame, which flickered Continue / Pick). Drawing: the texel's alpha decides the pass
 before any lighting, only materials with see-through texels go through the second pass, sp^24 by squaring, and pictures
 of 160 px and more are drawn at 2x instead of 3x: about 3x faster (288 px: 50-75 ms -> 16-23 ms natively). Harness:
-`iconbench MODEL SIZE N` times N turning pictures; `PH_ICONPHASE=1` logs load / draw / outline times. The models' materials are cel shaded (polygon
+`iconbench MODEL SIZE N` times N turning pictures; `PH_ICONPHASE=1` logs load / draw / outline times.
+The Rupee beside the prices and the wallet is the game's own picture: the shop's Rupee counter on the touch screen
+holds it as one sprite (PH: 32x32, 13x20 drawn), found by the hash of its picture (`RUPEE_HASHES` in `single.c`,
+`rupee_find()`), cut to its drawn pixels and kept for the session; until seen, the port's pixel-art copy. Drawn at the
+old copy's height, a whole-number scale when one is within 15%. `PH_RUPEELOG=1` logs candidate hashes (and `[digits]`).
+The digits: the counter's digit sprites (PH: 16x16, 9 px apart, beside the rupee on the same engine) are the group of
+one look (shape, size, colours, row) with as many sprites as the wallet has digits; the wallet's own digits tell which
+tile is which digit, and all ten lie one after another in sprite VRAM (tile = first + stride x digit, stride = the
+sprite's bytes / the 1D boundary), so `digits_capture()` reads 0-9 from VRAM as the engine would draw them (checked:
+every visible digit's tile must fit). `price_draw()` draws rupee + digits at `price_k(u)` = round(22u / 13), whole steps. Harness:
+`objpng FILE E I` writes a sprite as the engine draws it; `bgcrop E BG X Y W H FILE` a text background's own pixels. The models' materials are cel shaded (polygon
 attribute mode 2, toon): `itemicons.c` lights them as the toon table does (light brightness divided by the diffuse
 colour, so the texture keeps its own colour) instead of modulating by the grey diffuse (`PH_ICONMODULATE=1` for the
 old way; `PH_ICONLOG=1` logs each material). Shared with Spirit Tracks, whose rows
@@ -787,6 +797,87 @@ side of the middle, and turns the focus ring on for it, starting on OK (`g_sign_
 alone until something is drawn, so then the map's pen comes up inside the pad (draw kind 5: the stick moves it within
 DS 48..203 x 101..144, Action held draws, Spin makes straight lines, roll is "Done" and gives the ring back). Found
 with the HTW test saves (23-2: Zauz's house before the Pure Metals), at the mailbox by the dock.
+
+## The settings menu's look (menuart.c, single.c `skin_draw`)
+
+- The pieces come from the player's ROM the first time the menu opens (`menuart_load`): each `.bin` is a NARC
+  (LZ10-packed or not) holding an NCLR palette, NCGR tiles and either NCER cells (a sprite: its OAM entries drawn into
+  one picture, the first entry on top; 4bpp or 8bpp, 1D mapping with the NCER's shift) or an NSCR screen (a
+  background: 16-bit entries of tile, flips and palette). A piece can be cropped, is cut to its drawn pixels and can be
+  turned a quarter (`ArtSrc.rot`). Nitro SDK formats; sections found by their tags, a member by its name.
+- How a piece stretches (`MenuPic`): its borders (l, r, t, b) keep their shape, and the edges and middle are filled
+  from its plain part (mx0..mx1 x my0..my1), so a button with a word baked into it ("Fast", "Adventure", "Options")
+  has the word painted out first (`ex0..ex1 x ey0..ey1`: each row blended from the pixels just left and right of it),
+  so its whole inside stretches with no joins in the grain (`art_nine`); a piece with no borders (the board, the header)
+  stretches whole. The backdrop is repeated at whole pixels (`art_tile`).
+- One layout for both games (after Spirit Tracks' mockup of its file screen's Options art), in a 640 x 360 design
+  fitted to the window (one unit = one pixel of the game's art at 1280 x 720 / 2): the backdrop; the pages stacked on
+  the left (`MA_TAB`, the open one `MA_TAB_SEL` and moved out), Back under them (`MA_BACKBAR`, the close box), the key
+  hints between them (a save state's picture there on the Game page); the board (`MA_BOARD`) with the header
+  (`MA_HEADER`, "Settings" written over its word); each row's name, then its value on a strip (`MA_STRIP`) between
+  arrows (`MA_ARROW_L/R`, the chosen row's `MA_ARROW_LS/RS`), a button row as one strip; the pointer
+  (`MA_POINTER`) at the chosen row; the scroll bar (`MA_SCROLL_UP/DN`, `MA_THUMB`, greyed when the page fits); the help
+  plaque (`MA_HELP`, `MA_HELPICON`). Colours per game (`MenuStyle`). The mouse boxes (tabs, rows, sliders, Back,
+  each row's left arrow in `g_menu_larrow`) are filled for the frontend; a click on the left arrow steps back, elsewhere
+  on a row forward. The corner map's size preview (`v->peek`) uses the plain board.
+- Phantom Hourglass's pieces (`k_ph`): the file screen's green parchment (`Menu/Bg/fileselectBg.bin`, the board); an 8x8
+  of the wood screen's waves (`Menu/Bg/woodBg.bin`, rows 192+, tiled: the backdrop); from `English/Menu/UI_sub/
+  option.bin` the "Options" plank (0, the header), the "Fast" plank (9: tabs, value strips, and turned for the scroll
+  thumb), the pale and dark green arrows (6 / 8, 5 / 7; 7 turned for the scroll buttons), the white lined card (22,
+  the help); from `fileselect.bin` the teal "Adventure" button (36, the open page), the purple "Copy" button (7, Back),
+  a little fairy (11, the help's icon); Ciela from `cltItemD.bin` (0, the pointer).
+- Spirit Tracks: its table (`k_st`) is empty, so ST keeps the plain menu and the Menu look row stays hidden until its
+  own pieces are listed. `PH_MENULOOK=0/1` picks a look for tests; harness `menuart DIR` writes the pieces as PNGs.
+
+## Sword clashes (RUB!)
+
+- Jolene (actor PRLD, ov027) and Bellumbeck (GOCT, ov039) lock swords with Link in one state each: the actor's state
+  (+0x130) is 15 for Jolene, 9 for Bellumbeck. Each frame the stylus is down (ov000 0x020b12ec) the actor's counter
+  goes down by one (Jolene +0x490, Bellumbeck +0x184, both start at 30); at 0 Link wins (states 16 / 11). The state's
+  timer (+0x138) past 120 (Jolene) or 150 (Bellumbeck) and Link loses the clash.
+- `rub_frame` (assist.c) finds such an actor in the actor list (`clash_actor`); while one is in its clash state, a press
+  of Action, Sword, Roll or Spin in the last 20 frames keeps the pen down and moves it in an 8-frame zigzag on the
+  touch screen, so mashing rubs at the game's own rate. `assist_gimmick` returns 3 with the progress (1 - counter/30)
+  and single.c draws "Mash to rub!" with a bar (`draw_rub`).
+- Tested by forcing the state (`poke` of the state, the counter and the timer): Jolene's counter goes 30 to 0 in about
+  31 presses and she loses the clash; left alone, the timer runs out and Link is hit. Bellumbeck's counter goes down
+  the same way.
+
+## Questions, language, cinema bars, Report a bug, dizziness
+
+- Answers: when a question comes up (`g_nchoice` from 0 to non-zero) its first 20 frames don't take Action (assist.c
+  `CHOICE_READY`), so a button held or mashed through the text can't pick an answer.
+- Language (frontend_menu.inc `language_apply`, shared with Spirit Tracks; settings.c `language_choice`,
+  `os_language`, `language_ds`): the firmware's user settings say the language (bits 0-2 at +0x64: 1 English,
+  2 French, 5 Spanish). The game's ARM7 copies them from the firmware image itself, so both copies there (each with a
+  CRC-16 over 0x70 bytes at +0x72, polynomial 0xA001, start 0xFFFF) are changed, and the copy at 0x027FFC80.
+  "Automatic" follows the computer's language (Windows' UI language, Linux `LANG` and friends). The setting is kept as
+  a name ("Automatic", "English", "French", "Spanish"; `PH_LANGUAGE` takes a name or a digit). Enter switches:
+  the program restarts and forgets the Continue state (its text is the old language's).
+- Cinema bars (single.c `cinema_bars`, setting `cinema_bars`, off by default): the game letterboxes a cutscene with
+  window 0 (DISPCNT bit 13, WIN0V a band of 40 to 184 lines). While it does, black bars ease in over the whole canvas
+  to a 2.39:1 picture.
+- Cutscene focus (gl3d.c, setting `g_dof`, off by default; from Spirit Tracks): while single.c sees that letterbox
+  (`g_cine_now`), the 3D's depth is read on a 5x5 grid, the nearest depth is the focus, and what is far nearer or
+  farther is blurred (the glow pass's buffers). `PH_DOF=1`, `PH_DOF=2` (as if a cutscene) for tests.
+- Report a bug (selftest.c `bug_report`, Spirit Tracks' version; harness command `bugreport`): `bug-report-<date>.txt`
+  beside the save with the version, the ROM's game code, revision and SHA-1, the language, the system and processor
+  (`cpu_name`), the graphics card, settings.ini with folders left out, and the ends of the log and perf-log.txt (the
+  home folder written `~`); then the folder opens and GitHub's bug form (`.github/ISSUE_TEMPLATE/bug_report.yml`) with
+  the title, version, graphics card and the file's name filled in by field id. `PH_NO_BROWSER=1` keeps both shut.
+- Dizziness (assist.c `no_dizzy_frame`, setting `no_dizziness`, off by default; `PH_NODIZZY=0/1` for tests). The game
+  keeps one dizziness meter in Link's roll state, LinkStateRoll +0x12 (s16), changed by
+  `LinkStateRoll::func_ov00_020aee58` (USA ov000 020aedf8: r1 the amount, r2 the kind of move; a new kind starts the
+  meter from 0; +0x14 = 15, then `020aee24` waits those frames and lowers the meter by 1 a frame). Each roll adds 2;
+  each spin attack adds 2 (ov005 02105dd8, kind 1). `LinkStateRoll::vfunc_20` (020aebb0) checks it: at 7 or more the
+  roll state's +0x04 is set and Link goes dizzy (the roll state with mode +0x0C 1, ~90 frames; entering it clears the
+  meter, 020ae904). Spins pressed again while the meter is up turn into a long spin (LinkStateItem +0x1C kind 8; +0x2C
+  counts its frames for the turning, `count x 0x1555`), whose turns LinkStateItem +0x22 counts: at 15 (kind 6) or 17
+  (kind 8) turns the chain ends with 5 added, so dizzy. With the setting on, every frame the meter is set to 0 and the
+  turn count kept at 12 or less (both objects from gLinkStates, `*0x027E0FDC` [1] and [4], re-read each frame); with
+  the meter at 0 the spins stay ordinary spins (kind 6). Measured on Mercay: 14 spins 40 frames apart, 200 frames
+  dizzy with the setting off and none with it on (Link spinning on every press); 24 rolls up and down a path, dizzy
+  after the 8th with it off, never with it on.
 
 ## Pull handles, crested doors, the sun crest tablet
 
@@ -1004,6 +1095,12 @@ part of the console:
   compiles the movable part with `-fno-merge-constants -fno-pie`, and the Linux build line also names
   where the core's constants are (`g_a7code` and a literal), so a state from a build whose constants
   sit elsewhere is refused with the message. Windows (PE) has neither kind of section.
+  One more limit on Linux: a new function imported from a shared library (libc, libm, SDL2) adds 8 bytes
+  to `.got.plt`, which sits between the page-aligned end of the read-only-after-start data and `.data`,
+  and padding can't move it back (the linker aligns that end to a page); `pin_layout.py` then says the
+  build has outgrown its room. So the movable part calls only functions already imported (Report a bug
+  opens its pages with calls the program already makes, not `SDL_OpenURL`). Compare
+  `nm -D --undefined-only` with the last release when the warning comes up.
 * Loading runs on a spare stack, copies everything back and long-jumps into the
   thread that saved, which returns from the save call a second time. A state isn't
   taken or loaded while the game is writing its save.

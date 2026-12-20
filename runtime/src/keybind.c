@@ -64,7 +64,23 @@ static const struct { const char *label, *ini; int k0, k1; const char *word; } k
     [KB_CAMU] = {"Free camera lower / closer", "camera_up", 'i', 0, "I"},
     [KB_CAMD] = {"Free camera higher / farther", "camera_down", 'k', 0, "K"},
     [KB_PARTNER] = {"Switch character (Gongoron)", "partner", 'r', 0, "R"},
+    [KB_TR_FAST] = {"Lever up (faster)", "train_faster", 0, 0, ""},
+    [KB_TR_SLOW] = {"Lever down (slower, reverse)", "train_slower", 0, 0, ""},
+    [KB_TR_LEFT] = {"Switch the track left", "train_left", 0, 0, ""},
+    [KB_TR_RIGHT] = {"Switch the track right", "train_right", 0, 0, ""},
+    [KB_TR_WHISTLE] = {"Whistle (hold)", "train_whistle", 0, 0, ""},
+    [KB_TR_CANNON] = {"Cannon", "train_cannon", 0, 0, ""},
+    [KB_TR_ROUTE] = {"Route (rail map)", "train_route", 0, 0, ""},
 };
+/* The train's own keys (Spirit Tracks): unbound, the on-foot keys drive the train as before; bound, that key does the
+ * train's job while the train is driven and its on-foot job everywhere else. So binding a train key takes nothing
+ * from the on-foot keys, and the other way round (keybind_assign swaps only within one group). Phantom Tracks has
+ * the same; asked for 2026-12-19. */
+int keybind_is_train(int a) { return a >= KB_TR_FAST && a <= KB_TR_ROUTE; }
+void keybind_defaults_train(int train) {
+    g_gen++;
+    for (int i = 0; i < KB_COUNT; i++) if (keybind_is_train(i) == !!train) { g_keybind[i][0] = k_def[i].k0; g_keybind[i][1] = k_def[i].k1; }
+}
 
 void keybind_defaults(void) {
     g_gen++;
@@ -136,7 +152,7 @@ void keybind_assign(int a, int k) {
     if (a < 0 || a >= KB_COUNT || !keybind_bindable(k)) return;
     int old = g_keybind[a][0];
     for (int i = 0; i < KB_COUNT; i++) {
-        if (i == a) continue;
+        if (i == a || keybind_is_train(i) != keybind_is_train(a)) continue;   /* (the train's keys and the on-foot ones apart) */
         if (g_keybind[i][0] == k) {   /* the action that had the key gets this one's old key */
             g_keybind[i][0] = old ? old : g_keybind[i][1];
             if (g_keybind[i][1] == g_keybind[i][0]) g_keybind[i][1] = 0;
@@ -154,7 +170,7 @@ void keybind_load(void) {
         const char *v = setting_get(key, NULL);
         if (!v || !*v) continue;
         int a = 0, b = 0;
-        if (sscanf(v, "%d,%d", &a, &b) >= 1 && keybind_bindable(a)) { g_keybind[i][0] = a; g_keybind[i][1] = keybind_bindable(b) ? b : 0; g_gen++; }
+        if (sscanf(v, "%d,%d", &a, &b) >= 1 && (keybind_bindable(a) || (a == 0 && keybind_is_train(i)))) { g_keybind[i][0] = a; g_keybind[i][1] = keybind_bindable(b) ? b : 0; g_gen++; }
     }
 }
 void keybind_store(void) {

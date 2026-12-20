@@ -868,6 +868,9 @@ static void talk_frame(int talking) {
  * with the same small arrow sprite at its left end. Found from the sprites: two to
  * four 8x8 sprites with the same tile, one above the other at the same x. */
 static int g_nchoice, g_choice_sel, g_cx[4], g_cy[4];
+static u64 g_choice_since;   /* when the answers came up: a press in the first 20 frames is ignored (mashing through the
+                             * words must never pick an answer; an idea from the Phantom Tracks port) */
+#define CHOICE_READY() (g_frames - g_choice_since >= 20)
 static void find_choices_in(const u8 *oam) {
     g_nchoice = 0;
     for (int i = 0; i < 128 && !g_nchoice; i++) {
@@ -1349,8 +1352,8 @@ static int assist_nav(u16 *keys, AssistInput *in, AssistInput *prev, int active)
         if (d && d != pd) { g_choice_sel += d; if (g_choice_sel < 0) g_choice_sel = 0; if (g_choice_sel >= g_nchoice) g_choice_sel = g_nchoice - 1; }
         pd = d;
         *keys |= 0xF0;
-        if (in->action && !prev->action) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
-        else if (in->roll && !prev->roll) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]);
+        if (in->action && !prev->action && CHOICE_READY()) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
+        else if (in->roll && !prev->roll && CHOICE_READY()) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]);
         in->walk_x = in->walk_y = 0;
         return 1;
     }
@@ -2744,8 +2747,43 @@ void assist_force_gimmick(int k) {
     g_mic.frames = k == 1 ? 1200 : 0; g_mic.left = 0;
     g_lid_hint = k == 2 ? 3600 : 0;
 }
-/* for the compositor: 1 = "mash to shout" (level 0..1), 2 = "fold to press the chart" */
+/* RUB! sword clashes. Jolene (on her ship; ov027 actor PRLD) and Bellum on the Ghost Ship's deck (ov039, GOCT) each have a
+ * clash state (Jolene: state 15, Bellum: 9; the state is the record's +0x130, read by their update through their state
+ * tables, ov027 02178D80 / ov039 0x2186304 + 25 entries). Its tick asks PlayerControl::IsTouchingFast (USA ov000 020b12ec)
+ * every frame and counts the frames it answers yes down from 30 (Jolene +0x490, Bellum +0x184); 120 frames (Bellum 150)
+ * without and Link loses the clash. On the DS the player rubs the stylus fast. Here mashing Action, slash or roll rubs:
+ * the pen goes down and sweeps a slanted stroke back and forth (a level sweep isn't read as fast: the facts from the
+ * Phantom Tracks port; the counting read in the game's code) while the presses keep coming (20 frames each). */
+static u32 g_rub_actor; static int g_rub_off;
+static u32 clash_actor(int *cnt_off) {
+    static const struct { u32 cc, st; int cnt; } k[] = {{0x50524C44u /* PRLD */, 15, 0x490}, {0x474F4354u /* GOCT */, 9, 0x184}};
+    u32 am = rd32(G_ACTOR_MGR), tab = in_ram(am) ? rd32(am + 0x10) : 0;
+    if (!in_ram(tab)) return 0;
+    int n = rd16(am); if (n > 256) n = 256;
+    for (int i = 0; i < n; i++) {
+        u32 a = rd32(tab + 4 * (u32)i);
+        if (!in_ram(a) || !rd8(a + 0x118)) continue;
+        u32 cc = rd32(a + 4);
+        for (int j = 0; j < 2; j++) if (cc == k[j].cc && rd32(a + 0x130) == k[j].st) { *cnt_off = k[j].cnt; return a; }
+    }
+    return 0;
+}
+static int rub_frame(const AssistInput *in, const AssistInput *prev, int *touch, int *tx, int *ty, int field) {
+    static u64 last_press; static int ph;
+    g_rub_actor = g_game_ph && field && !*touch ? clash_actor(&g_rub_off) : 0;
+    if (getenv("PH_RUBLOG") && g_frames % 20 == 0) fprintf(stderr, "[rub] f%llu actor %08x off %x\n", (unsigned long long)g_frames, g_rub_actor, g_rub_off);
+    if (!g_rub_actor) { ph = 0; return 0; }
+    if ((in->action && !prev->action) || (in->slash && !prev->slash) || (in->roll && !prev->roll) || (in->spin && !prev->spin)) last_press = g_frames;
+    if (g_frames - last_press > 20) { ph = 0; return 1; }   /* (the pen up until the mash: the clash takes no other input) */
+    int k = ph++ % 8;   /* a stroke of 4 frames each way (two of the game's ticks), slanted down and right */
+    float t = k < 4 ? k / 4.0f : (8 - k) / 4.0f;
+    *touch = 1; *tx = 92 + (int)(t * 72); *ty = 66 + (int)(t * 52);
+    return 1;
+}
+/* for the compositor: 1 = "mash to shout" (level 0..1), 2 = "fold to press the chart", 3 = "mash to rub" (the clash won 0..1) */
 int assist_gimmick(float *level) { if (!g_game_ph) return 0;   /* Spirit Tracks: not yet */
+    if (getenv("PH_FORCERUB")) { *level = 0.4f; return 3; }   /* (tests: the hint's look) */
+    if (g_rub_actor) { int c = (int)rd32(g_rub_actor + (u32)g_rub_off); *level = c >= 30 ? 0 : c <= 0 ? 1 : 1 - c / 30.0f; return 3; }
     if (g_mic.frames > 0) { *level = g_mic.level / 255.0f; return 1; }
     if (g_lid_hint > 0) { *level = 0; return 2; }
     return 0;
@@ -3159,7 +3197,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     int target = field && !talking && find_target(2.6f, &ox, &oz, &type);
     static int was_choice;
     if (talking) find_choices(); else g_nchoice = 0;
-    if (g_nchoice && !was_choice) g_choice_sel = 0;
+    if (g_nchoice && !was_choice) { g_choice_sel = 0; g_choice_since = g_frames; }
     was_choice = g_nchoice;
     if (g_nchoice) {   /* up / down (stick or D-pad) moves between the answers */
         static int prev_dir;
@@ -3179,7 +3217,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
     if (g_ship_view)   /* (the zoom's slider knob is no button) */
         for (int i = g_ntg - 1; i >= 0; i--)
             if (g_tg[i].x0 >= 218 && g_tg[i].y1 < 172) { memmove(&g_tg[i], &g_tg[i + 1], sizeof(Target) * (size_t)(g_ntg - 1 - i)); g_ntg--; }
-    if (hourglass_frame(keys, touch, tx, ty, field, talking) || range_frame(&in, &prev, touch, tx, ty, field, talking)) {
+    if (rub_frame(&in, &prev, touch, tx, ty, field) || hourglass_frame(keys, touch, tx, ty, field, talking) || range_frame(&in, &prev, touch, tx, ty, field, talking)) {
         g_assist_mic = mic_value(&in);
         prev = in;
         g_prev_touch = *touch; g_prev_tx = *tx; g_prev_ty = *ty;
@@ -3840,8 +3878,8 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         }
         prev_dir = dir;
         *keys |= 0xC0;
-        if (g_nchoice && !*touch && in.action && !prev.action) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
-        else if (g_nchoice && !*touch && in.roll && !prev.roll) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]);   /* back: the last answer (No) */
+        if (g_nchoice && !*touch && in.action && !prev.action) { if (CHOICE_READY()) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]); }
+        else if (g_nchoice && !*touch && in.roll && !prev.roll) { if (CHOICE_READY()) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]); }   /* back: the last answer (No) */
         else if (!g_nchoice && !*touch && g_nscript == 0 && in.action && !prev.action) tap(128, 150);   /* a page with no answers: on (a tap on its box) */
     }
     /* no buttons to move between here: no ring (at sea the branch below that clears it is
@@ -3882,7 +3920,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         if (((in.slash && !prev.slash) || (in.spin && !prev.spin) || (in.roll && !prev.roll)) && g_act.on) g_act.on = 0;
         if (g_act.on && !g_act.wait && fabsf(in.walk_x) <= 0.2f && fabsf(in.walk_y) <= 0.2f) g_act.on = 0;   /* (let go) */
         if (in.action && !prev.action && field) {
-            if (talking && g_nchoice) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]);
+            if (talking && g_nchoice) { if (CHOICE_READY()) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]); }
             else if (talking) talk_tap(1);
             else if (carrying()) {   /* throw: a Force Gem onto its pedestal, else at an enemy in front, or well ahead */
                 float sx, sy, f = facing(), ex = 0, ez = 0, gx, gy, gz;
@@ -4137,8 +4175,27 @@ int assist_target_text(char *out, int n) {
 }
 
 /* the port's touch layer for this frame (assist_apply_inner), and whose pen is down (g_walk_pen, above) */
+/* No dizziness (Settings > Gameplay, off by default). The game keeps one dizziness meter in Link's roll state
+ * (LinkStateRoll +0x12, s16): each roll adds 2 and each spin attack 2 (`LinkStateRoll::func_ov00_020aee58`, USA ov000
+ * 020aedf8: a new kind of move starts it again from 0; +0x14 waits 15 frames, then the meter drops by 1 a frame), a
+ * chain of spins that reaches its last turn adds 5, and once it is 7 or more the next move makes Link dizzy (the roll
+ * state's mode +0x0C 1, `vfunc_20` 020aebb0). A held chain of spins counts its turns at LinkStateItem +0x22 (15 for
+ * one spin, 17 for a chain: ov005 02105de8 / 02105e5c) and then ends dizzy. With the setting on, the meter is held
+ * at 0 and the turn count under 13 every frame, so rolls and spins go on as long as the buttons are pressed. Both
+ * objects are in gLinkStates (re-read each frame: they move between areas). */
+int g_no_dizzy;
+static void no_dizzy_frame(void) {
+    static int env = -1; if (env == -1) { const char *e = getenv("PH_NODIZZY"); env = e ? atoi(e) != 0 : -2; }   /* (tests: 0 / 1) */
+    if (env >= 0) g_no_dizzy = env;
+    if (!g_no_dizzy || !g_game_ph || gs_mode() != GS_ADVENTURE) return;
+    u32 tab = rd32(G_LINK_STATES); if (!in_ram(tab)) return;
+    u32 item = rd32(tab + 4 * 1), roll = rd32(tab + 4 * 4);
+    if (in_ram(roll) && (s16)rd16(roll + 0x12) > 0) wr16(roll + 0x12, 0);
+    if (in_ram(item) && (s16)rd16(item + 0x22) > 12) wr16(item + 0x22, 12);
+}
 void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     int user = *touch;   /* (the mouse or the pointer, before the port's own) */
+    no_dizzy_frame();
     g_walk_mark = 0; g_dm_on = 0;
     assist_apply_inner(keys, ext, touch, tx, ty);
     if (*touch) g_walk_pen = !user && g_walk_mark;

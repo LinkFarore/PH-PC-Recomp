@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.9.11
+
+**Added**
+- **The settings menu in the game's own look.** Esc opens it as one of the game's own menu screens: the file screen's
+  green parchment as the board under an "Options"-style wooden header, the pages as wooden planks stacked on the left
+  (the open one the file screen's teal button), each setting's value on a plank between the Options screen's green
+  arrows, Ciela pointing at the chosen row, a scroll bar at the board's side, the help on a card along the bottom, a
+  purple Back button, and a pale wood pattern behind it all. Every piece is read from your own copy of the game when the menu first opens; nothing of the
+  game comes with the program. Settings > Game > Menu look switches back to the plain menu.
+- **Sword clashes by button.** When Jolene and Bellumbeck lock swords with Link and the game asks you to rub the touch
+  screen, mashing Action, Sword, Roll or Spin rubs for you, and a "Mash to rub!" bar shows how close you are. Mouse
+  rubbing still works.
+- **Dizziness** (Settings > Gameplay, "As on the DS" by default): set it to Off and Link never gets dizzy, however many
+  rolls or spin attacks he does in a row; he keeps rolling and spinning for as long as you press.
+- **Cutscene focus** (Settings > Display, off by default; needs the graphics card): in the game's own letterboxed
+  cutscenes, what is far in front of or behind the subject is softly blurred, like a film camera's focus. Play stays
+  sharp. (From the Spirit Tracks port.)
+- **Language** (Settings > Game): Automatic (your computer's language), English, French or Spanish, the three
+  languages on the USA cartridge. Choose one and press Enter: the game restarts at the title; saves stay. The port's
+  own wording (keys and buttons) stays English.
+- **Cinema bars** (Settings > Display, off by default): when the game letterboxes a cutscene, black bars frame the whole
+  picture like a film (2.39:1) instead of only the DS-sized middle. Single-screen layout.
+- **Report a bug** (Settings > Game): writes `bug-report-<date>.txt` next to your save, with the version, which ROM
+  (its code and SHA-1), the language, the system, processor and graphics card, your settings (folders left out) and
+  the end of the log and of `perf-log.txt`, then opens that folder and GitHub's bug form with the version and graphics
+  card filled in, to add the file to. Nothing is sent by itself.
+- **Settings pages scroll** when they have more rows than fit, instead of shrinking the text.
+- **Slow frames are logged:** a frame that takes over half a second writes a `[perf]` line to the log, with where the
+  time went, to help with reports of stutter.
+
+**Fixed**
+- **Answers aren't skipped by a held button.** When a question comes up (Yes / No and the like), a press in the first
+  third of a second no longer picks an answer, so mashing through text can't answer for you.
+
+**Changed**
+- **The shop board's prices use the game's own Rupee and numbers.** The Rupee and the digits beside each price, under
+  the enlarged ware and in the wallet are the game's own (from the shop's Rupee counter), drawn crisp in whole-pixel
+  steps, instead of the port's pixel-art Rupee and its smooth font.
+
+Save states from 0.9.9 and 0.9.10 load in 0.9.11.
+
 ## 0.9.10
 
 **Changed**

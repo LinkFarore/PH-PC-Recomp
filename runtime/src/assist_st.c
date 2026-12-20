@@ -815,6 +815,7 @@ static void find_targets(void) {
      * clicked: buttons were stuck in the shop. Now the touch screen's own frame is read from its engine's sprites
      * (the layer render may be of the other engine), and the captured frame keeps those targets) */
     if (gs_mode() == GS_ADVENTURE && (gs_ui_mode() == 16 || gs_ui_mode() == -1)) shop_wares_track();   /* (-1: the counter coming, below) */
+    { void st_rupee_icon(void); if (gs_mode() == GS_ADVENTURE && (gs_ui_mode() == 16 || gs_ui_mode() == 6)) st_rupee_icon(); }   /* (the shop, and the Menu bar's wallet if it is the same) */
     int e = touch_engine();
     static Rect kept[MAX_TG]; static int nkept, kept_frame = -100;
     if (capture_sheet(e) && !capture_sheet(1 - e)) {   /* the captured frame: last frame's buttons stand */
@@ -1225,11 +1226,20 @@ static int junc_at(const Rect *t) {
  * touch screen (DS pixels): the handle sprite (palette 8, x 200-215) sits at y 70 / 86 /
  * 103 / 122, the knob 16 px below; the cord hangs at x 237 from the top. */
 static const int k_notch_y[4] = {70, 86, 103, 122};
+/* The save's hand setting (title screen: a file, Start, Options, Hand Settings). The file screen copies it to
+ * data_0204a110 +0 (0x0204a0f0 in Rev 0 and Rev 1; ov026, the train, reads it there): 1 = left hand. A left-handed
+ * save mirrors the train's touch screen: the lever, the whistle cord and Menu on the left, Route on the right
+ * (Phantom Tracks found it; measured here 2026-12-19: unmirrored, the lever and the cord did nothing, Route opened
+ * the menu bar). The points below are the right-handed ones; MX mirrors them. */
+int assist_st_left_handed(void) { return (rd32(0x0204a0f0u) & 0xFF) == 1; }
+static int g_lh;
+static float MX(float x) { return g_lh ? 255.0f - x : x; }
 static int train_notch(void) {
     int e = touch_engine();
     for (int i = 0; i < 128; i++) {
         const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
         int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0];
+        if (g_lh) x = 256 - x - 32;   /* (the handle is 32 wide: mirrored, its left edge) */
         if ((o[1] & 3) == 2 || (o[5] >> 4) != 8 || x < 200 || x > 215 || y >= 192) continue;
         int best = 0;
         for (int k = 1; k < 4; k++) if (abs(y - k_notch_y[k]) < abs(y - k_notch_y[best])) best = k;
@@ -1341,20 +1351,25 @@ static int train_target(void) {
 }
 static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *keys, u16 dn, int *touch, int *tx, int *ty) {
     int up = (dn & 0x40) != 0, down = (dn & 0x80) != 0, left = (dn & 0x20) != 0, right = (dn & 0x10) != 0;
+    /* the train's own keys and buttons (Settings > Controls > Train keys / Train buttons), when bound */
+    up |= in->tr_fast && !prev->tr_fast; down |= in->tr_slow && !prev->tr_slow;
+    left |= in->tr_left && !prev->tr_left; right |= in->tr_right && !prev->tr_right;
     static int sdir;
     int sd = in->walk_y < -0.6f ? 1 : in->walk_y > 0.6f ? 2 : in->walk_x < -0.6f ? 3 : in->walk_x > 0.6f ? 4 : 0;
     if (sd && sd != sdir) { up |= sd == 1; down |= sd == 2; left |= sd == 3; right |= sd == 4; }
     sdir = sd;
     *keys |= 0xF0;   /* (the D-pad drives the train here) */
+    g_lh = assist_st_left_handed();
     if (g_nscript) return;
     int n = train_notch();
     if ((up || down) && n >= 0) {   /* the lever: one notch */
         int to = n + (down ? 1 : -1);
         if (to >= 0 && to <= 3) {
             float y0 = k_notch_y[n] + 16.0f, y1 = k_notch_y[to] + 16.0f;
-            script_clear(); push(1, 242, y0, 3);
-            for (int k = 1; k <= 8; k++) push(1, 242, y0 + (y1 - y0) * k / 8.0f, 1);
-            push(1, 242, y1, 3); push(0, 242, y1, 3);
+            float lx = MX(242);
+            script_clear(); push(1, lx, y0, 3);
+            for (int k = 1; k <= 8; k++) push(1, lx, y0 + (y1 - y0) * k / 8.0f, 1);
+            push(1, lx, y1, 3); push(0, lx, y1, 3);
         }
         return;
     }
@@ -1366,14 +1381,14 @@ static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *key
         push(1, hx + d, (float)hy, 3); push(0, hx + d, (float)hy, 3);
         return;
     }
-    if (in->roll) {   /* the whistle: the cord pulled down while B is held */
+    if (in->roll || in->tr_whistle) {   /* the whistle: the cord pulled down while B (or the train's whistle key) is held */
         /* (pulled to y 100: the cord's pull, _38_58 +0x33C, is 8 of 8 from y 90; the old 66 gave 5, half a whistle) */
-        if (!g_tr.whistle) { g_tr.whistle = 1; script_clear(); push(1, 237, 24, 2); for (int k = 1; k <= 6; k++) push(1, 237, 24 + k * 12.7f, 1); }
-        else { *touch = 1; *tx = 237; *ty = 100; }
+        if (!g_tr.whistle) { g_tr.whistle = 1; script_clear(); push(1, MX(237), 24, 2); for (int k = 1; k <= 6; k++) push(1, MX(237), 24 + k * 12.7f, 1); }
+        else { *touch = 1; *tx = (int)MX(237); *ty = 100; }
         return;
     }
-    if (g_tr.whistle) { g_tr.whistle = 0; script_clear(); push(0, 237, 100, 3); return; }
-    if (in->action && !prev->action) {   /* the cannon (or the net): at the marked creature, else ahead */
+    if (g_tr.whistle) { g_tr.whistle = 0; script_clear(); push(0, MX(237), 100, 3); return; }
+    if ((in->action && !prev->action) || (in->tr_cannon && !prev->tr_cannon)) {   /* the cannon (or the net): at the marked creature, else ahead */
         float rx, ry;   /* (a rabbit is small: tapped on its body, not where the marker points above it) */
         if (train_target()) {
             u32 a = g_tr.tgt;
@@ -1382,13 +1397,14 @@ static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *key
         } else tap(128, 80);
         return;
     }
-    if (in->menu && !prev->menu) { tap(225, 181); return; }      /* the Menu button */
-    if (in->item && !prev->item) { tap(15, 181); return; }       /* Route: the rail map, to draw a new route */
+    if (in->menu && !prev->menu) { tap(MX(225), 181); return; }      /* the Menu button */
+    if ((in->item && !prev->item) || (in->tr_route && !prev->tr_route)) { tap(MX(15), 181); return; }   /* Route: the rail map, to draw a new route */
     float cm = sqrtf(in->cam_x * in->cam_x + in->cam_y * in->cam_y);
     if (cm > 0.25f) {   /* look round: a drag from the middle of the view */
         if (!g_tr.look) { g_tr.look = 1; g_tr.lx = 128; g_tr.ly = 96; script_clear(); push(1, 128, 96, 2); return; }
         g_tr.lx += in->cam_x * 3.0f; g_tr.ly += in->cam_y * 2.0f;
-        if (g_tr.lx < 40) g_tr.lx = 40; if (g_tr.lx > 210) g_tr.lx = 210; if (g_tr.ly < 30) g_tr.ly = 30; if (g_tr.ly > 150) g_tr.ly = 150;
+        {   float lo = g_lh ? 45 : 40, hi = g_lh ? 215 : 210;   /* (clear of the lever's side) */
+            if (g_tr.lx < lo) g_tr.lx = lo; if (g_tr.lx > hi) g_tr.lx = hi; } if (g_tr.ly < 30) g_tr.ly = 30; if (g_tr.ly > 150) g_tr.ly = 150;
         *touch = 1; *tx = (int)g_tr.lx; *ty = (int)g_tr.ly;
         return;
     }
@@ -1428,7 +1444,10 @@ static int item_frame(const AssistInput *in, const AssistInput *prev, u16 *keys,
     if (in->item) {
         g_aim.frames++;
         float m = sqrtf(in->walk_x * in->walk_x + in->walk_y * in->walk_y);
-        if (m > 0.2f) { g_aim.rx += in->walk_x * 3.0f; g_aim.ry += in->walk_y * 3.0f; }
+        if (m > 0.2f) {   /* (Settings > Gameplay > Aim speed: slow 0.6, normal 1, fast 1.6 times) */
+            extern int g_aim_speed; float k = g_aim_speed == 0 ? 0.6f : g_aim_speed == 2 ? 1.6f : 1.0f;
+            g_aim.rx += in->walk_x * 3.0f * k; g_aim.ry += in->walk_y * 3.0f * k;
+        }
         if (g_aim.rx < 4) g_aim.rx = 4; if (g_aim.rx > 251) g_aim.rx = 251; if (g_aim.ry < 4) g_aim.ry = 4; if (g_aim.ry > 187) g_aim.ry = 187;
         if (g_aim.path && g_aim.frames >= 12) {   /* the pen on Link, then along the reticle's way */
             /* (the boomerang's path starts on Link; the Sand Wand's sand rises where the pen goes, so its line
@@ -2420,6 +2439,10 @@ static void st_camera_planes(void) {
     u32 guards = rd32(fn + 0x1C8), table = rd32(fn + 0x1CC);
     if (guards - 0x02000000u >= 0x400000u || table - 0x02000000u >= 0x400000u) return;
     int wide3d_ext(void); int e = wide3d_ext(); if (e < 0) e = 0;
+    /* (with sun shadows on, things up to a fifth of the picture's width past each side are drawn too: off the picture
+     * the 3D drops them, but their shadows fall into it, and they came and went at the sides as the camera moved,
+     * playtest 2026-12-19 in Castle Town; gl3d.c keeps their polygons for the shadow map) */
+    extern int g_sun_shadows; if (g_sun_shadows) e += (256 + 2 * e) / 5;
     u32 w = 256u + 2u * (u32)e, k = (4096u * 192u + w / 2) / w;
     if (rd32(table + 4) != k || !(rd32(guards + 12) & 1) || !(rd32(guards + 8) & 1)) {
         wr32(table + 4, k); wr32(table, (k * k + 0x800u) >> 12);
@@ -2459,6 +2482,21 @@ static void st_train_speed(void) {
     last = want;
 }
 
+/* No dizziness (Settings > Gameplay, off by default; the Phantom Hourglass port's item 124 for Spirit Tracks). Link's
+ * dizziness meter is a halfword at +0x30 of the object `*0x027E066C` (beside PlayerLinkActor; +4 the land record
+ * 027E0478, +8 Link 027E05CC: checked before writing, so another revision's layout is left alone). Each roll adds 2,
+ * +0x32 waits 15 frames before it drops by 1 a frame, and seven rolls in a row left Link standing dazed with stars for
+ * about 3 s (measured in Aboda: the meter read 0, 2, 2, 4, 4, 6 over five quick rolls). With the setting on it is held
+ * at 0 every frame. Found by diffing memory between rolls. */
+static void st_no_dizzy(void) {
+    extern int g_no_dizzy;
+    static int env = -1; if (env == -1) { const char *e = getenv("PH_NODIZZY"); env = e ? atoi(e) != 0 : -2; }   /* (tests: 0 / 1) */
+    if (env >= 0) g_no_dizzy = env;
+    if (!g_no_dizzy || gs_mode() != GS_ADVENTURE) return;
+    u32 o = rd32(0x027E066Cu);
+    if (o < 0x02000000u || o >= 0x02400000u || rd32(o + 4) != 0x027E0478u || rd32(o + 8) != 0x027E05CCu) return;
+    if ((s16)rd16(o + 0x30) > 0) wr16(o + 0x30, 0);
+}
 void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     {   /* sprites the port hides this frame: Zelda's remark box once the port shows her line (assist.c) */
         extern u32 g_obj_hide[2][4]; void assist_remark_box_hide(void);
@@ -2469,6 +2507,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     { extern int (*g_sun_anchor)(float clip[3]); g_sun_anchor = st_sun_anchor; }
     { extern int (*g_sun_dir)(float clip[3]); g_sun_dir = st_sun_dir; }
     st_train_speed();
+    st_no_dizzy();
     { static int e = -1; if (e < 0) { const char *v = getenv("PH_FLX0"); e = 1; if (v) K_FL_X0 = atoi(v); v = getenv("PH_ZTALKH"); if (v) K_ZTALK_H = (float)atof(v); } }
     /* (the flute's pen and its legend belong to the flute's screen: put away, they go too. They were cleared only
      * where the touch-screen buttons are worked out, which stops once play is back, so the legend stayed: playtest) */
@@ -2503,6 +2542,19 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         else if (nkeep && g_frames - kept_at <= 2 && mode == GS_ADVENTURE && !gs_ui_changing() && ui != 3 && ui != 8 && !*touch)
             { memcpy(g_choice, keep, sizeof keep); g_nchoice = nkeep; }
         else nkeep = 0;
+    }
+    {   /* Answers up: Action held or pressed again and again from the text before them is not an answer. Mashing
+         * Action through a conversation picked the first answer about a second after it showed, while the player was
+         * still mashing (on the DS the answers want a touch, so a mashed button never answers; Phantom Tracks guards
+         * the same). In play, the answers take Action only once it has been left alone for a quarter of a second
+         * after they came up; a player who stops to read and then presses chooses at once. */
+        static int had, armed; static u64 since, last_held;
+        int held = in.action;
+        if (g_nchoice && !had) { since = g_frames; armed = 0; }
+        had = g_nchoice != 0;
+        if (g_nchoice && !armed && g_frames - since >= 15 && g_frames - last_held >= 15) armed = 1;
+        if (g_nchoice && mode == GS_ADVENTURE && !armed) in.action = 0;
+        if (held) last_held = g_frames;
     }
     /* catching a rabbit (UI 17: the train stops, a rabbit hops about a field on the touch screen for a few seconds;
      * on the DS a tap throws the net there): no buttons to choose (the frame's corners and the clock are drawn
@@ -2851,7 +2903,17 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     if (riding) { train_frame(&in, &prev, keys, dn, touch, tx, ty); g_hint = "train"; }
     else g_tr.whistle = g_tr.look = 0;
     /* the field: walking, the action button, the sword */
-    int aiming = field && !nav && !riding && (!*touch || g_aim.on) && item_frame(&in, &prev, keys, touch, tx, ty);
+    /* Item button (Settings > Gameplay): Toggle: a press readies the item and aims as holding it does, the next
+     * press uses it (two quick presses: used at once, ahead). For players who can't hold a button down. */
+    AssistInput iin = in, iprev = prev;
+    {   extern int g_item_toggle; static int tog, tog_prev;
+        if (g_item_toggle) {
+            if (in.item && !prev.item) tog = !tog;
+            if (!field || nav || riding) tog = 0;
+            iprev.item = tog_prev; iin.item = tog; tog_prev = tog;
+        } else tog = tog_prev = 0;
+    }
+    int aiming = field && !nav && !riding && (!*touch || g_aim.on) && item_frame(&iin, &iprev, keys, touch, tx, ty);
     if (!field || nav || riding) { g_aim.on = 0; }
     g_st_prompt_verb = NULL;
     if (rabbit_ui && !*touch && g_nscript == 0) {
@@ -3198,13 +3260,18 @@ const char *assist_st_ware_name(int id) {
 /* the page arrow of the shopkeeper's box (the top screen's sprites: palette 13 under a palette-14/15 box), as on the
  * touch screen's box (assist_st_touch_msgbox) */
 static int shop_page_waiting(void) {
-    int e = 1 - touch_engine();
-    for (int i = 0; i < 128; i++) {
+    /* the game's page arrow at the touch screen's bottom right (palette 13, 16x16). Found by its place, not its tile: the
+     * tile is 552 in Castle Town's shop and 553 in Whittleton's (each room loads its sprites elsewhere), and with 3D on
+     * both screens it is in one engine's sprites every other frame, so it is looked for in both and held for 3 frames
+     * (Whittleton's "You got 10 prize postcards!" showed Buy / Put back instead of Continue: nightly 8) */
+    static u64 seen; static int any;
+    for (int e = 0; e < 2; e++) for (int i = 0; i < 128; i++) {
         const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
-        if ((o[1] & 3) == 2) continue;
-        if ((o[5] >> 4) == 13 && ((o[4] | o[5] << 8) & 0x3FF) == 552) return 1;
+        if ((o[1] & 3) == 2 || (o[1] & 1)) continue;   /* (hidden; affine) */
+        int x = o[2] | (o[3] & 1) << 8, y = o[0];
+        if ((o[5] >> 4) == 13 && (o[1] >> 6) == 0 && (o[3] >> 6) == 1 && x >= 220 && x <= 250 && y >= 160 && y <= 188) { seen = g_frames; any = 1; }
     }
-    return 0;
+    return any && g_frames - seen <= 3;
 }
 /* (g_sv_pick: the ware last picked, its index in the list) */
 static int shop_btn_st(int quit) {   /* the buttons along the bottom: Quit alone, or Quit (left) and Buy (right) */
@@ -3236,6 +3303,39 @@ static int ware_target(int w) {   /* the focus target on ware w */
     for (int i = 0; i < g_ntg; i++) if (g_tg[i].y1 <= 150 && g_sw_x[w] >= g_tg[i].x0 && g_sw_x[w] < g_tg[i].x1 && g_sw_y[w] >= g_tg[i].y0 && g_sw_y[w] < g_tg[i].y1) return i;
     return -1;
 }
+/* The game's rupee for the shop board (single.c rupee()): on the shop screen (UI 16) the wallet at the touch screen's top
+ * left is a 16x16 sprite with a 16x8 one under it, one palette (the rupee), then the digits; measured in Castle Town's
+ * shop (tiles 48 / 52, palette 6, at 0,5 and 0,21). Copied when seen on the touch screen's own frame and kept. */
+u32 g_st_rupee_px[16 * 24]; int g_st_rupee_ok;
+void st_rupee_icon(void) {
+    int e = touch_engine();
+    const u8 *oam = &g_oam[e ? 0x400 : 0];
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &oam[i * 8];
+        if ((o[1] & 3) == 2 || (o[1] & 1) || ((o[1] >> 2) & 3) != 0 || (o[1] >> 6) != 0 || (o[3] >> 6) != 1) continue;   /* (shown, plain, normal, 16x16) */
+        int y = o[0]; if (y >= 192) y -= 256;
+        int x = o[2] | (o[3] & 1) << 8; if (x >= 256) x -= 512;
+        if (x < -4 || x > 24 || y < -4 || y > 24) continue;
+        int pal = o[5] >> 4;
+        for (int j = 0; j < 128; j++) {
+            const u8 *q = &oam[j * 8];
+            if (j == i || (q[1] & 3) == 2 || (q[1] & 1) || (q[1] >> 6) != 1 || (q[3] >> 6) != 0 || (q[5] >> 4) != pal) continue;   /* (16x8) */
+            int qy = q[0]; if (qy >= 192) qy -= 256;
+            int qx = q[2] | (q[3] & 1) << 8; if (qx >= 256) qx -= 512;
+            if (qx != x || qy != y + 16) continue;
+            int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
+            static u32 a[64 * 64], b[64 * 64]; int aw, ah, bw, bh;
+            if (!gpu2d_obj_image(e, i, a, 64, 64, &aw, &ah) || !gpu2d_obj_image(e, j, b, 64, 64, &bw, &bh) || aw != 16 || ah != 16 || bw != 16 || bh != 8) continue;
+            int green = 0, ink = 0;   /* (mostly green: the rupee, not a digit) */
+            for (int k = 0; k < 256; k++) if (a[k] >> 24) { ink++; u32 c = a[k]; int r = (c >> 16) & 255, g = (c >> 8) & 255, bl = c & 255; if (g > r + 30 && g > bl + 30) green++; }
+            if (ink < 20 || green * 3 < ink) continue;
+            memcpy(g_st_rupee_px, a, 16 * 16 * 4); memcpy(g_st_rupee_px + 16 * 16, b, 16 * 8 * 4);
+            g_st_rupee_ok = 1;
+            return;
+        }
+    }
+}
+
 /* The counter coming: as the shopkeeper's talk ends the game turns its camera down onto the counter, and for about a
  * third of a second (measured: 19 frames) shows that view on the touch screen before its shop screen (UI 16) and the
  * wares' own actors are up. The board is shown from its first frame instead, its rows filling as the wares come
