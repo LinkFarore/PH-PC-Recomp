@@ -77,7 +77,8 @@ once on the thing in front. Hold it to aim: Link readies the item, then
   - bow, hook, hammer, bombs, shovel: a yellow reticle appears on the ground at
     the target in front; move it with the stick and let go to fire / use there.
   - bombchus: the game shows the map; the stick draws the bombchu's path from
-    its icon, and letting go sends it (GO! is pressed for you).
+    Link, and letting go sends it (GO! is pressed for you). Let go without
+    drawing and the map goes away.
 Roll cancels aiming.
 
 Blocks and other things Link holds on to: press the action button to take hold

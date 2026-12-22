@@ -353,6 +353,31 @@ static void sha1_hex(const u8 *data, u64 n, char out[41]) {
     for (int b = 0; b < blocks; b++) sha1_block(h, last + 64 * b);
     for (int k = 0; k < 5; k++) snprintf(out + 8 * k, 9, "%08x", h[k]);
 }
+/* the first place in [p, end) where needle (n bytes) starts; on Windows letters match in any case */
+static const char *find_ci(const char *p, const char *end, const char *needle, size_t n) {
+    for (; p + n <= end; p++) {
+        size_t k = 0;
+        for (; k < n; k++) {
+            char a = p[k], b = needle[k];
+#ifdef _WIN32
+            if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32;
+            if (a == '/') a = '\\'; if (b == '/') b = '\\';
+#endif
+            if (a != b) break;
+        }
+        if (k == n) return p;
+    }
+    return NULL;
+}
+/* a string inside single quotes for the shell: each ' becomes '\'' */
+static void sh_quote(char *d, size_t n, const char *s) {
+    size_t k = 0; if (n < 3) { if (n) d[0] = 0; return; }
+    d[k++] = '\'';
+    for (; *s && k + 6 < n; s++) {
+        if (*s == '\'') { memcpy(d + k, "'\\''", 4); k += 4; } else d[k++] = *s;
+    }
+    d[k++] = '\''; d[k] = 0;
+}
 /* the last `lines` lines of a file into f, under a heading */
 static void tail_into(FILE *f, const char *title, const char *path, int lines) {
     const char *base = path, *q;   /* (the file's name only: its folder would name the player) */
@@ -375,28 +400,20 @@ static void tail_into(FILE *f, const char *title, const char *path, int lines) {
     {   /* (the player's home folder, which names them, is written as ~; fwrite: no new imports, which would move the
          * states' memory) */
 #ifdef _WIN32
-        const char *home = getenv("USERPROFILE");
+        const char *home = getenv("USERPROFILE"), *user = getenv("USERNAME");
 #else
-        const char *home = getenv("HOME");
+        const char *home = getenv("HOME"), *user = getenv("USER");
 #endif
-        size_t hl = home ? strlen(home) : 0;
+        /* the home folder becomes "~" and the user's name "(user)" wherever else it shows (another drive, /media/<user>);
+         * Windows' names are matched in any case */
+        size_t hl = home ? strlen(home) : 0, ul = user ? strlen(user) : 0;
         const char *p = buf + k, *end = buf + got;
         while (p < end) {
-            const char *h = NULL;   /* (on Windows any letter case and either slash: the log spells paths both ways) */
-            for (const char *c = p; hl >= 3 && c + hl <= end && !h; c++) {
-                size_t j = 0;
-                for (; j < hl; j++) {
-                    char a = c[j], b = home[j];
-#ifdef _WIN32
-                    if (a >= 'A' && a <= 'Z') a += 32; if (b >= 'A' && b <= 'Z') b += 32;
-                    if (a == '/') a = '\\'; if (b == '/') b = '\\';
-#endif
-                    if (a != b) break;
-                }
-                if (j == hl) h = c;
-            }
-            if (!h) { fwrite(p, 1, (size_t)(end - p), f); break; }
-            fwrite(p, 1, (size_t)(h - p), f); fwrite("~", 1, 1, f); p = h + hl;
+            const char *h = hl >= 3 ? find_ci(p, end, home, hl) : NULL, *u = ul >= 3 ? find_ci(p, end, user, ul) : NULL;
+            const char *m = h && (!u || h <= u) ? h : u;
+            if (!m) { fwrite(p, 1, (size_t)(end - p), f); break; }
+            fwrite(p, 1, (size_t)(m - p), f);
+            if (m == h) { fwrite("~", 1, 1, f); p = h + hl; } else { fwrite("(user)", 1, 6, f); p = u + ul; }
         }
     }
     if (got && buf[got - 1] != '\n') fputc('\n', f);
@@ -438,7 +455,7 @@ int bug_report(char *msg, size_t n) {
     fprintf(f, "%s bug report, %s\n\n", GAME_PRODUCT, when);
     fprintf(f, "Version:   %s\n", ph_version());
     fprintf(f, "ROM:       %.4s revision %d, SHA-1 %s (the ROM itself is never included)\n", code, rev, sha);
-    fprintf(f, "Language:  %s\n", language_ds() == 2 ? "French" : language_ds() == 5 ? "Spanish" : "English");
+    { const char *language_folder(void); fprintf(f, "Language:  %s\n", language_folder()); }
     {   void cpu_name(char *out, size_t n); char cpu[64] = "?"; cpu_name(cpu, sizeof cpu);
         fprintf(f, "System:    %s, %s\n", os, cpu); }
     fprintf(f, "Graphics:  %s\n", gl3d_info());
@@ -459,7 +476,8 @@ int bug_report(char *msg, size_t n) {
     {   char lp[1200]; snprintf(lp, sizeof lp, "%s" GAME_LOG_FILE, exe_dir()); fflush(stderr); tail_into(f, "the program's log", lp, 300); }
     {   char pp[1200]; snprintf(pp, sizeof pp, "%sperf-log.txt", save_dir()); tail_into(f, "frame times", pp, 120); }
     fclose(f);
-    fprintf(stderr, "[report] a bug report: %s\n", path);
+    {   const char *b0 = strrchr(path, '/'), *b1 = strrchr(path, '\\'); if (b1 > b0) b0 = b1;   /* (the name only: the log */
+        fprintf(stderr, "[report] a bug report: %s (next to the save)\n", b0 ? b0 + 1 : path); }   /* goes into reports) */
     /* GitHub's bug form (.github/ISSUE_TEMPLATE/bug_report.yml), its fields filled in by name (blank issues are off
      * there, so the form's own link); the file holds the rest */
     char url[2400] = "https://github.com/" GAME_REPO "/issues/new?template=bug_report.yml&title=", fld[600];
@@ -478,11 +496,9 @@ int bug_report(char *msg, size_t n) {
         if (!getenv("PH_NO_BROWSER")) ShellExecuteA(NULL, "open", url, NULL, NULL, SW_SHOWNORMAL); }
 #else
     if (!getenv("PH_NO_BROWSER")) {
-        char cmd[3000]; snprintf(cmd, sizeof cmd, "xdg-open '%s' >/dev/null 2>&1 &", url); if (system(cmd)) {}
-        {   char dq[2400]; size_t n = 0; const char *sd = save_dir()[0] ? save_dir() : ".";   /* (a ' in the folder's name: '\'') */
-            for (const char *c = sd; *c && n + 5 < sizeof dq; c++) { if (*c == '\'') { memcpy(dq + n, "'\\''", 4); n += 4; } else dq[n++] = *c; }
-            dq[n] = 0;
-            snprintf(cmd, sizeof cmd, "xdg-open '%s' >/dev/null 2>&1 &", dq); if (system(cmd)) {} }
+        char cmd[3200], q[2600];   /* (quoted for the shell: a folder may be named with ' or ;) */
+        sh_quote(q, sizeof q, url); snprintf(cmd, sizeof cmd, "xdg-open %s >/dev/null 2>&1 &", q); if (system(cmd)) {}
+        sh_quote(q, sizeof q, save_dir()[0] ? save_dir() : "."); snprintf(cmd, sizeof cmd, "xdg-open %s >/dev/null 2>&1 &", q); if (system(cmd)) {}
     }
 #endif
     const char *b = strrchr(path, '/'), *b2 = strrchr(path, '\\'); if (b2 > b) b = b2;

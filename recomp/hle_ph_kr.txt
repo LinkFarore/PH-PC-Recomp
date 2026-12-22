@@ -1,0 +1,21 @@
+# Phantom Hourglass (kr): the hooks of hle.txt moved to this release by aligning each module's functions
+# (tools: TECHNICAL.md, "Other releases") and checked by their first four instruction words in both ROMs.
+main:0200d290 wrap     hle_os_save_context   # USA 0200dd04
+main:0200d2dc replace  hle_os_load_context   # USA 0200dd50
+main:0200cb70 wrap     hle_os_create_thread   # USA 0200d5e4
+ov000:0208b0e8 wrap hle_map_view_bounds   # USA 0208a404
+itcm:01ffb8b0 wrap hle_screen_to_world   # USA 01ffb7ec
+ov004:02101c0c wrap hle_load_dest   # USA 02100bec
+main:0202d4c0 wrap hle_load_file   # USA 0202d3b8
+main:020376d4 wrap hle_bmg_load   # USA 020372ac
+main:0203763c wrap hle_bmg_entry   # USA 02037214
+ov000:0209e1c8 wrap hle_sea_camera   # USA 0209d504
+ov009:02113f94 wrap hle_adv_update   # USA 02112f74
+main:0203b640 wrap hle_msg_step   # USA 0203b220
+ov000:02087d24 wrap hle_camera_update   # USA 02087040
+ov000:02087d54 wrap hle_camera_planes   # USA 02087070
+ov000:020b1990 wrap hle_sword_touch   # USA 020b0aac
+ov000:020b2154 wrap hle_roll_touch   # USA 020b1270
+ov000:020b11ac wrap hle_touch_angle   # USA 020b02c8
+ov000:020b11d0 wrap hle_touch_speed   # USA 020b02ec
+main:02029830 wrap hle_canvas_draw_char   # USA 020296e0

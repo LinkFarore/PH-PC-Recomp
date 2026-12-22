@@ -9,6 +9,7 @@
 #include <unistd.h>
 #endif
 #include "rt.h"
+#include "region.h"
 #include "settings.h"
 
 #define MAX_SET 256   /* (was 64: with the key and button bindings a full file reached it and new settings were dropped) */
@@ -42,8 +43,9 @@ void settings_load(void) {
     extern int g_control;
     if (g_loaded) return;
     g_loaded = 1;
-    if (g_control) return;
-    snprintf(g_path, sizeof g_path, "%ssettings.ini", exe_dir());
+    if (g_control && !getenv("PH_CONTROL_SETTINGS")) return;   /* (tests: PH_CONTROL_SETTINGS=FILE reads a player's settings, read only) */
+    if (g_control) snprintf(g_path, sizeof g_path, "%s", getenv("PH_CONTROL_SETTINGS"));
+    else snprintf(g_path, sizeof g_path, "%ssettings.ini", exe_dir());
     FILE *f = fopen(g_path, "r");
     if (!f) return;
     char line[700];
@@ -92,32 +94,45 @@ void setting_set_int(const char *key, int v) { char b[16]; snprintf(b, sizeof b,
  * language setting (user settings at 027FFC80 +0x64, bits 0-2: 1 English, 2 French, 5 Spanish), which main.c sets
  * at boot. Settings > Gameplay > Language (0 automatic: the computer's own language; 1 English, 2 French,
  * 3 Spanish); it takes effect the next time the game starts. PH_LANGUAGE (the same numbers) for test runs. */
-int g_language_boot = -1;   /* 0 Automatic, 1 English, 2 French, 3 Spanish: the one this run started with */
-static const char k_lang_keys[4][10] = {"Automatic", "English", "French", "Spanish"};
-const char *language_setting_name(int i) { return k_lang_keys[i & 3]; }
+int g_language_boot = -1;   /* 0 Automatic, 1 English, 2 French, 3 Spanish (4 German, 5 Italian: Europe): this run's */
+static const char k_lang_keys[6][10] = {"Automatic", "English", "French", "Spanish", "German", "Italian"};
+int language_count(void) {   /* the choices (with Automatic): the European cartridge adds German and Italian */
+#ifdef PH_EUR
+    return 6;
+#elif defined(PH_JP) || defined(PH_KR)
+    return 1;   /* (one language on the cartridge: the row isn't shown) */
+#else
+    return 4;
+#endif
+}
+/* the settings.ini key: Europe keeps its own (German and Italian, which a USA program would turn back into English) */
+const char *language_key(void) { return RGN("language", "language_eur", "language", "language"); }
+const char *language_setting_name(int i) { return k_lang_keys[i >= 0 && i < language_count() ? i : 1]; }
 static int language_parse(const char *v) {   /* a name (settings.ini) or a number (tests: PH_LANGUAGE=2) */
     if (!v || !*v) return -1;
-    if (*v >= '0' && *v <= '3' && !v[1]) return *v - '0';
-    for (int i = 0; i < 4; i++) if (!strcmp(v, k_lang_keys[i])) return i;
+    if (*v >= '0' && *v < '0' + language_count() && !v[1]) return *v - '0';
+    for (int i = 0; i < language_count(); i++) if (!strcmp(v, k_lang_keys[i])) return i;
     return -1;
 }
 int language_choice(void) {
     int v = language_parse(getenv("PH_LANGUAGE"));
-    if (v < 0) v = language_parse(setting_get("language", "English"));
+    if (v < 0) v = language_parse(setting_get(language_key(), "English"));
     return v < 0 ? 1 : v;
 }
-int os_language(void) {   /* 1 English, 2 French, 3 Spanish, by the computer's language */
+int os_language(void) {   /* 1 English, 2 French, 3 Spanish (4 German, 5 Italian), by the computer's language */
 #ifdef _WIN32
     typedef unsigned short (WINAPI *Fn)(void);
     HMODULE k = GetModuleHandleA("kernel32.dll");
     Fn fn = k ? (Fn)(void *)GetProcAddress(k, "GetUserDefaultUILanguage") : NULL;
     int id = fn ? (fn() & 0x3FF) : 0x09;
+    if (language_count() > 4 && (id == 0x07 || id == 0x10)) return id == 0x07 ? 4 : 5;
     return id == 0x0C ? 2 : id == 0x0A ? 3 : 1;
 #else
     const char *k[] = {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"};
     for (int i = 0; i < 4; i++) {
         const char *v = getenv(k[i]);
         if (!v || !*v || !strcmp(v, "C") || !strcmp(v, "POSIX")) continue;
+        if (language_count() > 4 && (!strncmp(v, "de", 2) || !strncmp(v, "it", 2))) return v[0] == 'd' ? 4 : 5;
         return !strncmp(v, "fr", 2) ? 2 : !strncmp(v, "es", 2) ? 3 : 1;
     }
     return 1;
@@ -126,7 +141,16 @@ int os_language(void) {   /* 1 English, 2 French, 3 Spanish, by the computer's l
 int language_ds(void) {   /* the DS's language number for the boot (and the menu's "after restart") */
     if (g_language_boot < 0) g_language_boot = language_choice();
     int c = g_language_boot ? g_language_boot : os_language();
-    return c == 2 ? 2 : c == 3 ? 5 : 1;
+    return c == 2 ? 2 : c == 3 ? 5 : c == 4 ? 3 : c == 5 ? 4 : 1;   /* (the DS's numbers: 3 German, 4 Italian) */
+}
+const char *language_folder(void) {   /* the cartridge's folder for the game's language (English/Message/... and so on) */
+#if defined(PH_JP)
+    return "Japanese";   /* (the Japanese and Korean cartridges carry one language each) */
+#elif defined(PH_KR)
+    return "Korean";
+#endif
+    int l = language_ds();
+    return l == 2 ? "French" : l == 5 ? "Spanish" : l == 3 ? "German" : l == 4 ? "Italian" : "English";
 }
 
 /* Spirit Tracks' item button (Settings > Gameplay): hold to aim (0) or a press to ready it and the next to use it

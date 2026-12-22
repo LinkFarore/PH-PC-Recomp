@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# The release zips: the Windows build (build/win) and the Linux build (build/native), each with the player's
-# documents and the licences.
+# The release zips: the Windows builds (build/win, win-eur, win-jp) and the Linux builds (build/native, native-eur,
+# native-jp), each with the player's documents and the licences. One program per release of the game: ph-native (USA),
+# ph-native-eur (Europe), ph-native-jp (Japan); each hands another release's game file to the program that plays it.
 #   tools/package_release.sh            -> dist/release/Phantom-Hourglass-PC-v<VERSION>-windows-x64.zip
 #                                          dist/release/Phantom-Hourglass-PC-v<VERSION>-linux-x64.zip
+#                                          dist/release/Phantom-Hourglass-PC-v<VERSION>-linux-x64.tar.gz (the same files)
+# Each holds recomplauncher.json at its top (RecompLauncher reads it from the release: how to set the game up and
+# start it; https://recomplauncher.com). RecompLauncher takes the .tar.gz on Linux.
 # Never put a ROM, BIOS, save, state or anything from build/ other than the program in it.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,8 +14,10 @@ VER=$(tr -d ' \r\n' < "$HERE/VERSION")
 NAME="Phantom-Hourglass-PC-v$VER"
 OUT="$HERE/dist/release"; STAGE="$OUT/$NAME"
 rm -rf "$STAGE"; mkdir -p "$STAGE/licenses"
-for f in ph-native.exe SDL2.dll; do cp "$HERE/build/win/$f" "$STAGE/"; done
+cp "$HERE/build/win/ph-native.exe" "$HERE/build/win/SDL2.dll" "$STAGE/"
+for r in eur jp; do cp "$HERE/build/win-$r/ph-native-$r.exe" "$STAGE/"; done
 cp "$HERE/docs/CONTROLS.txt" "$STAGE/"
+cp "$HERE/recomplauncher.json" "$STAGE/"
 cp "$HERE/LICENSE" "$STAGE/LICENSE.txt"
 cp "$HERE/THIRD-PARTY.md" "$STAGE/licenses/THIRD-PARTY.md"
 cp "$HERE/runtime/third_party/hqx/COPYING" "$STAGE/licenses/hqx-LGPL-2.1.txt"
@@ -22,11 +28,16 @@ cat > "$STAGE/README.txt" <<TXT
 Phantom Hourglass PC Recomp $VER
 ================================
 
-A native PC port of The Legend of Zelda: Phantom Hourglass (Nintendo DS, USA).
+A native PC port of The Legend of Zelda: Phantom Hourglass (Nintendo DS): the USA, European
+and Japanese releases.
 
-You need your own copy of the game: your dump of the USA cartridge (.nds) and the DS
-BIOS files bios7.bin and bios9.bin from your own DS. Nothing of the game comes with this
-program, and this program is not made or endorsed by Nintendo.
+You need your own copy of the game: your dump of the cartridge (.nds) and the DS BIOS files
+bios7.bin and bios9.bin from your own DS. Nothing of the game comes with this program, and
+this program is not made or endorsed by Nintendo.
+
+There is one program for each release: ph-native (USA), ph-native-eur (Europe: English,
+French, German, Italian, Spanish) and ph-native-jp (Japan). Start whichever you like: the
+one that plays your game file takes over. The Korean release isn't supported yet.
 
 1. Put the .nds file and bios7.bin / bios9.bin next to ph-native.exe (or in the folder
    above it, or in a BIOS folder). Or skip this: the game asks for each file once.
@@ -58,7 +69,9 @@ ls -la "$OUT/$NAME-windows-x64.zip"
 LNAME="$NAME-linux"; LSTAGE="$OUT/$LNAME"
 rm -rf "$LSTAGE"; mkdir -p "$LSTAGE/licenses"
 strip --strip-all -o "$LSTAGE/ph-native" "$HERE/build/native/ph-native"; chmod 755 "$LSTAGE/ph-native"
+for r in eur jp; do strip --strip-all -o "$LSTAGE/ph-native-$r" "$HERE/build/native-$r/ph-native-$r"; chmod 755 "$LSTAGE/ph-native-$r"; done
 cp "$HERE/docs/CONTROLS.txt" "$LSTAGE/"
+cp "$HERE/recomplauncher.json" "$LSTAGE/"
 cp "$HERE/LICENSE" "$LSTAGE/LICENSE.txt"
 cp "$HERE/THIRD-PARTY.md" "$LSTAGE/licenses/THIRD-PARTY.md"
 cp "$HERE/runtime/third_party/hqx/COPYING" "$LSTAGE/licenses/hqx-LGPL-2.1.txt"
@@ -68,11 +81,16 @@ cat > "$LSTAGE/README.txt" <<TXT
 Phantom Hourglass PC Recomp $VER (Linux, 64-bit)
 ================================================
 
-A native PC port of The Legend of Zelda: Phantom Hourglass (Nintendo DS, USA).
+A native PC port of The Legend of Zelda: Phantom Hourglass (Nintendo DS): the USA, European
+and Japanese releases.
 
-You need your own copy of the game: your dump of the USA cartridge (.nds) and the DS
-BIOS files bios7.bin and bios9.bin from your own DS. Nothing of the game comes with this
-program, and this program is not made or endorsed by Nintendo.
+You need your own copy of the game: your dump of the cartridge (.nds) and the DS BIOS files
+bios7.bin and bios9.bin from your own DS. Nothing of the game comes with this program, and
+this program is not made or endorsed by Nintendo.
+
+There is one program for each release: ph-native (USA), ph-native-eur (Europe: English,
+French, German, Italian, Spanish) and ph-native-jp (Japan). Start whichever you like: the
+one that plays your game file takes over. The Korean release isn't supported yet.
 
 What your system needs: a 64-bit Linux with glibc 2.38 or newer (Ubuntu 24.04, Fedora 39,
 Debian 13, Arch or later) and SDL2, which most desktops already have. If the game doesn't
@@ -93,7 +111,8 @@ All the controls: CONTROLS.txt.  Your save: PhantomHourglass.sav (next to the pr
 Problems: run ./run-self-test.sh, then report it at
 https://github.com/LinkFarore/PH-PC-Recomp/issues with the selftest folder.
 Updates: download the new zip from https://github.com/LinkFarore/PH-PC-Recomp/releases and
-replace ph-native (your save, settings and states stay where they are).
+replace the programs
+(your save, settings and states stay where they are).
 
 Licence: GPL-2.0-or-later (LICENSE.txt); other parts: licenses/. Source code:
 https://github.com/LinkFarore/PH-PC-Recomp
@@ -112,3 +131,7 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
 print("wrote", out)
 PY
 ls -la "$OUT/$NAME-linux-x64.zip"
+# the same folder as a tarball (RecompLauncher installs Linux builds from a .tar.gz): files at its top, as in the zip
+rm -f "$NAME-linux-x64.tar.gz"
+tar -C "$LNAME" --owner=0 --group=0 --numeric-owner --sort=name -czf "$NAME-linux-x64.tar.gz" .
+ls -la "$OUT/$NAME-linux-x64.tar.gz"

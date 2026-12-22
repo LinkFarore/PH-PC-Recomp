@@ -4,6 +4,7 @@
  *   ph-native <rom.nds> <bios7.bin> [--frames N] [--log N] [--dump DIR]
  */
 #include "game_names.h"
+#include "region.h"
 #include <signal.h>
 #include <setjmp.h>
 #include <stdarg.h>
@@ -401,7 +402,7 @@ int main(int argc, char **argv) {
     g_rom = malloc(g_rom_size);
     if (fread(g_rom, 1, g_rom_size, f) != g_rom_size) { perror("read rom"); return 1; }
     fclose(f);
-    g_game_ph = g_rom_size >= 0x10 && !memcmp(g_rom + 0xC, "AZEE", 4);
+    g_game_ph = g_rom_size >= 0x10 && !memcmp(g_rom + 0xC, PH_GAME_CODE, 4);   /* (region.h: AZEE, or AZEP in the European program) */
     if (g_rom_size >= 0x20 && !memcmp(g_rom + 0xC, g_gen_game_code, 4) && g_rom[0x1E] != (u8)g_gen_rom_version) {
         /* the same game, the other revision: its own program, if it's here (Spirit Tracks: launcher.c) */
         int launcher_handoff(int rev, int argc, char **argv);

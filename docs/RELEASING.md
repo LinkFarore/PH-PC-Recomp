@@ -1,6 +1,7 @@
 # Making a release
 
-The program is published as two zips, the Windows build and the Linux build. Each contains
+The program is published as two zips, the Windows build and the Linux build (and the Linux
+files once more as a `.tar.gz`, for RecompLauncher). Each contains
 code translated from the game (like other recompilation ports), never the ROM, the BIOS, or
 anything else read from them at run time; players bring their own.
 
@@ -39,9 +40,18 @@ there before building.
    PH_PORT=<wine wrapper> python3 tools/harness/playthrough.py --out out/pt-wine
    ```
    and run the Windows exe's self-test (`ph-native.exe --selftest`) under Wine or Windows.
-3. `tools/package_release.sh` writes `dist/release/Phantom-Hourglass-PC-v<version>-windows-x64.zip`
+   The European and Japanese programs come from your own dumps of those cartridges:
+   ```
+   PH_REL=eur ./build.sh third_party/ph && PH_REL=eur ./build_win.sh <decomp> <SDL2 mingw dir>
+   PH_REL=jp  ./build.sh third_party/ph && PH_REL=jp  ./build_win.sh <decomp> <SDL2 mingw dir>
+   ```
+   (`build/native-eur`, `build/native-jp`, `build/win-eur`, `build/win-jp`; BUILDING.md has how each
+   dump is set up in the decomp checkout). Each zip holds all three programs.
+3. `tools/package_release.sh` (it needs all six programs built) writes `dist/release/Phantom-Hourglass-PC-v<version>-windows-x64.zip`
    and `...-linux-x64.zip` (the Linux build, stripped, from `build/native`). The Windows name must
-   end in `-windows-x64.zip`: the updater looks for that. Attach both zips to the release. The
+   end in `-windows-x64.zip`: the updater looks for that. It also writes `...-linux-x64.tar.gz` (the
+   Linux files again, for RecompLauncher, which takes a tarball on Linux). Attach all three to the
+   release. Each holds `recomplauncher.json` (copied from the repo's top folder) next to the program. The
    Linux program needs the glibc of the machine it was built on or newer (built on Ubuntu 24.04:
    2.38); say so in the notes if that changes.
 4. GitHub > Releases > **Draft a new release**: tag `v<version>` (the updater compares the

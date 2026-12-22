@@ -5,7 +5,10 @@
 #   powershell -ExecutionPolicy Bypass -File BUILD-WINDOWS.ps1 [-Rom "path\to\game.nds"] [-Work C:\PHBuild]
 #
 # It finds your ROM (next to this folder, in a roms\ folder, or asks), checks it is the
-# USA release, translates the game's code to C and compiles dist\ph-native-win\.
+# USA, European or Japanese release, translates the game's code to C and compiles dist\ph-native-win\
+# (ph-native.exe for USA, ph-native-eur.exe for Europe, ph-native-jp.exe for Japan; they can sit in the same
+# folder). A raw dump of a card is partly encrypted: put your bios7.bin next to the ROM (or in the folder
+# above) and it is decrypted while it is read.
 # Nothing made from the game is downloaded or uploaded; the result is for you only.
 param(
     [string]$Rom = "",
@@ -41,6 +44,10 @@ function Unzip($zip, $dest) {
     Move-Item "$dest.part" $dest -Force
 }
 function Sha1($p) { (Get-FileHash -Algorithm SHA1 -LiteralPath $p).Hash.ToLower() }
+function GameCode($p) {   # the header's game code: AZEE USA, AZEP Europe
+    $fs = [IO.File]::OpenRead($p); try { $b = New-Object byte[] 16; [void]$fs.Read($b, 0, 16) } finally { $fs.Close() }
+    [Text.Encoding]::ASCII.GetString($b, 12, 4)
+}
 
 try {
     if ($Work -match " ") { Fail "The work folder can't have spaces in its path (the compiler's tools don't like them): $Work" }
@@ -54,17 +61,23 @@ try {
             if (Test-Path $d) { $cands += Get-ChildItem -LiteralPath $d -Filter *.nds -File -ErrorAction SilentlyContinue }
         }
         foreach ($c in $cands) { if ($c.Length -eq 67108864 -and (Sha1 $c.FullName) -eq $UsaSha1) { $Rom = $c.FullName; break } }
+        if (-not $Rom) { foreach ($c in $cands) { if (@("AZEP", "AZEJ") -contains (GameCode $c.FullName)) { $Rom = $c.FullName; break } } }
     }
     if (-not $Rom) {
         Add-Type -AssemblyName System.Windows.Forms
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = "Your Phantom Hourglass (USA) ROM"
+        $dlg.Title = "Your Phantom Hourglass ROM (USA, Europe or Japan)"
         $dlg.Filter = "DS ROM (*.nds)|*.nds"
         if ($dlg.ShowDialog() -ne "OK") { Fail "No ROM chosen." }
         $Rom = $dlg.FileName
     }
-    if ((Sha1 $Rom) -ne $UsaSha1) { Fail "That isn't the Phantom Hourglass (USA) ROM this port is made for:`n$Rom`nDump your own cartridge of the USA release and try again." }
-    Write-Host "   $Rom"
+    $Rel = "usa"; $Suf = ""
+    $Code = GameCode $Rom
+    if ($Code -eq "AZEK") { Fail "The Korean release isn't supported yet (it boots, but the port's controls and screens don't know its memory yet)." }
+    if ($Code -eq "AZEP") { $Rel = "eur"; $Suf = "-eur" }   # Europe / Japan: checked once it is read (step 5)
+    elseif ($Code -eq "AZEJ") { $Rel = "jp"; $Suf = "-jp" }
+    elseif ((Sha1 $Rom) -ne $UsaSha1) { Fail "That isn't a Phantom Hourglass ROM this port is made for:`n$Rom`nDump your own cartridge (USA, Europe or Japan) and try again." }
+    Write-Host "   $Rom ($Rel)"
 
     Say "2/7" "Python $PyVersion (portable)"
     $Py = "$Work\python\python.exe"
@@ -97,9 +110,34 @@ try {
     Unzip "$Work\dl\decomp.zip" "$Work\decomp-src"
     $Decomp = (Get-ChildItem -Path "$Work\decomp-src" -Directory | Select-Object -First 1).FullName
     Fetch "https://github.com/AetiasHax/ds-decomp/releases/download/$DsdVersion/dsd-windows-x86_64.exe" "$Work\dl\dsd.exe"
-    if (-not (Test-Path "$Decomp\extract\usa\config.yaml")) {
-        & "$Work\dl\dsd.exe" rom extract --rom $Rom --output-path "$Decomp\extract\usa"
-        if ($LASTEXITCODE -ne 0) { Fail "Extracting the ROM failed." }
+    if (-not (Test-Path "$Decomp\extract\$Rel\config.yaml")) {
+        $RomDir = Split-Path -Parent $Rom; $Bios7 = $null
+        foreach ($b in @("$RomDir\bios7.bin", "$RomDir\..\bios7.bin", "$RomDir\BIOS\bios7.bin", "$RomDir\..\BIOS\bios7.bin")) {
+            if ((Test-Path -LiteralPath $b) -and (Get-Item -LiteralPath $b).Length -eq 16384) { $Bios7 = $b; break }
+        }
+        if ($Bios7) { & "$Work\dl\dsd.exe" rom extract --rom $Rom --output-path "$Decomp\extract\$Rel" --arm7-bios $Bios7 }
+        else { & "$Work\dl\dsd.exe" rom extract --rom $Rom --output-path "$Decomp\extract\$Rel" }
+        if ($LASTEXITCODE -ne 0) { Fail "Extracting the ROM failed. If it says it is encrypted, put your bios7.bin next to the ROM and run this again." }
+    }
+    if ($Rel -eq "jp") {   # no decomp config for Japan: dsd makes one from the ROM (the port's hook list was made against it)
+        if (Test-Path "$Decomp\config\jp") { Remove-Item -Recurse -Force "$Decomp\config\jp" }
+        & "$Work\dl\dsd.exe" init -r "$Decomp\extract\jp\config.yaml" -o "$Decomp\config\jp" -b "$Decomp\build\jp" | Out-Null
+        if ($LASTEXITCODE -ne 0) { Fail "Reading the game's code failed." }
+        & $Py "$Here\tools\release_check.py" $Decomp jp
+        if ($LASTEXITCODE -ne 0) { Remove-Item -Recurse -Force "$Decomp\extract" -ErrorAction SilentlyContinue; Fail "That isn't the Phantom Hourglass (Japan) ROM this port is made for: its code differs from the release the port knows." }
+    }
+    if ($Rel -eq "eur") {   # every code module must be the European release's (dsd's own check, on what was just read)
+        $Chk = "$Decomp\build\eur\build"
+        if (Test-Path $Chk) { Remove-Item -Recurse -Force $Chk }
+        New-Item -ItemType Directory -Force -Path $Chk | Out-Null
+        foreach ($f in @("arm9", "itcm", "dtcm")) { Copy-Item "$Decomp\extract\eur\arm9\$f.bin" "$Chk\$f.bin" }
+        Get-ChildItem "$Decomp\extract\eur\arm9_overlays\ov*.bin" | ForEach-Object { Copy-Item $_.FullName "$Chk\arm9_$($_.Name)" }
+        Push-Location $Decomp
+        & "$Work\dl\dsd.exe" check modules -c config/eur/arm9/config.yaml -f | Out-Null
+        $okm = $LASTEXITCODE -eq 0
+        Pop-Location
+        Remove-Item -Recurse -Force $Chk
+        if (-not $okm) { Remove-Item -Recurse -Force "$Decomp\extract" -ErrorAction SilentlyContinue; Fail "That isn't the Phantom Hourglass (Europe) ROM this port is made for: its code differs from the European release." }
     }
 
     Say "6/7" "translating the game's code to C"
@@ -109,25 +147,25 @@ try {
     Copy-Item -Recurse "$Here\runtime", "$Here\recomp" $Src
     New-Item -ItemType Directory -Force -Path "$Src\tools" | Out-Null
     Copy-Item "$Here\tools\arm7prof.py" "$Src\tools\"   # (recomp\arm7gen.py reads it: the ARM7's compiled blocks)
-    & $Py "$Src\recomp\recomp.py" $Decomp --out "$Work\gen"
+    & $Py "$Src\recomp\recomp.py" $Decomp --version $Rel --out "$Work\gen$Suf"
     if ($LASTEXITCODE -ne 0) { Fail "The translator failed." }
 
     Say "7/7" "compiling (several minutes; uses every core)"
-    $B = "$Work\build"
+    $B = "$Work\build$Suf"; $Exe = "ph-native$Suf.exe"; $Def = ""; if ($Rel -eq "eur") { $Def = "-DPH_EUR" } elseif ($Rel -eq "jp") { $Def = "-DPH_JP" }
     New-Item -ItemType Directory -Force -Path $B | Out-Null
     $W = $Work -replace '\\', '/'
     $SdlF = $Sdl -replace '\\', '/'
     $mk = @"
 CC := gcc
-GEN := $W/gen
+GEN := $W/gen$Suf
 RT := $W/src/runtime/src
 GOBJS := `$(patsubst `$(GEN)/%.c,gen_%.o,`$(wildcard `$(GEN)/*.c))
 ROBJS := `$(patsubst `$(RT)/%.c,rt_%.o,`$(wildcard `$(RT)/*.c))
 INC := -I$W/src/runtime/include -I$SdlF/include
 GFLAGS := -std=gnu17 -fpermissive -O1 -fno-stack-protector -w -fno-strict-aliasing `$(INC)
-RFLAGS := -std=gnu17 -fpermissive -O2 -fno-stack-protector -fno-reorder-functions -fno-reorder-blocks-and-partition -w -fno-strict-aliasing -DPH_SDL -DPH_DLG_FILE=\"$W/src/runtime/data/dialogue.txt\" `$(INC)
+RFLAGS := -std=gnu17 -fpermissive -O2 -fno-stack-protector -fno-reorder-functions -fno-reorder-blocks-and-partition -w -fno-strict-aliasing -DPH_SDL $Def -DPH_DLG_FILE=\"$W/src/runtime/data/dialogue.txt\" `$(INC)
 include $W/src/runtime/link_order.mk
-ph-native.exe: `$(LINKOBJS)
+${Exe}: `$(LINKOBJS)
 	`$(CC) -o `$@ `$^ -L$SdlF/lib -lSDL2 -lcomdlg32 -lwinhttp -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -Wl,--stack,16777216 -Wl,--disable-dynamicbase,--disable-high-entropy-va -s
 gen_%.o: `$(GEN)/%.c
 	`$(CC) `$(GFLAGS) -c `$< -o `$@
@@ -145,13 +183,13 @@ rt_dialogue.o: $W/src/runtime/data/dialogue.txt
 
     $Out = "$Here\dist\ph-native-win"
     New-Item -ItemType Directory -Force -Path $Out | Out-Null
-    Copy-Item "$B\ph-native.exe", "$Sdl\bin\SDL2.dll" $Out -Force
+    Copy-Item "$B\$Exe", "$Sdl\bin\SDL2.dll" $Out -Force
     Remove-Item "$Out\unicorn.dll" -ErrorAction SilentlyContinue   # (no longer needed since 0.9.7)
     Copy-Item "$Here\docs\CONTROLS.txt" $Out -Force -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force "$Decomp\extract" -ErrorAction SilentlyContinue   # the files from your ROM
     Write-Host ""
     Write-Host "Done: $Out" -ForegroundColor Green
-    Write-Host "Put your bios7.bin / bios9.bin next to it (or it asks on first start), then double-click ph-native.exe."
+    Write-Host "Put your bios7.bin / bios9.bin next to it (or it asks on first start), then double-click $Exe."
     Write-Host "This build contains code translated from your copy of the game: it's for you only. Don't share it."
     Read-Host "Press Enter to close"
 } catch {

@@ -10,5 +10,6 @@ int tf_has_char(u32 code);
 int tf_prepare(const u32 *src, int sw, int cx, int cy, int cw, int ch, const u32 **clean, const TfPlaced **out);
 void tf_draw(u32 *dst, int dw, int dh, int pitch, float k, const TfPlaced *p, int n);
 void tf_reset(void);
+void tf_state_loaded(void);   /* (the place cache forgotten after a state load) */
 int tf_letter(u32 code, float em, float mx, float by, int *x0, int *y0, int *w, int *h, const u8 **cov);
 extern float g_tf_em, g_tf_base;

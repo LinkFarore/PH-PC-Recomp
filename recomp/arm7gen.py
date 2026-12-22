@@ -38,7 +38,12 @@ def generate(root: Path, version: str, game: str, out: Path):
     lay = HERE / f"arm7_layout_{game[:3].lower()}.txt"
     binp = root / "extract" / version / "arm7" / "arm7.bin"
     blocks = []
-    if lst.exists() and lay.exists() and binp.exists():
+    # the block list was made from one ARM7 program: Phantom Hourglass's USA, Europe and Japan carry the same one; Korea's
+    # differs, and there the ARM7 runs on the interpreter alone (the list's addresses would be wrong in its code)
+    import hashlib
+    same = game[:3].lower() != "aze" or not binp.exists() or \
+        hashlib.sha1(binp.read_bytes()).hexdigest() == "82ff8cec3f86e4dcdf3891893d0f3ad653d17269"
+    if same and lst.exists() and lay.exists() and binp.exists():
         code = Code(binp.read_bytes(), load_layout(lay))
         for line in lst.read_text().splitlines():
             w = line.split("#")[0].split()

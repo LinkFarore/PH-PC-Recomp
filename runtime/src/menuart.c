@@ -22,7 +22,9 @@ typedef struct { const char *file; const char *member; int cell; short cx, cy, c
                  short ex0, ex1, ey0, ey1;   /* ex1 > 0: a baked word painted out (each row blended across) */
                  const char *scr;            /* a screen or cell set whose name isn't the member's (NULL: the member's) */
                  const char *pal;            /* a palette whose name isn't the member's (NULL: the member's) */
-                 short oam1; } ArtSrc;       /* > 0: only that sprite of the cell (1 = its first), e.g. an icon on a board */
+                 short oam1;                 /* > 0: only that sprite of the cell (1 = its first), e.g. an icon on a board */
+                 short fix; } ArtSrc;        /* 1: its top border made from its bottom one, flipped (a board framed on three
+                                              * sides); 2: its left border from its right one (a panel with a badge there) */
 #define OPT "English/Menu/UI_sub/option.bin", "option"
 #define FSEL "English/Menu/UI_sub/fileselect.bin", "fileselect"
 /* Phantom Hourglass: its own file screen and Options screen (green parchment, wooden planks, the green arrows, the
@@ -31,7 +33,7 @@ static const ArtSrc k_ph[MA_N] = {
     [MA_BACKDROP]  = {"Menu/Bg/woodBg.bin", "woodBg", -1, 0, 192, 8, 8},               /* one 8x8 of the wood screen's waves, tiled */
     [MA_BOARD]     = {"Menu/Bg/fileselectBg.bin", "fileselectBg", -1, 0, 0, 256, 192},  /* stretched whole: no seams */
     [MA_HEADER]    = {OPT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 101, 5, 26},    /* the "Options" plank, its word painted out */
-    [MA_TAB]       = {OPT, 9, 0, 0, 0, 0, 0, 4, 4, 4, 5, 0, 0, 0, 0, 18, 61, 4, 27},     /* a plank ("Fast") */
+    [MA_TAB]       = {FSEL, 36, 0, 0, 0, 0, 0, 6, 9, 6, 9, 0, 0, 0, 0, 32, 127, 9, 29},  /* the teal button too (all pages alike) */
     [MA_TAB_SEL]   = {FSEL, 36, 0, 0, 0, 0, 0, 6, 9, 6, 9, 0, 0, 0, 0, 32, 127, 9, 29},  /* the teal button ("Adventure") */
     [MA_BACKBAR]   = {FSEL, 7, 0, 0, 0, 0, 0, 4, 7, 4, 7, 0, 0, 0, 0, 9, 51, 4, 21},     /* the purple one ("Copy") */
     [MA_STRIP]     = {OPT, 9, 0, 0, 0, 0, 0, 4, 4, 4, 5, 0, 0, 0, 0, 18, 61, 4, 27},
@@ -49,7 +51,7 @@ static const ArtSrc k_ph[MA_N] = {
 static const MenuStyle k_ph_style = {
     .label = 0xFF4A3008u, .label_rim = 0xFFE4F0B4u, .label_sel = 0xFF2A1A04u, .label_sel_rim = 0xFFFFFBD8u,
     .value = 0xFFFFF070u, .value_rim = 0xFF3A2406u, .title = 0xFF6A3A10u, .title_rim = 0xFFFFF6C8u,
-    .tab = 0xFFFFF070u, .tab_rim = 0xFF3A2406u, .tab_sel = 0xFFFFFFFFu, .tab_sel_rim = 0xFF1E3E44u,
+    .tab = 0xFFE8F8F8u, .tab_rim = 0xFF1E3E44u, .tab_sel = 0xFFFFFFFFu, .tab_sel_rim = 0xFF1E3E44u,
     .back = 0xFFFFFFFFu, .back_rim = 0xFF1C1E52u, .help = 0xFF3A3A44u, .help_title = 0xFF1E1E26u,
     .band = 0x00000000u, .band_sel = 0x80F8FF9Cu, .track = 0xFF5A6A1Cu, .hint = 0xFFFFF4D6u, .hint_rim = 0xFF3A2406u,
     .pointer_h = 0.9f,
@@ -134,6 +136,8 @@ static const u8 *narc_named(const u8 *d, u32 n, const char *prefix, const char *
     }
     return NULL;
 }
+/* (for itemicons.c: a train part's model inside its archive) */
+const u8 *menuart_narc_member(const u8 *d, u32 n, const char *prefix, const char *ext, u32 *size) { return narc_named(d, n, prefix, ext, size); }
 static const u8 *unpack(const u8 *d, u32 n, u32 *out_n, u8 **owned) {
     *owned = NULL;
     if (n >= 4 && d[0] == 0x10) { *owned = lz10_decode(d, n, out_n); return *owned; }
@@ -244,6 +248,10 @@ static int load_piece(const ArtSrc *s, MenuPic *out) {
         if (xx < tx0) tx0 = xx; if (xx > tx1) tx1 = xx; if (yy < ty0) ty0 = yy; if (yy > ty1) ty1 = yy; }
     if (tx1 < tx0) { free(px); return 0; }
     int w = tx1 - tx0 + 1, h = ty1 - ty0 + 1, rot = s->rot & 3;
+    if (s->fix == 1 && s->b > 0 && 2 * s->b <= h)        /* the top border from the bottom one, flipped */
+        for (int yy = 0; yy < s->b; yy++) memcpy(px + (ty0 + yy) * W + tx0, px + (ty0 + h - 1 - yy) * W + tx0, (size_t)w * 4);
+    if (s->fix == 2 && s->r > 0 && 2 * s->r <= w)        /* the left border from the right one, flipped */
+        for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < s->r; xx++) px[(ty0 + yy) * W + tx0 + xx] = px[(ty0 + yy) * W + tx0 + w - 1 - xx];
     if (s->ex1 > s->ex0 && s->ex0 >= 1 && s->ex1 < w - 1 && s->ey1 < h)   /* paint out a baked word: each row blended from */
         for (int yy = s->ey0; yy <= s->ey1; yy++) {                       /* the pixels just left and right of it */
             u32 *row = px + (yy + ty0) * W + tx0, a = row[s->ex0 - 1], b = row[s->ex1 + 1];
@@ -290,3 +298,78 @@ int menuart_load(void) {
 }
 const MenuStyle *menuart_style(void) { return g_game_ph ? &k_ph_style : &k_st_style; }
 const MenuPic *menuart(int id) { return g_state > 0 && id >= 0 && id < MA_N ? &g_pic[id] : NULL; }
+
+/* ------------------------------------------------------------ Spirit Tracks' train screens */
+/* The pieces of the game's own train screens: the Collection's train page (the train parchment, the green-framed tray,
+ * the Train plate, the lined card, the brown triangle backdrop), the Factory screen's part tabs, list strips, ticks, scroll
+ * bar, payment panel with its treasures and digits, OK and Quit bars, the Trading Post's cream wall, red window and brick
+ * plate. Drawn from the player's ROM like the menu's. */
+#define FM "Screen/Layout/FactoryM.bin"
+#define FS "Screen/Layout/FactoryS.bin", "FactoryS"
+static ArtSrc k_train[TA_N] = {
+    [TA_BG_TRI]   = {"Screen/Bg/CollectBG.bin", "CollectBG", -1, .scr = "CollectM3"},
+    [TA_PARCH]    = {"Screen/Bg/FactoryBG.bin", "FactoryBG", -1, 4, 8, 244, 170, .scr = "FactoryS2", .pal = "CollectBG"},
+    [TA_TRAY]     = {"Screen/Bg/FactoryBG.bin", "CollectBG", -1, 6, 41, 214, 121, .scr = "FactoryM2"},
+    [TA_WALL]     = {"Screen/Bg/LbTr.bin", "LbtrBG", -1, 0, 16, 256, 174, .scr = "LbtrS3"},
+    [TA_WINDOW]   = {"Screen/Bg/LbTr.bin", "LbtrBG", -1, 0, 26, 248, 150, .scr = "LbtrM3"},
+    [TA_PLATE]    = {FS, 0}, [TA_CARD] = {FS, 1},
+    [TA_BRICK]    = {"Screen/Layout/LbTrS.bin", "LbTrS", 0},
+    [TA_STRIP]    = {FM, "FactoryM_B", 10, .pal = "FactoryM"}, [TA_STRIP_SEL] = {FM, "FactoryM_B", 11, .pal = "FactoryM"},
+    [TA_STRIP_OFF] = {FM, "FactoryM_B", 12, .pal = "FactoryM"},
+    [TA_ONTRAIN]  = {FM, "FactoryM_B", 13, .pal = "FactoryM"}, [TA_OWNED] = {FM, "FactoryM_B", 14, .pal = "FactoryM"},
+    [TA_UP]       = {FM, "FactoryM_B", 0, .pal = "FactoryM"}, [TA_DOWN] = {FM, "FactoryM_B", 1, .pal = "FactoryM"},
+    [TA_THUMB]    = {FM, "FactoryM_B", 6, .pal = "FactoryM"}, [TA_TRACK] = {FM, "FactoryM_B", 9, .pal = "FactoryM"},
+    [TA_PAY]      = {FM, "MateList", 0},
+    [TA_OK]       = {FM, "Selection", 0, .pal = "FactoryM"}, [TA_QUIT] = {FM, "Selection", 1, .pal = "FactoryM"},
+    [TA_BACK]     = {FM, "FactoryM_A", 0, .pal = "FactoryM"},
+};
+static MenuPic g_tpic[TA_N]; static int g_tstate;
+int menuart_train_load(void) {
+    if (g_tstate) return g_tstate > 0;
+    for (int i = 0; i < 4; i++) {   /* (the four part tabs: brown 4-7, the open one's orange 8-11) */
+        k_train[TA_TAB0 + i] = (ArtSrc){FM, "FactoryM_A", 4 + i, .pal = "FactoryM"};
+        k_train[TA_TABS0 + i] = (ArtSrc){FM, "FactoryM_A", 8 + i, .pal = "FactoryM"};
+    }
+    for (int i = 0; i < 16; i++) k_train[TA_TREASURE0 + i] = (ArtSrc){FM, "MateList", 1 + i};
+    for (int i = 0; i < 10; i++) { k_train[TA_DIGIT0 + i] = (ArtSrc){FM, "MateList", 17 + i}; k_train[TA_DIGITO0 + i] = (ArtSrc){FM, "MateList", 27 + i}; }
+    for (int i = 0; i < TA_N; i++)
+        if (!k_train[i].file || !load_piece(&k_train[i], &g_tpic[i])) {
+            fprintf(stderr, "[train] the game's art for the train boards wasn't found (piece %d): the DS's screens are shown\n", i);
+            for (int j = 0; j < i; j++) { free(g_tpic[j].px); g_tpic[j].px = NULL; }
+            g_tstate = -1; return 0;
+        }
+    g_tstate = 1; return 1;
+}
+const MenuPic *menuart_train(int id) { return g_tstate > 0 && id >= 0 && id < TA_N ? &g_tpic[id] : NULL; }
+#undef FM
+#undef FS
+
+/* ------------------------------------------------------------ Phantom Hourglass's shipyard */
+/* The pieces of the game's own Customize screen and the Collection's ship page: the cork board and the grey cloth
+ * panel (the Collection's ship backgrounds), the gold frame round the ship (the top screen's), the kinds' teal tiles
+ * and silhouettes, the list's lavender and yellow strips, its header, the "on your ship" mark, the green digits and
+ * the cross before a count. Drawn from the player's ROM like the menu's. */
+#define SD "Menu/UI_sub/cltShipD.bin", "cltShipD"
+static ArtSrc k_ship[SA_N] = {
+    [SA_CORK]    = {"Menu/Bg/cltComBgD.bin", "collectCommonBg", -1, 0, 4, 256, 160, .scr = "collectShipbuildBg"},
+    [SA_CLOTH]   = {"Menu/Bg/cltComBgD.bin", "collectCommonBg", -1, 2, 16, 252, 72, .scr = "collectShipTreasureBg"},
+    [SA_FRAME]   = {"Menu/UI_main/shipbuildM.bin", "shipbuildM", 0},
+    [SA_TILE]    = {SD, 3}, [SA_STRIP] = {SD, 40}, [SA_STRIP_SEL] = {SD, 17}, [SA_HEADER] = {SD, 20},
+    [SA_ONSHIP]  = {SD, 7}, [SA_TIMES] = {SD, 5},
+};
+static MenuPic g_spic[SA_N]; static int g_sstate;
+int menuart_ship_load(void) {
+    if (g_sstate) return g_sstate > 0;
+    static const u8 sil[8] = {8, 9, 10, 11, 12, 13, 14, 15};   /* (the kinds' silhouettes, in the game's ShipPart order) */
+    for (int i = 0; i < 8; i++) k_ship[SA_KIND0 + i] = (ArtSrc){SD, sil[i]};
+    for (int i = 0; i < 10; i++) k_ship[SA_DIGIT0 + i] = (ArtSrc){SD, 25 + i};
+    for (int i = 0; i < SA_N; i++)
+        if (!k_ship[i].file || !load_piece(&k_ship[i], &g_spic[i])) {
+            fprintf(stderr, "[ship] the game's art for the shipyard board wasn't found (piece %d): the DS's screens are shown\n", i);
+            for (int j = 0; j < i; j++) { free(g_spic[j].px); g_spic[j].px = NULL; }
+            g_sstate = -1; return 0;
+        }
+    g_sstate = 1; return 1;
+}
+const MenuPic *menuart_ship(int id) { return g_sstate > 0 && id >= 0 && id < SA_N ? &g_spic[id] : NULL; }
+#undef SD

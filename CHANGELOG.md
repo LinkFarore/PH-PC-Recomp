@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.9.12
+
+**Added**
+- **The European and Japanese releases are playable.** Europe (AZEP) in English, French, German, Italian or Spanish
+  (Settings > Game > Language), Japan (AZEJ) in Japanese. Each has its own program in the download, `ph-native-eur`
+  and `ph-native-jp`, beside `ph-native`: start any of them (or a shortcut to `ph-native`) and the program that plays
+  your game file takes over. A raw dump of a card works as well as a decrypted one. Saves carry over between
+  releases. Building from source works for them too (the same build scripts; put your `bios7.bin` next to a raw dump
+  while it builds). On the Japanese release names are typed with the mouse (the kana keyboard isn't on the buttons).
+  The Korean release isn't supported yet.
+- **Works with RecompLauncher.** Each release now carries a `recomplauncher.json`, so
+  [RecompLauncher](https://recomplauncher.com) can set the game up from your own `.nds` (and DS BIOS files, if you pick
+  them there) and start it with one button; it also backs up your save. Started from the launcher, the game leaves
+  updates to it (Settings > Game > Updates says so). The Linux files also come as a `.tar.gz`, which the launcher
+  uses. Scripts and shortcuts can hand the game its file too: `ph-native --game=PATH`.
+- **The shipyard's Customize is one board.** The ship stands in the middle in the game's gold frame, live: the camera
+  turns to the kind of part you choose and shows the part you try on in place. The eight kinds sit around it, each with
+  the part it has on, and the chosen kind's drawer below holds every part of that kind you own, with how many, the one
+  attached marked and the game's description of the one you point at. The stick (or the arrow keys) chooses a part and
+  the kind (left and right, up and down), and the item buttons also step through the kinds. Action tries a part on and,
+  pressed again, attaches it. Back puts a part you tried on back, or leaves. The mouse works on everything. It is all
+  the game's own art, models and words, and the game's own screen does the trying on and attaching underneath.
+- **Link shouts when you press the shout key** (the microphone key: L3 on a controller), with the spin attack's cry, so
+  a shout at a Pols Voice is heard. At most once every half second.
+
+**Changed**
+- **The bow is drawn as soon as you press its button:** Link notches an arrow and turns toward the aiming reticle
+  while you hold the button, and the arrow flies the moment you let go (it was notched only after you let go, half a
+  second late). A tap fires at what is in front. While you aim, the camera slides toward the reticle, so you can aim
+  past the edge of the screen; it stays put until the arrow is away, then eases back.
+- **Crayk's fight (Temple of Courage):** Crayk's entrance and name card fill the screen, and the round view through
+  his eye comes as soon as the camera drops to his eye. The arena is drawn at the full resolution (it was the
+  DS-sized picture), on the graphics card, so the fight runs at full speed.
+- **Settings menu:** the page buttons on the left are all the file screen's teal button now (they were wooden planks),
+  the open page standing out to the right.
+- **Report a bug:** your user name is replaced by "(user)" wherever it shows in the log (another drive, a USB stick),
+  as the home folder already was; the log line names only the report's file.
+
+**Fixed**
+- **Building from source on Linux from a download or a clone.** GitHub's downloads and clones made from Windows don't
+  keep the scripts' "executable" mark, so `./BUILD-LINUX.sh` stopped with "Permission denied" (and so did the build it
+  starts). The scripts now call each other through `bash`, and the instructions say `bash BUILD-LINUX.sh`.
+- **Settings > Display was missing its last rows** (Corner map onward: Corner map size, Texture pack, Save textures,
+  Frame counter, Two-screen scenes, V-sync, Window drawn by). A page held 16 rows at most and Display has more; the
+  limit is 32 now.
+- **Fast and Faster text lost the first letters of a page** ("The number" came out "e number", "I'll" as "ll"), and a
+  stray mark showed under the page before: the extra letters typed past the page's end. The end of each page now types
+  at the game's own pace, in the two-line talk boxes too ("ere's no such thing as a Ghost Ship!"), and so does a page
+  skipped with Action or a tap (the page fills at once; the extra letters ran on into the next page).
+- **Flicker in dialogue with Item icons on:** every so often (as the message's arrow blinked) a piece of the message box
+  went missing for a frame and a white block or a misplaced item showed by the item button. The item button's sprites
+  were found a frame before the screen was drawn, and the game had moved its sprites to other slots in between; they are
+  checked again right before drawing now.
+- **Some large chests showed no "Open" prompt** (one in the Temple of Courage holding the Bow): that kind of chest
+  wasn't recognised, and its reach was too short for its width.
+- **The Collection opened as the shipyard's "Customize your ship" screen** in some places on land (the field's 3D stays
+  on under it there, as at the shipyard).
+- **Sun shadows on the sky and clouds:** on land (in cutscenes, where the sky is in view) the sun's shadows reached out to
+  the sky and clouds and laid dark shapes across them. Shadows now stay within the scene around the camera, as at sea.
+  Glows (a fairy's light, haze, sparkles) no longer cast shadows either: when Ciela gets her memories back after Crayk,
+  her glow put a round dark patch on the floor and the wall behind her.
+- **Bombchus could not be sent:** the map came up and a path could be drawn, but letting go put the Bombchu away again.
+  Hold the item button: the map comes up, the stick draws the path from Link, and letting go sends the Bombchu (GO! is
+  pressed for you). Let go without drawing and the map goes away. The mouse works as on the DS (click the item icon,
+  draw, click GO!).
+- **The aiming reticle doubled in two-screen fights** (Crayk's): a second reticle, further off, flickered on every
+  other frame, placed through the other screen's camera.
+- **Pull handles on a block's side** (the Temple of Courage) can be pulled: the side handle's arrow button wasn't
+  recognised, so Link held it and nothing happened.
+
+Save states from 0.9.9, 0.9.10 and 0.9.11 load in 0.9.12 (USA).
+
 ## 0.9.11
 
 **Added**

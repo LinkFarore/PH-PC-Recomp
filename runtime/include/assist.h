@@ -72,6 +72,42 @@ int assist_frog_glyph(int i, short (*pts)[2], int max);   /* frog i's symbol, 64
 void assist_frog_click(int what);   /* 0..5: that frog; -1: Draw it yourself / Choose a frog */
 void assist_shop_click(int what);   /* 0..15: that ware; 100 Buy; 101 Quit / put back */
 extern int g_shop_ledger;           /* the ledger is on screen (single.c, each frame) */
+/* Spirit Tracks' train boards (single.c place_trainboard): Alfonzo's Arrange Cars and Linebeck's Purchase Car, read
+ * from the game (assist_st.c). Returns 0 when neither is up (and always in Phantom Hourglass). */
+typedef struct {
+    int where;            /* 1 Alfonzo's Arrange Cars, 2 Linebeck's Purchase Car */
+    int page;             /* 0 coming up, 1 choosing, 2 a question (Is this good? / fit it now?), 3 Linebeck's price */
+    int part, cur;        /* the kind shown (0 engine, 1 cannon, 2 passenger car, 3 freight car); the style chosen */
+    int equipped[4];      /* the style on the train, per kind */
+    unsigned owned;       /* bit style * 4 + kind */
+    int nlist, list[8];   /* the styles listed here, in the game's order */
+    int cost[3][2];       /* Linebeck: the chosen car's price (treasure 0..15, count; count 0: none) */
+    int have[16];         /* treasures held (-1: never found) */
+    int afford, btn;      /* Linebeck: the price is in hand; a question's focused answer (0 left, 1 right) */
+    int busy;             /* the port is still working the game's screens for a choice */
+    char title[32], name[8][48], eqname[4][48], desc[200], say[300], treasure[3][40], ask[2][24], ok[16], back[16];
+} TrainView;
+int assist_train_view(TrainView *v);
+/* a click: 0..3 a kind; 10..17 a style; 20 OK / Buy; 21 Back / Quit; 22, 23 a question's left / right answer */
+void assist_train_click(int what);
+/* Phantom Hourglass's shipyard board (single.c place_shipboard): the shipwright's Customize, read from the game
+ * (assist.c). Kinds in the game's ShipPart order (0 anchor, 1 prow, 2 hull, 3 cannon, 4 handrail, 5 wheel, 6 chimney,
+ * 7 bridge); parts by ShipType (0 Linebeck's .. 8 Golden). Returns 0 when Customize isn't up (and in Spirit Tracks). */
+typedef struct {
+    int page;             /* the game's screen: 0 the eight kinds, 1 a kind's list, 2 between the two */
+    int kind, cur;        /* the board's chosen kind; the part it points at in that kind's drawer */
+    int tried;            /* the part the game has tried on the ship for that kind (-1: the one attached) */
+    int busy;             /* the port is still working the game's screen for a choice */
+    int equipped[8];      /* the part attached, per kind */
+    signed char count[8][9];   /* parts held, per kind and type */
+} YardView;
+int assist_yard_view(YardView *v);
+/* a click: 0..7 a kind; 10..18 a part of the chosen kind; 20 try on / attach; 21 back / put back */
+void assist_yard_click(int what);
+/* the game's own words (its message files, in the game's language): 0 a part's name, 1 its description, 2 a kind's */
+const char *assist_yard_text(int what, int kind, int type);
+extern int g_yard_board;            /* the shipyard board is on screen (single.c, each frame) */
+extern int g_train_board;           /* a train board is on screen (single.c, each frame) */
 int assist_nav_active(void);   /* menu focus is on (the compositor renders backgrounds for it) */
 /* what Action would do and where: the anchor above the target (DS touch-screen
  * pixels; may lie in the widescreen margins) and the verb ("Speak", "Lift", ...) */

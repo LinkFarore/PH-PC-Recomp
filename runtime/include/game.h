@@ -12,4 +12,5 @@ extern int g_game_ph;
 #define GAME_THREAD_INFO (g_game_ph ? 0x01ffa634u : 0x01ffbf18u)
 /* literal in OS_LoadContext holding the address of CP_RestoreContext
  * (ST: OS_LoadContext main 02027144, CP_RestoreContext 0202e548) */
-#define GAME_CP_RESTORE_LIT (g_game_ph ? 0x0200dd90u : 0x02027184u)
+#include "region.h"
+#define GAME_CP_RESTORE_LIT (g_game_ph ? RGN(0x0200dd90u, 0x0200dd90u, 0x0200dd90u, 0x0200d31cu) : 0x02027184u)   /* (PH Korea: 0200d2dc +0x40) */

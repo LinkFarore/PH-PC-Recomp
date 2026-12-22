@@ -17,7 +17,7 @@ static int hd_max(void) { return g_gl3d && gl3d_available() != 0 ? HD_SMAX : (HD
 int state_resume_available(void); int state_info(int k, char *buf, int n); const u32 *state_thumbnail(int k, int *w, int *h);
 
 extern int g_free_cam;
-extern int g_sea_cam_invert, g_sea_cam_speed, g_keep_chart, g_text_speed, g_hd_scale, g_sail_speed, g_tok_timer_hud, g_no_dizzy;
+extern int g_sea_cam_invert, g_sea_cam_speed, g_keep_chart, g_text_speed, g_hd_scale, g_sail_speed, g_tok_timer_hud, g_no_dizzy, g_text_speed_pick;
 static const char *k_text_speeds[] = {"Normal", "Fast", "Faster"};
 void single_set_minimap_hidden(int h);
 int single_minimap_hidden(void);
@@ -61,7 +61,9 @@ static int g_profile_now = 1, g_profile_pick = 1;   /* the save profile in use /
  * language for Automatic); set at start, before the game reads it, in both copies in the firmware (each with its
  * CRC-16) and the copy in memory. Changing it restarts the game. The port's PC wording of messages follows in French
  * and Spanish (dialogue.txt); the port's own menus stay English. */
-static const char k_lang_names[4][12] = {"Automatic", "English", "Français", "Español"};
+static const char k_lang_names[6][12] = {"Automatic", "English", "Français", "Español", "Deutsch", "Italiano"};   /* (the last two: Europe) */
+static int language_count_menu(void) { int language_count(void); return language_count(); }
+const char *language_key(void);   /* settings.c: the settings.ini key for the language (per release) */
 static int g_lang_pick, g_lang_confirmed;   /* the Language row's choice; set once Enter takes it (only then is it saved) */
 static void language_apply(void) {
     int language_ds(void); int code = language_ds();
@@ -112,7 +114,7 @@ static void settings_apply(void) {
     g_free_cam = setting_int("free_camera", 0) ? 1 : 0;
     g_tok_timer_hud = setting_int("ocean_king_timer_hud", 0);
     g_no_dizzy = setting_int("no_dizziness", 0) != 0;
-    g_text_speed = clampi(setting_int("text_speed", 0), 0, 2);
+    g_text_speed_pick = clampi(setting_int("text_speed", 0), 0, 2);
     { extern int g_item_toggle, g_aim_speed; g_item_toggle = setting_int("item_button_toggle", 0) != 0; g_aim_speed = clampi(setting_int("aim_speed", 1), 0, 2); }
     { extern int g_zelda_drawn; g_zelda_drawn = setting_int("zelda_movement", 0) ? 1 : 0; }
     g_gl3d = setting_int("renderer_gpu", 1);
@@ -172,9 +174,9 @@ static void settings_store(void) {
     setting_set_int("free_camera", g_free_cam);
     setting_set_int("ocean_king_timer_hud", g_tok_timer_hud);
     setting_set_int("no_dizziness", g_no_dizzy);
-    setting_set_int("text_speed", g_text_speed);
+    setting_set_int("text_speed", g_text_speed_pick);
     { const char *language_setting_name(int); extern int g_language_boot;   /* (a choice not taken with Enter isn't kept) */
-      setting_set("language", language_setting_name(g_lang_confirmed ? g_lang_pick : g_language_boot)); }
+      setting_set(language_key(), language_setting_name(g_lang_confirmed ? g_lang_pick : g_language_boot)); }
     { extern int g_dof; setting_set_int("cutscene_focus", g_dof); }
     { extern int g_item_toggle, g_aim_speed; setting_set_int("item_button_toggle", g_item_toggle); setting_set_int("aim_speed", g_aim_speed); }
     { extern int g_zelda_drawn; setting_set_int("zelda_movement", g_zelda_drawn); }
@@ -525,7 +527,7 @@ static void menu_rows(MenuView *v) {
         { extern int g_rumble; ROW(R_RUMBLE, "Rumble", ph ? "The controller shakes when Link is hurt and when the ship's cannon fires." : "The controller shakes when Link or the train is hurt.", 1, "%s", g_rumble ? "On" : "Off"); }
         break;
     case TAB_GAMEPLAY:
-        ROW(R_TEXTSPD, "Text speed", "How fast messages are written out. The action button still finishes a line at once.", 1, "%s", k_text_speeds[g_text_speed % 3]);
+        ROW(R_TEXTSPD, "Text speed", "How fast messages are written out. The action button still finishes a line at once.", 1, "%s", k_text_speeds[g_text_speed_pick % 3]);
         if (!ph) { extern int g_zelda_drawn;
             ROW(R_ZELDAMOVE, "Phantom Zelda", g_zelda_drawn ? "Default move: press the Zelda key, then steer to draw her path, as on the DS (or hold the key and steer). Let go of the stick and she walks it while you move Link." :
                 "Free move: a press of the Zelda key gives her the stick and another gives it back. For puzzles where both must move at once, use Default move.", 1, "%s", g_zelda_drawn ? "Default move" : "Free move");
@@ -574,14 +576,15 @@ static void menu_rows(MenuView *v) {
             else snprintf(pv, sizeof pv, "%d (Enter: switch)", g_profile_pick);
             ROW(R_PROFILE, "Save profile", "Three separate save files, each with the game's two files and its own save states. Switching restarts the game at the title.", 1, "%s", pv);
         }
-        {   extern int g_language_boot; static char lv[48]; int os_language(void);
+        if (language_count_menu() > 1) {   extern int g_language_boot; static char lv[48]; int os_language(void);
             const char *nm = k_lang_names[g_lang_pick];
             char au[32]; int now = g_lang_pick == g_language_boot;
             snprintf(au, sizeof au, now ? "Automatic (%s)" : "Auto (%s)", k_lang_names[os_language()]);
             if (g_lang_pick == 0) nm = au;
             if (now) snprintf(lv, sizeof lv, "%s", nm);
             else snprintf(lv, sizeof lv, "%s - Enter", nm);   /* (short: the Game page's rows share the width with the slot picture) */
-            ROW(R_LANGUAGE, "Language", "The language of the game's text: English, French or Spanish, the three the cartridge carries. Automatic follows your computer's language. Choose one and press Enter to switch: the game restarts at the title; your saves are the same in every language. The port's own menus stay in English.", 1, "%s", lv);
+            { int language_count(void);
+              ROW(R_LANGUAGE, "Language", language_count() > 4 ? "The language of the game's text: English, French, Spanish, German or Italian, the five the European cartridge carries. Automatic follows your computer's language. Choose one and press Enter to switch: the game restarts at the title; your saves are the same in every language. The port's own menus stay in English." : "The language of the game's text: English, French or Spanish, the three the cartridge carries. Automatic follows your computer's language. Choose one and press Enter to switch: the game restarts at the title; your saves are the same in every language. The port's own menus stay in English.", 1, "%s", lv); }
         }
         { extern int g_menu_look; int menuart_load(void);
           if (menuart_load()) ROW(R_MENULOOK, "Menu look", "This menu in the game's own art (read from your copy of the game), or plain.", 1, "%s", g_menu_look ? "Plain" : "The game's"); }
@@ -722,7 +725,7 @@ static int menu_change(MenuView *v, int dir) {
         if (g_rumble) for (int i = 0; i < MAX_PADS; i++) if (g_pads[i]) SDL_GameControllerRumble(g_pads[i], 0x8000, 0x8000, 200);   /* a taste */
         break; }
 
-    case R_TEXTSPD: g_text_speed = (g_text_speed + step + 3) % 3; break;
+    case R_TEXTSPD: g_text_speed_pick = (g_text_speed_pick + step + 3) % 3; break;
     case R_ITEMHOLD: { extern int g_item_toggle; g_item_toggle ^= 1; break; }
     case R_AIMSPD: { extern int g_aim_speed; g_aim_speed = (g_aim_speed + step + 3) % 3; break; }
     case R_PORT: g_keep_chart ^= 1; break;
@@ -744,8 +747,8 @@ static int menu_change(MenuView *v, int dir) {
         return ACT_NONE;
     case R_LANGUAGE:   /* left / right choose, Enter switches (the Continue state holds the old language's text: forgotten) */
         {   extern int g_language_boot; const char *language_setting_name(int);
-            if (dir) { g_lang_pick = (g_lang_pick + dir + 4) % 4; return ACT_NONE; }
-            if (g_lang_pick != g_language_boot) { g_lang_confirmed = 1; setting_set("language", language_setting_name(g_lang_pick)); settings_store();
+            if (dir) { int language_count(void), k = language_count(); g_lang_pick = (g_lang_pick + dir + k) % k; return ACT_NONE; }
+            if (g_lang_pick != g_language_boot) { g_lang_confirmed = 1; setting_set(language_key(), language_setting_name(g_lang_pick)); settings_store();
                 void program_restart(void), state_forget_resume(void); state_forget_resume(); program_restart(); }
             return ACT_NONE; }
     case R_IMPORT: {

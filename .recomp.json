@@ -17,5 +17,5 @@
   "maintainers": [{ "name": "LinkFarore", "link": "https://github.com/LinkFarore" }],
   "links": [{ "label": "zeldaret/ph decompilation", "url": "https://github.com/zeldaret/ph" }],
   "help": ["Testing on real Windows hardware"],
-  "notes": "Playable start to finish. Keyboard, mouse or controller; no stylus or second screen."
+  "notes": "Playable start to finish. Keyboard, mouse or controller; no stylus or second screen. The European and Japanese releases play too (their own programs, in the same download)."
 }

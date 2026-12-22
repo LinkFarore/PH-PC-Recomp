@@ -14,6 +14,7 @@ u32 gs_scene_key(void);               /* changes when the course or its map/room
 int gs_msg_halted(void);              /* a message holds the game (PH: MessageManager +4) */
 u32 gs_title_object(void);            /* PH: the title-screen object (0 when not alive); ST: 0 */
 int gs_ui_mode(void);
-int gs_ui_changing(void);   /* ST: a touch-screen UI change is in progress */                 /* PH: the touch-screen mode word (1 = play); ST: 1 in adventure */
+int gs_ui_changing(void);
+int gs_ui_change(int *from, int *to);   /* a UI change under way: from / to (-1 none), 0 when none */   /* ST: a touch-screen UI change is in progress */                 /* PH: the touch-screen mode word (1 = play); ST: 1 in adventure */
 int gs_scene(void);                   /* ST: the scene index (SceneIndex_*), -1 none; PH: -1 */
 int gs_is_train(void);                /* ST: a train scene (course type 2/4) */

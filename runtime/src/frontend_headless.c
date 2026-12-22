@@ -115,6 +115,7 @@ void gpu_render_frame(void) {
       if (on < 0) on = getenv("PH_HOSTPROF") != NULL;
       double ta = host_seconds(), tb = 0, tc;
       { extern int g_single; void single_pre(void); if (g_single) single_pre(); }
+      { void assist_icons_refresh(void); assist_icons_refresh(); }   /* (the item icons' sprites, as the table is now) */
       gpu2d_render_frame();
       tb = host_seconds();
       gpu3d_vblank();

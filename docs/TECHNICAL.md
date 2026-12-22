@@ -179,6 +179,17 @@ screen". `runtime/src/single.c` decides from the game state each frame:
   are stitched into one tall picture, each half rendered wide enough for the whole
   to be 16:9, with the HUD at full size at the edges. Crayk's fight is the
   exception: two cameras, so Crayk's view becomes a round picture-in-picture.
+  While the top screen tells his entrance (its camera, the camera manager's +8,
+  high over the arena; the name card) the top screen is the whole picture; the
+  bubble comes when that camera drops to his eye (under 5 units up) or the
+  player has Link (PlayerControl +0x7C), and stays through losses of control
+  under 4 seconds. The main picture is composed on the graphics card from the
+  card's own 3D picture (`pov_card`: every pixel marked 3D for
+  `glshow_hd_compose`); reading it back and converting it every frame cost ~25 ms
+  at 8x. With 3D on both screens in turn, the picture a screen shows this frame
+  is in the front buffer and its one before in the back buffer (`place_view_at`
+  with `pov`); the field's choice showed each screen in the other's place. The
+  bubble is the DS-sized eye view, scaled smoothly.
 * Mouse clicks and the controller pointer are mapped back to the DS touch screen
   through the same layout, so you click what you see.
 
@@ -262,6 +273,35 @@ expects, measured against the game's own state instead of the screen centre:
   each of the eight parts). View Ship (mode 31) turns the ship by a held touch
   that walks with the stick and zooms by tapping + / - (assist.c
   ship_view_frame; single.c place_shipview).
+* The shipyard board (single.c `shipboard.inc`, assist.c `assist_yard_view` /
+  `sb_step`). In single-screen mode Customize is one board: the upper screen's 3D
+  in the game's gold frame in the middle (as wide as the frame's shape takes, so
+  the game's own camera, which turns to the kind chosen, does the showing), the
+  eight kinds round it, the chosen kind's parts in a drawer under it. The game's
+  screen stays underneath and the port taps it, one tap at a time once the game
+  has taken the last. What that screen is doing is read from its object, a block
+  of 0x1EC bytes in an NNS expanded heap inside ov002's .bss (0x020F7100 ..
+  0x02100120; found by its "UD" header and size, USA): +0x20C the screen's step
+  (ov009 Thumb functions: 0x02116FC9 the eight kinds, 0x021173FD a kind's list,
+  others between), +0x214 the kind open (its place on the DS panel: prow, anchor,
+  hull, cannon / handrail, bridge, chimney, wheel; -1 none), +0x218 the part tried
+  on, +0x21C.. the ShipTypes on the list's three lines. The list holds the parts
+  with a count over 0, in ShipType order; a kind with none (the cannon early on)
+  shows an empty tile and can't be opened. Attaching puts the part on at once,
+  then the game goes back to the kinds by itself (~50 frames); the blue back puts
+  a part tried on back. The art: `cltShipD.bin` (the kinds' tiles and silhouettes,
+  the list's strips and header, the "on your ship" mark, the green digits and
+  their cross), `shipbuildM.bin` cell 0 (the gold frame), `cltComBgD.bin`'s
+  screens collectShipbuildBg (the cork) and collectShipTreasureBg (the grey cloth
+  panel); the pieces are repeated mirrored, so the cloth and cork show no seams.
+  The parts' pictures are their display models `Ship/sp_<kind><NN>g.bin` with
+  `..._t.bin` textures (itemicons.c "ship:"; kinds anc, bow, hul, can, dco, pdl,
+  fnl, brg in ShipPart order; NN 01..09 by ShipType). Words: names in
+  system.bmg (anchor 32, prow 69, hull 60, cannon 23, handrail 50, wheel 14,
+  chimney 5, bridge 41, + ShipType), descriptions in collect.bmg (anchor 46, prow
+  113, hull 104, cannon 37, handrail 64, wheel 18, chimney 9, bridge 55), kinds
+  collect.bmg 27-34; from the game's language folder. `PH_NOSHIPBOARD=1` shows
+  the older layout (the panel beside the ship).
 * Blowing. The game's breath detector (main 02015740, 5.8 KB of code) reads the
   last 1024 microphone samples (8 kHz, 8 bits) and wants what a breath does to
   the DS's microphone: a peak of at least 126 of 127 and many samples at the
@@ -418,7 +458,9 @@ expects, measured against the game's own state instead of the screen centre:
   are 16 px too (the boomerang). Later in the game the blue half also holds Fish: inside a blue panel (x0 > 8)
   each 24..40 px wide, 20+ px tall piece is a button, with the narrow strips touching it.
 * At sea the Collection is touch-screen mode 21 too, like the shipwright's Customize: the shipyard board and its
-  targets are kept to land (`!course_is("sea")`), or the Collection opened as "Customize your ship".
+  targets are kept to land (`!course_is("sea")`), or the Collection opened as "Customize your ship". On land the
+  field's 3D can stay on under the Collection too, so the board also wants the upper screen to be mostly 3D (2D
+  over under 70% of it: Customize's ship leaves 15%, the Collection's panel covers all of it).
 * The pause screen (Start): two flags change together only there (0x02060B9E = 1,
   0x02058EFC = 0, in play). Its buttons share their palette with twelve 64x64
   stripe sprites that dim the field (every other line dark: a dim on the DS's own
@@ -536,13 +578,25 @@ expects, measured against the game's own state instead of the screen centre:
   back) and the stick aims: for the boomerang the pen goes down on Link and follows
   a point the stick moves over the ground (0.13 units a frame at full tilt: 30% up
   after a playtest) (projected through the camera each frame,
-  so the camera's movement doesn't bend the path); for the bow, hook, hammer, bombs
+  so the camera's movement doesn't bend the path); for the hook, hammer, bombs
   and shovel a reticle on the ground does, and release taps there. R is kept for
-  24 frames after the release, or the item is put away before it fires. Bombchus
-  are steered on the map, which the game moves to the touch screen and zooms in on
-  Link: the pen waits for the bombchu's icon (16x16 sprite, tile 145), draws from
-  it, and on release R stays held until the GO! button (left of GO!/CANCEL) has
-  been pressed.
+  24 frames after the release, or the item is put away before it fires. The bow is
+  drawn while held: from the second frame the pen is down on the reticle with R held
+  (the game draws the bow and turns Link to the pen; with R let go the pen walked
+  him), and release lifts the pen with R held for 6 more frames: the shot (a press
+  under 12 frames keeps the pen down to 12 first, the game's least draw). The
+  reticle's screen point is the one the input projected (`g_aim.rx/ry`), not one
+  projected again while the picture is put together: in Crayk's fight the camera
+  held the other screen's view by then on every other frame (a second reticle). Bombchus
+  are taken out by a tap on the item icon (the touch screen's top-right target), not
+  with R: with R the map came up and took a path, but lifting the pen put them away
+  (touch-screen mode 13 -> 14 -> 15 -> 1 with no Bombchu sent). The map zooms in on
+  Link (mode 13); once Link's icon (16x16 sprite, tile 4) has stood still for 6 frames
+  the pen goes down on it and the stick draws. On release the pen comes up, the game
+  shows GO!/CANCEL (two sprite buttons, 66 x 42, at y 140) and GO! (the left one) is
+  tapped; the Bombchu runs (modes 14, 15, then 1). Released with nothing drawn, the
+  map's Back button (bottom left, `map_back_tap`) puts it away: neither a second tap
+  on the icon nor R does. Debug: touch-screen mode is `rd32(0x027E077C)`.
 * The port's HUD (single-screen, `draw_field_hud` in single.c, icons drawn for the
   port in `tools/hud/icons.py` -> `runtime/src/hud_icons.h`): a Map button (presses
   D-pad down, which opens the map on foot and the chart at sea) and a Hide/Show
@@ -822,12 +876,14 @@ with the HTW test saves (23-2: Zauz's house before the Pure Metals), at the mail
   on a row forward. The corner map's size preview (`v->peek`) uses the plain board.
 - Phantom Hourglass's pieces (`k_ph`): the file screen's green parchment (`Menu/Bg/fileselectBg.bin`, the board); an 8x8
   of the wood screen's waves (`Menu/Bg/woodBg.bin`, rows 192+, tiled: the backdrop); from `English/Menu/UI_sub/
-  option.bin` the "Options" plank (0, the header), the "Fast" plank (9: tabs, value strips, and turned for the scroll
-  thumb), the pale and dark green arrows (6 / 8, 5 / 7; 7 turned for the scroll buttons), the white lined card (22,
-  the help); from `fileselect.bin` the teal "Adventure" button (36, the open page), the purple "Copy" button (7, Back),
-  a little fairy (11, the help's icon); Ciela from `cltItemD.bin` (0, the pointer).
-- Spirit Tracks: its table (`k_st`) is empty, so ST keeps the plain menu and the Menu look row stays hidden until its
-  own pieces are listed. `PH_MENULOOK=0/1` picks a look for tests; harness `menuart DIR` writes the pieces as PNGs.
+  option.bin` the "Options" plank (0, the header), the "Fast" plank (9: value strips, and turned for the scroll thumb),
+  the pale and dark green arrows (6 / 8, 5 / 7; 7 turned for the scroll buttons), the white lined card (22, the help);
+  from `fileselect.bin` the teal "Adventure" button (36, every page button since 0.9.12; the open one moved out), the
+  purple "Copy" button (7, Back), a little fairy (11, the help's icon); Ciela from `cltItemD.bin` (0, the pointer).
+  `ArtSrc.fix` (1: a top border made from the bottom one; 2: a left border from the right one) is there for pieces
+  framed on fewer sides; PH uses none now.
+- Spirit Tracks: its own table (`k_st`, from its file screen's and Collection's pieces) is filled in by the Spirit
+  Tracks port; a game with no table keeps the plain menu and hides the Menu look row. `PH_MENULOOK=0/1` picks a look for tests; harness `menuart DIR` writes the pieces as PNGs.
 
 ## Sword clashes (RUB!)
 
@@ -884,7 +940,38 @@ with the HTW test saves (23-2: Zauz's house before the Pure Metals), at the mail
 - Pull handle: map object 71 on a wall (ToOK B2). A tap takes hold (Link's state 3); the game then shows a 32x32
   arrow button (frame tiles 297 palette 10, priority 3; arrow tile 293); each touch on it pulls (held, it keeps
   pulling). assist.c `pull_arrow()`, the grab block: Action or the stick toward the arrow touches it, Roll or the
-  stick sideways lets go (a tap beside Link).
+  stick sideways lets go (a tap beside Link). A handle on a block's side (the Temple of Courage) gets a sideways frame
+  of other tiles (287 / 289 / 303, same palette and priority; arrow 293 in palette 8): the frame is taken as tiles
+  286-304 except 293. Its state (+8) goes 0 -> 3 once pulled.
+- Text speed (Gameplay > Text speed): hle_enh.c (core) runs the message window's step again in the frame; assist.c
+  `text_speed_frame()` sets what it reads (`g_text_speed`) from the player's choice (`g_text_speed_pick`) each frame,
+  0 while a line break that can end the page (any after the page's first line: the talk boxes hold 2 lines a page,
+  tablets and statues 3), a code or the text's end is within a frame's extra letters: past the end the extra steps
+  wrote the next page's first letters on a line under the page, wiped when the page turned. Also 0 on the frame a page
+  starts (not typing as the frame begins) and from a button or the pen down until 12 frames after: a press or tap
+  fills the page in one call, a few frames after a tap, and the extra calls then ran on. The step writes a few letters
+  a call and crosses line breaks itself; MsgProc +0x122 typing, +0x12C the next character (main RAM, or 0x0B000000 for
+  a message with PC wording). Checked by logging each finished page through the opening at Faster (`PH_TEXTSPEED=2`):
+  13 pages cut before, none after.
+- The shout key's cry: assist.c `shout_frame()`, from `hle_camera_planes` (game context): ov000 020d7ac0 with r0
+  020EEC3C, r1 0x115 (the spin attack's cry, as ov005 02105ac4 plays it), r2 Link's position.
+- The bow's camera follow: the field camera (ov000 vtable 020e24e4: +0x18 update 02087040, +0x1C projection,
+  +0x20 view-space planes 02087070) keeps its position at +0x260 and look-at at +0x26C, written each frame by its
+  controller (e.g. ov000 02093288, which eases from the values it finds there) before the update builds the view
+  matrix (+0x1C, row 3 the translation) from them; actors' drawing reads them again later. So the offset goes onto
+  both in `hle_camera_update` before the original, stays for the frame, and comes off at the next frame's start
+  (`aim_pan_undo`, only where a value is still the one left: after a shot a second writer, 0209f8f0, runs between two
+  updates in one frame and writes them clean). Shifting the matrix alone moved the map and not the actors; leaving the
+  offset on made the controller add it again every frame.
+- Item icons and the sprite table's timing: the screens are drawn at VBlank (sched.c `gpu_render_frame`) before the
+  game's VBlank handler copies its new sprite table in, and the button layer runs after the drawing, so sprites it
+  hides (`g_obj_hide`, by slot) are applied to the next frame's table. When the game moves sprites to other slots (a
+  message's arrow blinking on or off) the slots were wrong for a frame: a text sprite of the message box hidden, the
+  box's white text sprite drawn again over the item button as its "count". `assist_icons_refresh()`, called from
+  frontend_headless.c right before `gpu2d_render_frame`, checks each found sprite's OAM words against the table as it
+  is then and looks for them in other slots, or drops the find for that frame. (Other hides set by slot have the same
+  lag.) The 2D filter's cache and the text font's cleaned copies are also keyed by the caller's crop now.
+- Big chest: map object 90 (state `+8` 3 closed, 8 opening); its reach is a unit more than a small chest's (91).
 - Crested door: map object 145; state `+8` 2 idle, 10 its message, 11 waiting for the crest (drawn on the touch
   screen in one stroke over the door's close-up), then 19 / 14 / 16 reading and answering. While 11 the map's pen
   is up (draw kind 4: Roll taps once, which the door reads as a try).
@@ -913,8 +1000,18 @@ side-by-side comparison): a fixed world direction (`PH_SUNW=x,y,z`) through the 
 rotation (+0x1C) and lens (+4 half field of view, +8 aspect) into clip space (`g_sun_clip`), so shadows stay put when
 the camera turns; and a reach (`g_sun_reach`, 1.7 times the camera's distance to its look-at point, in clip w): the
 sun's view is fitted to what lies within it, only polygons within it cast, and pixels beyond it are left lit. Fitted
-to everything, the sun's view at sea took in the sky (dark wedges across it) and the map was coarse. Tests:
-`PH_SUN=1`, `PH_HD2D=0..2`, `PH_TEXFILTER`.
+to everything, the sun's view at sea took in the sky (dark wedges across it) and the map was coarse. On land the
+default sun keeps its direction but gets a reach too (`g_sun_reach_own`, gl3d.c, Spirit Tracks' item 139): 1.7 times
+the camera's distance, 40 to 70 (the islands' camera is 35 away: 60), so a cutscene's sky and clouds are left alone
+(reported on a graphics card; Mesa's software GL here never showed the shading). Tests: `PH_SUN=1` with `PH_HDSCALE`
+set (else the speed guard lowers the 3D to 1x after a few hundred frames and the sun pass stops), `PH_HD2D=0..2`,
+`PH_TEXFILTER`. A loaded save state sets Sun shadows back to the player's setting, so a test that loads one turns it on
+again with the control command `sun 1` afterwards (`PH_SUN` alone tested nothing there).
+
+Glows don't cast: polygons with a see-through-step texture (A3I5, A5I3: light, haze, sparkles) are left out of the
+shadow map as they already took no shadow. Their half-clear texels passed the casters' alpha test (16 of 31), so the
+fairy's glow when Ciela gets her memories back (boss_pluck after Crayk, a playtester's state) laid a round dark patch on the
+floor and on the wall behind her. `PH_SUNALL` keeps the old way for both.
 
 ## Glow, item icons from the 3D models, and the Crisp 2D style (PH, shared files)
 
@@ -1259,3 +1356,66 @@ The harness command `cannon` answers the last shot's target.
   version from `VERSION`.
 * First window: as last left (`window_width` / `window_height`), else 16:9
   (1280 x 720, or 80% of a smaller desktop). Widescreen defaults to 16:9.
+
+## Other releases: Europe, Japan (and Korea, started)
+
+The European release (AZEP) is a second program, `ph-native-eur`, built the same way from the decomp's `config/eur`
+(zeldaret/ph describes USA and Europe; there is no config for Japan or Korea). Method and checks follow the Spirit
+Tracks / Phantom Tracks work on other releases (twin-notes item 142).
+
+- **Reading the dump.** `player_build.sh` / `BUILD-WINDOWS.ps1` tell the release by the header's game code. A raw dump
+  of a card has its first 2 KiB of ARM9 code still KEY1-encrypted; the decomp's own extractor (`dsd rom extract
+  --arm7-bios`, which `tools/configure.py` passes when `arm7_bios.bin` sits in the checkout) decrypts it, so the build
+  takes the player's `bios7.bin` from beside the ROM. Europe is then checked by `dsd check modules -f` against the
+  config's per-module checksums, with the extracted modules linked where the config expects built ones
+  (`build/eur/build/arm9.bin`, `arm9_ovNNN.bin`, ...). (A dump's whole-file SHA-1 differs from the decomp's table
+  even after decryption; the code modules are what matter and all match.)
+- **Translation.** `recomp.py --version eur` reads `extract/eur` and `config/eur` and writes `gen_eur/`; the hooks
+  are `recomp/hle_ph_eur.txt`: every hook of `hle.txt` moved by the decomp's symbol names (the USA symbol holding the
+  address, looked up in `config/eur`, the offset into it kept) and checked by its first four instruction words in both
+  ROMs (19 of 19; the BMG loader's third word is a BL, which may differ). The two lists must stay in step.
+- **Addresses the runtime reads.** `runtime/include/region.h`: `RGN(usa, eur)` picks at compile time (`-DPH_EUR`), so
+  the USA program compiles to exactly the constants it had (checked: the changed objects' `.text`, `.rodata`, `.data`,
+  `.bss` byte-identical, so save states carry on). Of the 81 addresses in PH's runtime files, DTCM (0x027E....) and the
+  memory map's bounds are the same in both releases; the 23 that moved were found by symbol name (main +0x44 /
+  +0x60 in .bss, overlays +0x60 / +0x80, ov003's data +0x8C). Where an address lies in several overlays' ranges, the
+  overlay the code means decides (the painting is ov020's vtable, the shop manager ov031's .bss, the title object ov040's,
+  the sea's classes ov014-ov015 up to ov015's .bss end). The wrapped originals are called by their European names the same
+  way (`RGN(f_main_020372ac_orig, f_main_020372f0_orig)(c)`). The harness warp's record (`WARP_REC`) is a heap object, not a
+  symbol: found per release with `PH_LOADLOG=1` (the load's destination record).
+- **Game code and launcher.** `main.c` takes `PH_GAME_CODE` (AZEE / AZEP) for `g_game_ph`; `launcher.c` knows both
+  releases: a file of the other one is handed with `--game=PATH` to the sibling program (`ph-native` / `ph-native-eur`)
+  when it is in the same folder, and the file search prefers the program's own release. The other arguments go along
+  (`--selftest`), and a hand-off that can't start the sibling says so in a message box. Each release remembers its own
+  file in settings.ini (`rom`, `rom_eur`, `rom_jp`) and Europe its own language (`language_eur`), so with two releases'
+  files side by side each program plays its own; the save (`PhantomHourglass.sav`) is shared. `main.c`'s revision
+  hand-off (byte 0x1E, Spirit Tracks' Rev 1) goes by the file's game code in Phantom Hourglass (`handoff_release`).
+- **Languages.** The European cartridge adds German and Italian folders (`German/`, `Italian/`); Settings > Game >
+  Language offers five in `ph-native-eur` (`language_count()`); the DS's language numbers are 1 English, 2 French,
+  3 German, 4 Italian, 5 Spanish (`language_ds()`, `language_folder()`). The port's PC wording of messages
+  (`dialogue.txt`) has English, French and Spanish pages: in German and Italian the game's own words show.
+- **Saves:** the save format is the same; a USA save loads in the European program and plays (complete100 on Mercay).
+- **Japan (AZEJ) and Korea (AZEK)** have no decomp config, so the route Spirit Tracks' Japan took (twin-notes item 142):
+  - *A config from the dump.* `dsd rom extract` (decrypting with the BIOS) and `dsd init` write a config with every
+    function's bounds and sections but no names (`player_build.sh` / `BUILD-WINDOWS.ps1` do this in the decomp
+    checkout as `config/jp`). `tools/release_check.py` checks the dump's code modules against their SHA-1 (no ROM
+    data in it).
+  - *Functions:* each module's (size, mode) sequence aligned with USA's (difflib): Japan 24,023 of 24,608 functions
+    pair exactly, Korea 24,108; same-count runs with a changed size pair in order. A hook keeps its offset into its
+    function; `recomp/hle_ph_jp.txt` / `hle_ph_kr.txt` (19 of 19; every hook's first four words checked in both ROMs,
+    the BMG loader's differing only in its PC-relative loads and BLs). The wrapped originals are called by the hook's
+    alias name there (`hle_bmg_load_orig`).
+  - *Data: through the code that refers to it.* Every USA relocation to the address (or to its base up to 0x200
+    below) inside the module that owns it, mapped to the other release, gives that release's relocation target there;
+    the votes agree (checked on Europe first: the same answers as by name). Overlay bounds (the sea's classes) come from
+    the overlay table.
+  - *What differs:* Japan's DTCM is the same as USA's; Korea's (a later build) has a few DTCM variables 4 bytes lower
+    (gGame 027E0614, the message manager 027E0C64, the touch-screen mode 027E0778, ...), which the runtime and the
+    harness don't map yet: **the Korean program boots and plays its opening, but the port's controls and screens
+    don't follow it, so the build scripts refuse a Korean ROM for now.** Korea's ARM7 program also differs from the
+    others', so its blocks aren't compiled (`arm7gen.py` compares the ARM7's SHA-1: the interpreter runs it).
+  - *Japanese text:* the game's own font; the port's HD text font has no Japanese letters, so those fall back to the
+    DS's. The name keyboard is the kana one: the button-typing of names (Latin keys) doesn't apply; the mouse types.
+    `language_folder()` is `Japanese`; the Language row isn't shown (one language on the card).
+  - The harness's warp record (`WARP_REC`) is a heap object: USA 021b2e54, Europe 021b2e94, Japan 021b204c.
+

@@ -639,6 +639,10 @@ int g_sun_shadows;
  * sky and the far sea are left alone (fitted to everything, the sun's view at sea took in the sky: dark wedges
  * across it, and a coarse map). g_sun_game 0: the fixed default below. */
 float g_sun_clip[3], g_sun_reach; int g_sun_game;
+/* (a game layer that keeps gl3d.c's own sun may still give a reach: Spirit Tracks on the train, where the sun's view
+ * fitted to the whole realm out to the horizon put a coarse map's stray shading on the far cliffs and the sky, playtest
+ * 2026-12-21: "lighting while on the train is very buggy, weird shaded geometry is visible in the sky") */
+float g_sun_reach_own;
 /* A game layer may also say where a fixed point of the world is in clip space this frame (Spirit Tracks: assist_st.c); the
  * map's texel grid is then laid from it, so it moves with the world as the camera follows the player (else it stays put
  * on the screen while the world slides through it, and shadows' edges crawl) */
@@ -702,7 +706,7 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
     if (!got) { got = 1; const char *e = getenv("PH_SUNDIR"); if (e) sscanf(e, "%f,%f,%f", &L[0], &L[1], &L[2]); }
     float Lw[3]; int lu = g_off_use;
     const float *Ls = g_sun_game ? g_sun_clip : lu >= 0 && (g_list_has[lu] & 1) ? g_list_dir[lu] : g_sun_dir && g_sun_dir(Lw) ? Lw : L;
-    float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : 0;
+    float reach = g_sun_game && g_sun_reach > 0 ? g_sun_reach * 1.3f : !g_sun_game && g_sun_reach_own > 0 ? g_sun_reach_own * 1.3f : 0;
     float ln = sqrtf(Ls[0] * Ls[0] + Ls[1] * Ls[1] + Ls[2] * Ls[2]); if (ln < 1e-6f) return 0;
     float d[3] = { Ls[0] / ln, Ls[1] / ln, Ls[2] / ln };
     float up0[3] = { 0, 1, 0 }; if (fabsf(d[1]) > 0.95f) { up0[0] = 1; up0[1] = 0; }
@@ -869,6 +873,11 @@ static int sun_pass(const Poly *const *order, int n, const GlFrame *f) {
         if (reach > 0) { int far_ = 0; const Vtx *rv = i < n ? p->v : p->in; int rn = i < n ? p->nv : p->nin;
                          for (int k = 0; k < rn; k++) if (rv[k].w / 4096.0f > reach) far_ = 1; if (far_) continue; }
         int fmt = (disp & 1) ? (p->tex >> 26) & 7 : 0;
+        /* (nor glows: a texture with see-through steps (A3I5, A5I3) is light or haze, as for taking shadows below. Its
+         * half-clear parts cast, so a fairy's glow put a round dark patch on the floor and on the wall behind it (PH,
+         * Ciela getting her memories back after Crayk, playtest 2026-12-22: "clouds having weird looking shadows") */
+        { static int all = -1; if (all < 0) all = getenv("PH_SUNALL") != NULL;
+          if (!all && (fmt == 1 || fmt == 6)) continue; }
         CTex *t = NULL;
         if (fmt) { int up = g_uploads; t = texture(p, f); if (g_uploads != up) GS.tex = 0xFFFFFFFFu; }
         if (fmt && !t) fmt = 0;
@@ -1249,7 +1258,7 @@ int gl3d_render(const Poly *const *order, int n, const GlFrame *f) {
         if (dark < 0) { const char *e = getenv("PH_SUNDARK"); dark = e ? (float)atof(e) : 0.55f; e = getenv("PH_SUNBIAS"); bias = e ? (float)atof(e) : 0.002f; }
         qActiveTexture(GL_TEXTURE5); qBindTexture(GL_TEXTURE_2D, g_stex);
         qUniform1i(U.smap, 5); qUniform4fv(U.lm, 3, g_lm); qUniform1f(U.sdark, dark); qUniform1f(U.stex, 1.0f / SMAP); qUniform1f(U.sbias, bias);
-        qUniform1f(U.sreach, g_sun_game ? g_sun_reach : 0.0f);
+        qUniform1f(U.sreach, g_sun_game ? g_sun_reach : g_sun_reach_own);
     }
     qActiveTexture(GL_TEXTURE0);
     qEnable(GL_DEPTH_TEST); qEnable(GL_STENCIL_TEST);

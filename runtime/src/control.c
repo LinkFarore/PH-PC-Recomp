@@ -28,6 +28,7 @@
  * Every command gets exactly one reply line. A FATAL ends the process (the harness
  * sees end-of-file and reads stderr). */
 #include <stdarg.h>
+#include "region.h"
 #include "rt.h"
 char g_winshot[512];
 #include "single.h"
@@ -75,11 +76,11 @@ static void shot_wide(const char *path) {
 u8 g_warp_pending, g_warp_rec[20];
 static u32 g_warp_seen;
 static int g_warp_f8 = -1, g_warp_exit;
-#define WARP_REC 0x021b2e54u
+#define WARP_REC RGN(0x021b2e54u, 0x021b2e94u, 0x021b204cu, 0u)   /* (a heap record, found with PH_LOADLOG; Korea: not yet, the warp is off) */
 
 static void warp_check(void) {
     /* only the file-load record itself: a course number, entrance -2 ("where the file was saved") */
-    if (!g_warp_pending || rd32(WARP_REC) == g_warp_seen || rd32(WARP_REC) >= 71 || rd32(WARP_REC + 12) != 0xFFFFFFFEu) return;
+    if (!WARP_REC || !g_warp_pending || rd32(WARP_REC) == g_warp_seen || rd32(WARP_REC) >= 71 || rd32(WARP_REC + 12) != 0xFFFFFFFEu) return;
     /* course, map and entrance; the rest of the record stays as the game wrote it */
     for (int i = 0; i < 16; i++) if (i < 4 || (!g_warp_exit && (i < 8 || i >= 12))) wr8(WARP_REC + i, g_warp_rec[i]);
     if (g_warp_f8 >= 0 && !g_warp_exit) wr32(WARP_REC + 8, (u32)g_warp_f8);   /* optional 4th field */
@@ -161,7 +162,7 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         } else if (!strcmp(cmd, "zeldamove")) {   /* zeldamove 0|1: Gameplay > Phantom Zelda (free / default move) */
             extern int g_zelda_drawn; g_zelda_drawn = atoi(a1) ? 1 : 0; reply("ok");
         } else if (!strcmp(cmd, "textspeed")) {   /* textspeed 0|1|2: the settings menu's text speed */
-            extern int g_text_speed; g_text_speed = atoi(a1); reply("ok");
+            extern int g_text_speed_pick; g_text_speed_pick = atoi(a1); reply("ok");
         } else if (!strcmp(cmd, "hdscale")) {   /* hdscale 1|2|3: the 3D picture's resolution for the presentation */
             extern int g_hd_scale; if (!a1[0]) reply("ok %d", g_hd_scale); else { g_hd_scale = atoi(a1); reply("ok"); }   /* (no number: the scale now, after any step-down) */
         } else if (!strcmp(cmd, "texdump")) {   /* texdump 1|0: write every texture drawn to textures/dump */
@@ -203,6 +204,14 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             int write_png_alpha(const char *, const u32 *, int, int);
             const u32 *px = itemicon_get(a1, a3[0] ? atoi(a3) : 128, 0, 0.30f, 0, 0.86f);
             if (px) { int n = itemicon_size_of(px); write_png_alpha(a2, px, n, n); reply("ok %d", n); } else reply("err no model %s", a1);
+        } else if (!strcmp(cmd, "trainpng")) {   /* trainpng E,C,P,F FILE W H [GLOW [SIL]]: a whole train's picture (itemicon_train), waits for it */
+            const u32 *itemicon_train(const int *, int, int, int, int, float, float, int *); void itemicon_train_size(int *, int *); double host_seconds(void); int write_png_alpha(const char *, const u32 *, int, int);
+            int sty[4] = {-1, -1, -1, -1}; sscanf(a1, "%d,%d,%d,%d", &sty[0], &sty[1], &sty[2], &sty[3]);
+            int w = 0, h = 0, glow = -1, sil = 0; sscanf(line, "%*s %*s %*s %d %d %d %d", &w, &h, &glow, &sil);
+            int ready = 0; const u32 *px = NULL; double t0 = host_seconds();
+            while (host_seconds() - t0 < 20) { px = itemicon_train(sty, sil, glow, w, h, 1.15f, 0.30f, &ready); if (ready) break; void SDL_Delay(unsigned); SDL_Delay(20); }
+            itemicon_train_size(&w, &h);
+            if (px && ready) { write_png_alpha(a2, px, w, h); reply("ok %dx%d %.0f ms", w, h, (host_seconds() - t0) * 1e3); } else reply("err not drawn");
         } else if (!strcmp(cmd, "iconbench")) {   /* iconbench MODEL SIZE N: N turning pictures drawn (itemicon_spin), ms each; FILE written as the last */
             const u32 *itemicon_spin(const char *, int, int, int, float, float, int *); double host_seconds(void);
             int sz = a2[0] ? atoi(a2) : 288, nn = a3[0] ? atoi(a3) : 8, got = 0; double t0 = host_seconds();
@@ -317,8 +326,8 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
                 memcpy(g_warp_rec, &cc, 4); g_warp_rec[18] = (u8)mm; g_warp_rec[19] = (u8)ee;
                 g_warp_f8 = ff; g_warp_exit = 1;   /* 4th value: the word at +12 */
             } else g_warp_exit = 0;
-            g_warp_pending = 1; g_warp_seen = rd32(WARP_REC);
-            reply("ok");
+            if (!WARP_REC) reply("error: warping isn't known for this release yet");   /* (Korea) */
+            else { g_warp_pending = 1; g_warp_seen = rd32(WARP_REC); reply("ok"); }
         } else if (!strcmp(cmd, "sndvol")) {   /* sndvol MUSIC SFX: Spirit Tracks' Music / Sound effects sliders (0..100) */
             extern int g_snd_music, g_snd_sfx;
             if (a1[0]) g_snd_music = atoi(a1);
@@ -373,6 +382,16 @@ void control_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
             int menuart_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart(int); int write_png_alpha(const char *, const u32 *, int, int);
             int ok = menuart_load(), n = 0; char f[600];
             for (int i = 0; i < 64; i++) { const MP *p = menuart(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
+            reply("ok loaded %d pieces %d", ok, n);
+        } else if (!strcmp(cmd, "trainart")) {   /* trainart DIR: the train boards' pieces from the ROM (menuart.c) as DIR/N.png */
+            int menuart_train_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart_train(int); int write_png_alpha(const char *, const u32 *, int, int);
+            int ok = menuart_train_load(), n = 0; char f[600];
+            for (int i = 0; i < 128; i++) { const MP *p = menuart_train(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
+            reply("ok loaded %d pieces %d", ok, n);
+        } else if (!strcmp(cmd, "shipart")) {   /* shipart DIR: the shipyard board's pieces from the ROM (menuart.c) as DIR/N.png */
+            int menuart_ship_load(void); typedef struct { u32 *px; int w, h; } MP; const MP *menuart_ship(int); int write_png_alpha(const char *, const u32 *, int, int);
+            int ok = menuart_ship_load(), n = 0; char f[600];
+            for (int i = 0; i < 128; i++) { const MP *p = menuart_ship(i); if (!p || !p->px) break; snprintf(f, sizeof f, "%s/%02d.png", a1, i); write_png_alpha(f, p->px, p->w, p->h); n++; }
             reply("ok loaded %d pieces %d", ok, n);
         } else if (!strcmp(cmd, "objpng")) {   /* objpng FILE E I: engine E's sprite I as the engine draws it */
             int gpu2d_obj_image(int, int, u32 *, int, int, int *, int *); int write_png_alpha(const char *, const u32 *, int, int);

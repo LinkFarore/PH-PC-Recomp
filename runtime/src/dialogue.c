@@ -19,6 +19,7 @@
  * the CRC-32 of that page in the ROM: a page that doesn't match (another language,
  * another revision) is left alone. tools/dialogue/dlgtool.py checks the rules. */
 #include <ctype.h>
+#include "region.h"
 #include "rt.h"
 #include "dialogue.h"
 #include "keybind.h"
@@ -444,13 +445,13 @@ static void install(Loaded *l) {
 }
 
 /* main:020372ac BMGGroups::Load(this, file index, heap kind) */
-void f_main_020372ac_orig(Cpu *c);
+void f_main_020372ac_orig(Cpu *c), f_main_020372f0_orig(Cpu *c), hle_bmg_load_orig(Cpu *c);
 void hle_bmg_load(Cpu *c) {
     u32 self = c->r[0]; int idx = (int)c->r[1];
     u32 ents = rd32(self), n = rd32(self + 4);
     u32 before[64];
     for (u32 i = 0; i < n && i < 64; i++) before[i] = rd32(ents + i * 0x1C);
-    f_main_020372ac_orig(c);
+    RGN(f_main_020372ac_orig, f_main_020372f0_orig, hle_bmg_load_orig, hle_bmg_load_orig)(c);
     init_once();
     if (!g_enabled || idx < 0 || idx >= NBMG) return;
     for (u32 i = 0; i < n && i < 64; i++) {
@@ -471,11 +472,11 @@ void hle_bmg_load(Cpu *c) {
  * looked up here first. The port notes the latest lookup per file and the frame, so a
  * line the game draws as pixels (Linebeck's remarks on the top screen at sea) can be
  * drawn again from its text (single.c top_remark). */
-void f_main_02037214_orig(Cpu *c);
+void f_main_02037214_orig(Cpu *c), f_main_02037258_orig(Cpu *c), hle_bmg_entry_orig(Cpu *c);
 static struct { int msg; u64 frame; } g_last_msg[40];
 void hle_bmg_entry(Cpu *c) {
     u32 self = c->r[0]; int m = (int)(c->r[1] & 0xFFFF);
-    f_main_02037214_orig(c);
+    RGN(f_main_02037214_orig, f_main_02037258_orig, hle_bmg_entry_orig, hle_bmg_entry_orig)(c);
     for (int k = 0; k < g_nloaded; k++)
         if (g_loaded[k].entry == self && g_loaded[k].idx >= 0 && g_loaded[k].idx < 40) {
             g_last_msg[g_loaded[k].idx].msg = m; g_last_msg[g_loaded[k].idx].frame = g_frames;
@@ -542,7 +543,7 @@ static int msg_text(int idx, int msg, char *out, int max) {
                 int len = rd8(p + 2);
                 if (rd8(p + 3) == 0xFF && rd16(p + 4) == 0 && len >= 8) { out[o++] = 1; out[o++] = (char)('0' + rd16(p + 6) % 10); }
                 if (rd8(p + 3) == 0xFE && rd16(p + 4) == 0)   /* the player's name (the save's, UTF-16 at 020ec5f8, found by searching RAM) */
-                    for (u32 a = 0x020EC5F8u, i = 0; i < 8 && o < max - 8; i++) {
+                    for (u32 a = RGN(0x020EC5F8u, 0x020EC658u, 0u, 0u), i = 0; i < 8 && o < max - 8; i++) {
                         u16 ch = (u16)rd16(a + i * 2);
                         if (!ch) break;
                         if (ch < 0x80) out[o++] = (char)ch;

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Phantom Hourglass PC Recomp",
+  "repo": "LinkFarore/PH-PC-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Phantom Hourglass game file (.nds: USA, Europe or Japan)",
+      "help": "Dumped from your own game card: the USA, European or Japanese release (the Korean one isn't supported yet). A raw dump of a card works too.",
+      "formats": [{ "type": "file", "extensions": ["nds"] }],
+      "check": { "ids": ["AZEE", "AZEP", "AZEJ"] },
+      "dumps": [
+        { "name": "Legend of Zelda, The - Phantom Hourglass (USA) (En,Fr,Es)", "size": 67108864, "crc32": "8b431c41" }
+      ]
+    },
+    {
+      "id": "bios7",
+      "label": "Your DS's ARM7 BIOS (bios7.bin, 16 KB)",
+      "help": "Dumped from your own DS. Without it here, the game looks next to itself and in the folder above, then asks.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["bin"] }]
+    },
+    {
+      "id": "bios9",
+      "label": "Your DS's ARM9 BIOS (bios9.bin, 4 KB)",
+      "help": "Dumped from your own DS. Without it here, the game looks next to itself and in the folder above, then asks.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["bin"] }]
+    }
+  ],
+  "start": {
+    "program": ["ph-native.exe", "ph-native"],
+    "env": {
+      "RECOMP_GAME": "{input:game}",
+      "RECOMP_BIOS7": "{input:bios7}",
+      "RECOMP_BIOS9": "{input:bios9}"
+    }
+  },
+  "saves": ["{install}/PhantomHourglass.sav", "{install}/settings.ini"],
+  "folders": {
+    "logs": [{ "path": "{install}" }],
+    "screenshots": [{ "path": "{install}/screenshots" }],
+    "textures": [{ "path": "{install}/textures" }]
+  },
+  "actions": [
+    { "id": "screenshots", "label": "Open Screenshots Folder", "help": "Pictures taken with F12.", "open": "screenshots" },
+    { "id": "textures", "label": "Open Textures Folder", "help": "Where texture packs go.", "open": "textures" }
+  ],
+  "exit_codes": {
+    "1": "The game didn't get its files: your Phantom Hourglass .nds (USA, Europe or Japan) and the DS BIOS (bios7.bin, bios9.bin). Pick them again on the game's page."
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "opengl": "3.3" } },
+    "linux": { "glibc": "2.38", "graphics": { "opengl": "3.3" } }
+  }
+}

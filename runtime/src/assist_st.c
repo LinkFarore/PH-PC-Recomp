@@ -787,7 +787,11 @@ static void shop_wares_track(void) {   /* (every frame: the close-up's camera is
          * 2026-12-19, "a few frames ... where it seems to go into an overhead view"; their places on the screen, which
          * only the clicks need, once the camera has come to the close-up with every ware in view) */
         if (n) { memcpy(g_sw_actor, ac, sizeof ac); memcpy(g_sw_id, id, sizeof id); g_sw_n = n; g_sw_seen = g_frames; }
-        if (n && ok) { memcpy(wx, px, sizeof px); memcpy(wy, py, sizeof py); g_sw_at = g_frames; }
+        /* (and only from the close-up's frames: the 3D engine shown on top (measured in Castle Town's shop and the Anouki
+         * General Store, the close-up's frames every one, the shopkeeper's never). Castle Town's shopkeeper camera puts
+         * wares off the screen, which alone had told the frames apart; the Anouki store's keeps all five on it, so the
+         * taps went to the shopkeeper's view and no ware could be picked; nightly 10) */
+        if (n && ok && gpu_a_on_top()) { memcpy(wx, px, sizeof px); memcpy(wy, py, sizeof py); g_sw_at = g_frames; }
         else if (!n) g_sw_n = 0;
     }
 }
@@ -1094,6 +1098,26 @@ static int rail_train(float *x, float *y) {
         *x = sx + 8.0f; *y = sy + 8.0f;
         return 1;
     }
+    /* Not at tile 51: found by its picture (2026-12-21, playtest: after the Collection a station sometimes couldn't be
+     * chosen; a train icon loaded at another place in sprite memory would do that). Any 16x16 square sprite whose
+     * drawn shape is the icon's (the colours too, or the shape alone). Logged once a session if even that fails. */
+    {   int gpu2d_obj_image(int e, int i, u32 *out, int maxw, int maxh, int *pw, int *ph);
+        static u32 img[64 * 64];
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < 128; i++) {
+                const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+                u16 a0 = (u16)(o[0] | o[1] << 8), a1 = (u16)(o[2] | o[3] << 8);
+                if ((a0 & 0x300) == 0x200 || (a0 >> 14) != 0 || (a1 >> 14) != 1) continue;
+                int w, h; if (!gpu2d_obj_image(e, i, img, 64, 64, &w, &h)) continue;
+                u64 hc = 1469598103934665603ull, hs = 1469598103934665603ull;
+                for (int k = 0; k < w * h; k++) { u32 c = img[k] >> 24 ? img[k] : 0; hc = (hc ^ c) * 1099511628211ull; hs = (hs ^ (u32)(c != 0)) * 1099511628211ull; }
+                if (pass == 0 ? hc != 0x8d3b284baf066673ull : hs != 0x57ce0b05f3930c28ull) continue;
+                int sx = a1 & 0x1FF, sy = a0 & 0xFF; if (sx >= 256) sx -= 512; if (sy >= 192) sy -= 256;
+                *x = sx + 8.0f; *y = sy + 8.0f;
+                return 1;
+            }
+    }
+    { static int said; if (!said) { said = 1; fprintf(stderr, "[train-input] f%llu: the rail map's train icon wasn't found (a station is tapped instead of routed)\n", (unsigned long long)g_frames); } }
     return 0;
 }
 static float g_rd[192 * 256]; static int g_rprev[192 * 256], g_heap[192 * 256 * 4], g_nheap;
@@ -1239,8 +1263,13 @@ static int train_notch(void) {
     for (int i = 0; i < 128; i++) {
         const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
         int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0];
-        if (g_lh) x = 256 - x - 32;   /* (the handle is 32 wide: mirrored, its left edge) */
-        if ((o[1] & 3) == 2 || (o[5] >> 4) != 8 || x < 200 || x > 215 || y >= 192) continue;
+        /* (left-handed, the gear box is on the left and the handle's left edge at x 16 / 16 / 16 / 33 for the four notches:
+         * not a mirror of the right-handed 211 / 210 / 209 / 209 in reverse, so the mirrored test lost the handle there
+         * and every push was ignored. Playtest 2026-12-21 18:57, left-handed: "In the video I try pushing up on the stick
+         * numerous times with no success. I also tried using the D pad". The handle is the first palette-8 sprite in the
+         * gear box's columns either way) */
+        int in_box = g_lh ? x <= 56 : x >= 200 && x <= 215;
+        if ((o[1] & 3) == 2 || (o[5] >> 4) != 8 || !in_box || y >= 192) continue;
         int best = 0;
         for (int k = 1; k < 4; k++) if (abs(y - k_notch_y[k]) < abs(y - k_notch_y[best])) best = k;
         return best;
@@ -1273,7 +1302,7 @@ static int train_handle(int *hx, int *hy) {
     *hx = (x0 + x1) / 2; *hy = (y0 + (y1 > 191 ? 191 : y1)) / 2 + 8;
     return 1;
 }
-static struct { int on, whistle, look, has_tgt, rabbit; float lx, ly, tx, ty; u32 tgt; } g_tr;
+static struct { int on, whistle, look, has_tgt, rabbit; u64 want; float lx, ly, tx, ty, my; u32 tgt; } g_tr;
 /* Is (x, y) on one of the touch screen's own sprites (the gear lever, whistle cord, Route, Menu, the track
  * switch, ...), within m px? A tap there presses that button, not the creature drawn behind it: a cannon shot
  * at a boar behind the Route button opened the rail map (2026-12-14, PH lesson 34). On the DS a player taps a
@@ -1302,6 +1331,19 @@ void assist_st_net_lead(float f) { K_NET_LEAD = f; }
  * Creatures: actors whose profile (+0x90) has kind 2 at +0x16 (boars WDBA / WDRD, birds TBRD, bandits, ...;
  * signals, crossings and scenery are kind 8), except the Spirit Train itself (TRSP) and SPID (never seen, never
  * moves); rabbits (RB1T) always, and first; within 36 units of the camera. Measured on a Forest Realm ride: the cannon's ball (CNBL) flies to the tapped spot. */
+static const float TR_NEAR = 6.0f;   /* (px of the view a unit of distance counts as) */
+static int cannonball_out(void) {   /* a cannonball (CNBL) still flying: the cannon won't fire again until it's gone */
+    u32 m = rd32(0x027E0CE4u);
+    if (!in_ram(m)) return 0;
+    u32 t = rd32(m), e = rd32(m + 4);
+    if (!in_ram(t) || e < t || e - t > 4 * 1024) return 0;
+    for (u32 q = t; q < e; q += 4) {
+        u32 a = rd32(q), pr;
+        if (!in_ram(a) || (rd32(a + 0x58) & 1) == 0 || !in_ram(pr = rd32(a + 0x90))) continue;
+        if (rd32(pr + 0x20) == FCC('C','N','B','L')) return 1;
+    }
+    return 0;
+}
 static int train_target(void) {
     u32 m = rd32(0x027E0CE4u);
     g_tr.has_tgt = 0;
@@ -1332,9 +1374,15 @@ static int train_target(void) {
         { static char skip[64]; const char *sk = getenv("PH_TRSKIP"); if (sk) { snprintf(skip, sizeof skip, "%s", sk); char f4[5] = {(char)(fc >> 24), (char)(fc >> 16), (char)(fc >> 8), (char)fc, 0}; if (strstr(skip, f4)) continue; } }
         float x = q12(rd32(a + 4)), y = q12(rd32(a + 8)), z = q12(rd32(a + 12)), sx, sy;
         if (y < -1000 || (x - hx) * (x - hx) + (z - hz) * (z - hz) > 36.0f * 36.0f) continue;   /* (in the cannon's reach) */
-        /* (the marker's spot, 0.6 above its feet; if a DS button is drawn there, the first other part of its body
-         * that is clear of every button; none: it can't be shot from here) */
-        static const float k_up[5] = {0.6f, 0.3f, 1.0f, 0.05f, 1.4f};
+        /* (the spot tapped: a creature 0.1 above its feet, as PH's sea cannon taps; if a DS button is drawn there, the
+         * first other part of its body that is clear of every button; none: it can't be shot from here. The ball flies
+         * to where the tap's line meets the ground, so a tap on the body (0.6 up, as before) sent it over the boars:
+         * the Forest Realm ride, 7,000 frames, ended with 12 of 32 train quarter-hearts that way and 32 of 32 this way.
+         * The Target Range's signs, boards and balloons stand up off their spot and keep 0.6: 1,100 points there
+         * against 980) */
+        static const float k_low[5] = {0.1f, 0.3f, 0.05f, 0.6f, 1.0f}, k_body[5] = {0.6f, 0.3f, 1.0f, 0.05f, 1.4f};
+        int range = fc == FCC('S','T','T','G') || fc == FCC('S','P','T','G') || fc == FCC('P','C','T','G');
+        const float *k_up = rabbit || range ? k_body : k_low;
         int ok = 0;
         for (int k = 0; k < 5 && !ok; k++) {
             if (!st_project(x, y + k_up[k], z, &sx, &sy)) continue;
@@ -1342,9 +1390,17 @@ static int train_target(void) {
             ok = !touch_sprite_at(sx, sy, 3);
         }
         if (!ok) continue;
-        float d = (sx - 128) * (sx - 128) + (sy - 80) * (sy - 80) - (rabbit ? 1e6f : 0);
+        /* (nearest the middle of the view, and near the train: the ones attacking come first, as PH's sea cannon
+         * does. Playtest 2026-12-21: "Canon aiming is a bit rough. Phantom Hourglass had a bit more consistency with
+         * hitting hostile targets"; the middle alone chose a boar far up the line over one charging alongside) */
+        float dd = sqrtf((x - hx) * (x - hx) + (z - hz) * (z - hz)) * TR_NEAR;
+        float d = (sx - 128) * (sx - 128) + (sy - 80) * (sy - 80) + dd * dd - (rabbit ? 1e6f : 0);
         if (a == g_tr.tgt) d -= 900;   /* (keep the one marked, unless another is clearly nearer the middle) */
-        if (d < best) { best = d; g_tr.tgt = a; g_tr.tx = sx; g_tr.ty = sy; g_tr.rabbit = rabbit; g_tr.has_tgt = 1; }
+        if (d < best) {
+            float mx, my;   /* (the marker stays over its body) */
+            best = d; g_tr.tgt = a; g_tr.tx = sx; g_tr.ty = sy; g_tr.rabbit = rabbit; g_tr.has_tgt = 1;
+            g_tr.my = st_project(x, y + 0.6f, z, &mx, &my) && my < sy ? my : sy;
+        }
     }
     if (!g_tr.has_tgt) g_tr.tgt = 0;
     return g_tr.has_tgt;
@@ -1367,7 +1423,10 @@ static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *key
         if (to >= 0 && to <= 3) {
             float y0 = k_notch_y[n] + 16.0f, y1 = k_notch_y[to] + 16.0f;
             float lx = MX(242);
-            script_clear(); push(1, lx, y0, 3);
+            /* (the pen comes up first: looking round holds it down on the view, and a stroke that went on from there
+             * was the camera's drag, never the lever. Playtest: "When the train goes into reverse, it gets stuck";
+             * the right stick held to look back, even tilted 0.4, kept the lever where it was) */
+            g_tr.look = 0; pen_up_first(); push(1, lx, y0, 3);
             for (int k = 1; k <= 8; k++) push(1, lx, y0 + (y1 - y0) * k / 8.0f, 1);
             push(1, lx, y1, 3); push(0, lx, y1, 3);
         }
@@ -1376,19 +1435,26 @@ static void train_frame(const AssistInput *in, const AssistInput *prev, u16 *key
     int hx, hy;
     if ((left || right) && train_switch_up() && train_handle(&hx, &hy)) {   /* the switch: slide its handle that way */
         float d = left ? -44.0f : 44.0f;
-        script_clear(); push(1, (float)hx, (float)hy, 3);
+        g_tr.look = 0; pen_up_first(); push(1, (float)hx, (float)hy, 3);
         for (int k = 1; k <= 8; k++) push(1, hx + d * k / 8.0f, (float)hy, 1);
         push(1, hx + d, (float)hy, 3); push(0, hx + d, (float)hy, 3);
         return;
     }
     if (in->roll || in->tr_whistle) {   /* the whistle: the cord pulled down while B (or the train's whistle key) is held */
         /* (pulled to y 100: the cord's pull, _38_58 +0x33C, is 8 of 8 from y 90; the old 66 gave 5, half a whistle) */
-        if (!g_tr.whistle) { g_tr.whistle = 1; script_clear(); push(1, MX(237), 24, 2); for (int k = 1; k <= 6; k++) push(1, MX(237), 24 + k * 12.7f, 1); }
+        if (!g_tr.whistle) { g_tr.whistle = 1; g_tr.look = 0; pen_up_first(); push(1, MX(237), 24, 2); for (int k = 1; k <= 6; k++) push(1, MX(237), 24 + k * 12.7f, 1); }
         else { *touch = 1; *tx = (int)MX(237); *ty = 100; }
         return;
     }
     if (g_tr.whistle) { g_tr.whistle = 0; script_clear(); push(0, MX(237), 100, 3); return; }
-    if ((in->action && !prev->action) || (in->tr_cannon && !prev->tr_cannon)) {   /* the cannon (or the net): at the marked creature, else ahead */
+    /* (a press while a ball is still flying is kept, up to 50 frames, and fired the moment the cannon is ready: the DS
+     * cannon takes no second shot while its ball flies, and every other press was lost) */
+    /* (kept until a frame, not counted down here: this runs only while riding, so a count could outlast a station stop
+     * or the rail map and fire minutes later; review 2026-12-21. Riding stopping clears it too) */
+    if ((in->action && !prev->action) || (in->tr_cannon && !prev->tr_cannon)) g_tr.want = g_frames + 50;
+    if (g_tr.want && g_frames > g_tr.want) g_tr.want = 0;
+    if (g_tr.want && (!cannonball_out() || (train_target() && g_tr.rabbit))) {   /* the cannon (or the net): at the marked creature, else ahead */
+        g_tr.want = 0;
         float rx, ry;   /* (a rabbit is small: tapped on its body, not where the marker points above it) */
         if (train_target()) {
             u32 a = g_tr.tgt;
@@ -2345,6 +2411,8 @@ static AssistInput g_prev;
  * screen's copies are hidden while it does. Counts: the item manager, *(*027E0CE0 + 0x2C), +0x16 tears, +0x17 keys
  * (Inventory). Only what the game itself shows is drawn, so outside the Tower and dungeons nothing appears. */
 int g_st_cnt_e = -1, g_st_tears[3], g_st_ntears, g_st_keys[8], g_st_nkeys, g_st_cnt_drawn = -100, g_st_hearts_bottom = 16;
+static struct { int slot; u8 attr[6]; } g_st_cnt_hid[11];   /* (the hidden slots and their sprite words when hidden) */
+static int g_st_cnt_nhid;
 static void st_counters(void) {
     g_st_ntears = g_st_nkeys = 0;
     u32 b = rd32(0x027E0CE0u); if (!in_ram(b)) return;
@@ -2379,11 +2447,46 @@ static void st_counters(void) {
         }
         g_st_hearts_bottom = bot > 0 && bot < 40 ? bot : 16;
     }
+    g_st_cnt_nhid = 0;
     if ((int)g_frames - g_st_cnt_drawn <= 2) {   /* (drawn under the hearts: not again on the map screen) */
         extern u32 g_obj_hide[2][4];
-        for (int k = 0; k < g_st_ntears; k++) g_obj_hide[e][g_st_tears[k] >> 5] |= 1u << (g_st_tears[k] & 31);
-        for (int k = 0; k < g_st_nkeys; k++) g_obj_hide[e][g_st_keys[k] >> 5] |= 1u << (g_st_keys[k] & 31);
+        for (int k = 0; k < g_st_ntears + g_st_nkeys; k++) {
+            int slot = k < g_st_ntears ? g_st_tears[k] : g_st_keys[k - g_st_ntears];
+            g_obj_hide[e][slot >> 5] |= 1u << (slot & 31);
+            g_st_cnt_hid[g_st_cnt_nhid].slot = slot;
+            memcpy(g_st_cnt_hid[g_st_cnt_nhid].attr, &g_oam[(e ? 0x400 : 0) + slot * 8], 6);
+            g_st_cnt_nhid++;
+        }
     }
+}
+/* The map screen's tears and keys are hidden by sprite slot, but the hiding is decided from the sprite table the game
+ * copied in during the last VBlank and applied to the next frame's (PH twin item 131): when the game moves its sprites to
+ * other slots (a map marker coming or going shifts every sprite after it), the wrong sprite was hidden for a frame and a
+ * tear showed in the corner map. Right before the frame is drawn (assist_icons_refresh, frontend_headless.c), each hidden
+ * slot's sprite words are checked against the table as it is then; a moved one is followed, a gone one let be. */
+void assist_st_counters_refresh(void) {
+    extern u32 g_obj_hide[2][4];
+    int e = g_st_cnt_e; if (e < 0 || !g_st_cnt_nhid) return;
+    const u8 *base = &g_oam[e ? 0x400 : 0];
+    static int lg = -1; if (lg < 0) lg = getenv("PH_CNTLOG") != NULL;
+    /* (two passes: every moved one's old slot shown first, then every one hidden where it is now. In one pass a sprite
+     * moved into the next one's old slot was shown again when that next one was looked at; review 2026-12-21) */
+    int moved = 0;
+    for (int k = 0; k < g_st_cnt_nhid; k++) {
+        int s = g_st_cnt_hid[k].slot;
+        if (s < 0 || !memcmp(base + s * 8, g_st_cnt_hid[k].attr, 6)) continue;
+        g_obj_hide[e][s >> 5] &= ~(1u << (s & 31));   /* (another sprite there now: shown) */
+        int j = 0;
+        for (; j < 128; j++) if (!memcmp(base + j * 8, g_st_cnt_hid[k].attr, 6)) break;
+        if (lg) fprintf(stderr, "[counters] f%llu slot %d moved -> %d\n", (unsigned long long)g_frames, s, j < 128 ? j : -1);
+        if (j < 128) g_st_cnt_hid[k].slot = j;
+        moved = 1;
+    }
+    if (moved)
+        for (int k = 0; k < g_st_cnt_nhid; k++) {
+            int j = g_st_cnt_hid[k].slot;
+            if (j >= 0 && j < 128 && !memcmp(base + j * 8, g_st_cnt_hid[k].attr, 6)) g_obj_hide[e][j >> 5] |= 1u << (j & 31);
+        }
 }
 
 static const char *g_hint;
@@ -2497,7 +2600,21 @@ static void st_no_dizzy(void) {
     if (o < 0x02000000u || o >= 0x02400000u || rd32(o + 4) != 0x027E0478u || rd32(o + 8) != 0x027E05CCu) return;
     if ((s16)rd16(o + 0x30) > 0) wr16(o + 0x30, 0);
 }
+static int tb_where(void); static void tb_step(const AssistInput *in, const AssistInput *pv, u16 dn);   /* (the train boards, below) */
+/* Sun shadows: cast and received only up to a reach from the camera (gl3d.c g_sun_reach_own, clip w). The sky is real
+ * geometry in this game (a backdrop and cloud polygons, 80 to 200 from the camera in the opening), and it took the long
+ * shadows of near things: dark wedges across it (playtest 2026-12-21 18:57, the opening on his card: "shadows are being
+ * caused by geometry in the background casting a shadow that doesn't need one, such as skybox elements"). Measured: the
+ * opening's train under 10, its scenery 20 to 60, the sky, clouds and far mountains 80 to 200; Aboda all within 40. On
+ * the train 40 (the train, the track, what attacks and the scenery beside it; the cannon reaches 36), elsewhere 60. */
+static void st_sun_reach(void) {
+    extern float g_sun_reach_own;
+    g_sun_reach_own = gs_mode() == GS_ADVENTURE && gs_is_train() ? 40.0f : 60.0f;
+}
 void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
+    st_sun_reach();
+    { extern int g_text_speed, g_text_speed_pick; g_text_speed = g_text_speed_pick; }   /* (the menu's text speed; PH's
+                                                                                * page-start pause is in assist.c) */
     {   /* sprites the port hides this frame: Zelda's remark box once the port shows her line (assist.c) */
         extern u32 g_obj_hide[2][4]; void assist_remark_box_hide(void);
         memset(g_obj_hide, 0, sizeof g_obj_hide);
@@ -2517,6 +2634,13 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     { extern int g_assist_mic; g_assist_mic = in.blow ? 1 : 0; }   /* Blow (L3 / B key): blowing into the microphone */
     g_prev = in;
     int mode = gs_mode(), ui = gs_ui_mode();
+    if (g_train_board && tb_where() && !*touch) {   /* a train board: its own keys; the game's screens are the port's taps */
+        u16 tdn = (u16)(g_pkeys & ~*keys); g_pkeys = *keys;
+        if (!gs_ui_changing()) tb_step(&in, &prev, tdn);   /* (on the way in or out: shown, not worked) */
+        *keys |= 0x03FF; *ext |= 3;
+        g_nav = 0; g_focus = -1; g_focus_ok = 0; g_nchoice = 0; g_hint = NULL;
+        goto tb_feed;
+    }
     int assist_paused(void);
     int paused = assist_paused();
     int field = mode == GS_ADVENTURE && ui == 1 && !gs_ui_changing() && !paused;   /* (the pause screen: the DS's own buttons) */
@@ -2900,8 +3024,40 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     }
 
     int riding = field && !nav && !*touch && gs_is_train();
+    {   /* (st-native.log: on the train and its rail map, each Action press and each push of the look stick, with what
+         * the port made of it, up to 150 a session. Playtest 2026-12-21: after the Collection the right stick, Action
+         * and choosing a station sometimes did nothing, and the harness's runs don't show it) */
+        static int lines; static int was_look;
+        int look = in.cam_x * in.cam_x + in.cam_y * in.cam_y > 0.0625f;
+        int ontrain = mode == GS_ADVENTURE && (gs_is_train() || ui == 3);
+        if (ontrain && lines < 150 && ((in.action && !prev.action) || (look && !was_look) || (in.item && !prev.item))) {
+            lines++;
+            fprintf(stderr, "[train-input] f%llu %s: ui %d%s field %d nav %d touch %d script %d riding %d focus %d/%d choices %d look %d whistle %d paused %d\n",
+                    (unsigned long long)g_frames, in.action && !prev.action ? "Action" : look && !was_look ? "look" : "Route",
+                    ui, gs_ui_changing() ? " (changing)" : "", field, nav, *touch, g_nscript, riding, g_focus, g_ntg, g_nchoice,
+                    g_tr.look, g_tr.whistle, paused);
+        }
+        was_look = look;
+        /* (and each push of the lever, up or down, by the D-pad or either stick, with the lever's notch then and 30 frames
+         * later. Playtest 2026-12-21 18:19, an Xbox controller's left stick: "When the train goes into reverse, it gets
+         * stuck"; the harness's stick and D-pad shift out of reverse everywhere tried) */
+        static int sdir, after, from, lv;
+        int sd = in.walk_y < -0.6f ? 1 : in.walk_y > 0.6f ? 2 : 0;
+        int push = (sd && sd != sdir) || (dn & 0xC0) || (in.tr_fast && !prev.tr_fast) || (in.tr_slow && !prev.tr_slow);
+        sdir = sd;
+        if (ontrain && push && lv < 200) {
+            lv++; from = train_notch(); after = 30;
+            fprintf(stderr, "[train-lever] f%llu %s (%s): notch %d, ui %d%s field %d nav %d touch %d script %d riding %d look %d "
+                    "whistle %d stick %.2f,%.2f cam %.2f,%.2f\n", (unsigned long long)g_frames,
+                    sd == 1 || (dn & 0x40) || in.tr_fast ? "up" : "down", sd ? "stick" : (dn & 0xC0) ? "D-pad" : "train key",
+                    from, ui, gs_ui_changing() ? " (changing)" : "", field, nav, *touch, g_nscript, riding, g_tr.look,
+                    g_tr.whistle, in.walk_x, in.walk_y, in.cam_x, in.cam_y);
+        } else if (after > 0 && --after == 0)
+            fprintf(stderr, "[train-lever] f%llu   30 frames on: notch %d (was %d), riding %d script %d\n", (unsigned long long)g_frames,
+                    train_notch(), from, riding, g_nscript);
+    }
     if (riding) { train_frame(&in, &prev, keys, dn, touch, tx, ty); g_hint = "train"; }
-    else g_tr.whistle = g_tr.look = 0;
+    else { g_tr.whistle = g_tr.look = 0; g_tr.want = 0; }
     /* the field: walking, the action button, the sword */
     /* Item button (Settings > Gameplay): Toggle: a press readies the item and aims as holding it does, the next
      * press uses it (two quick presses: used at once, ahead). For players who can't hold a button down. */
@@ -2937,7 +3093,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
         }
         g_hint = "rabbit";
     }
-    if (riding && !g_nscript && train_target()) { g_st_prompt_x = g_tr.tx; g_st_prompt_y = g_tr.ty - 10; g_st_prompt_verb = g_tr.rabbit ? "Catch" : "Fire"; }
+    if (riding && !g_nscript && train_target()) { g_st_prompt_x = g_tr.tx; g_st_prompt_y = g_tr.my - 10; g_st_prompt_verb = g_tr.rabbit ? "Catch" : "Fire"; }
     int zelda = field && !nav && !riding && !aiming && !*touch && zelda_frame(&in, &prev, keys, touch, tx, ty);
     if (!field || nav || riding) { g_zl.hold = 0; g_zl.has_view = 0; g_zd.push = 0; if (g_zp.on) g_zp.on = 0; g_zp.arm = 0; }   /* (her mode is kept through a message or a menu) */
     if (zelda) g_hint = "zelda";
@@ -3018,6 +3174,7 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     /* the title ("Touch the screen!"): Action / Start taps */
     if (mode == GS_STARTUP && !*touch && g_nscript == 0 && ((in.action && !prev.action) || (dn & 8))) tap(128, 96);   /* (Action or Start) */
 
+tb_feed:
     act_frame();
     if (g_pos < g_nscript && !*touch) {
         Step s = g_script[g_pos++];
@@ -3402,6 +3559,312 @@ int assist_st_shop_view(ShopView *v) {
 }
 /* (g_shop_click: a click on the board, single.c through assist_shop_click, done in the nav step) */
 void assist_st_shop_click(int what) { g_shop_click = what + 1; }
+
+/* ------------------------------------------------------------- the train boards (2026-12-20)
+ * Alfonzo's Arrange Cars (Aboda, touch-screen UI 14) and Linebeck's Purchase Car (the Trading Post, UI 19) each as one
+ * board (single.c place_trainboard; mockups A and B, chosen in playtest: "This Purchase car screen looks good, and this
+ * Arrange cars screen looks good"). The game still runs them: the board's choices are the port's taps on the game's
+ * own screens underneath (its kind icons, its list's tabs, scroll arrows and rows, OK, its answers, Buy / Quit), so
+ * a car is bought and put on the train by the game itself. What the board shows is read from the game:
+ *  - the train: *(*0x027E0CE0 + 0x34): +0x10 the style on the train per kind (u32: engine, cannon, passenger car,
+ *    freight car), +0x30 the cars owned (bit style * 4 + kind);
+ *  - the list: its row objects (vtable ov000 Rev 0 020b1eac, Rev 1 020b1eec): +0x14 x, y (120; 65 / 101 / 137 shown,
+ *    the spare at 173; elsewhere while the list is put away), +0x44 the row's style;
+ *  - Linebeck's prices: ov036 + 0x7e08 (Rev 0 02120da8, Rev 1 02120eec), 28 cars ((style - 1) * 4 + kind) of three
+ *    (treasure, count) bytes; the treasures held: the treasure manager (*Rev 0 020b64f0, Rev 1 020b6538) +0x3C, s16 x 16;
+ *  - the words: village.bmg's, the latest the game looked up (106-109 Linebeck's, 241-243 Alfonzo's); the names and
+ *    descriptions collect.bmg's (engines 184.., cannons 152.., passenger cars 200.., freight cars 168.., each with
+ *    its description 8 before; treasures 126..); the buttons' shop.bmg's.
+ * Measured (harness, 2026-12-20): at Alfonzo's a tapped row puts that car on the train at once, and any number of
+ * kinds may be changed in one visit; OK asks "Is this good?" (Go Back / OK!), OK! keeps them all; Back puts them all
+ * back and leaves; a car not owned is a blank row that takes no tap. At Linebeck's a tapped row is only chosen; OK
+ * shows its price (Quit / Buy), Buy takes the treasures and marks it owned, then "Now let's fit that new car to your
+ * train!" (Later / Yes; Yes puts it on). Both lists scroll a row per tap of their arrows. */
+int g_train_board;
+static struct {
+    int on, where, part, gpart, cur, goal, want, btn, click, ok_sent, buying;
+    u64 last, tap_at, ok_at, buy_at;
+    u32 rows[8]; int nrows; u64 scanned;
+    int orig[4];
+    char names[4][8][48], descs[4][8][200], tname[16][40], words[16][24];   /* (read once) */
+    int named;
+} g_tb;
+static u32 tb_train(void) { u32 b = rd32(0x027E0CE0u); if (!in_ram(b)) return 0; u32 t = rd32(b + 0x34); return in_ram(t) ? t : 0; }
+static u32 tb_row_vt(void) { return g_gen_rom_version == 1 ? 0x020b1eecu : 0x020b1eacu; }
+static u32 tb_costs(void) {
+    u32 a = g_gen_rom_version == 1 ? 0x02120eecu : 0x02120da8u;
+    for (int i = 0; i < 28 * 3; i++) {   /* (ov036 loaded: every entry a treasure 0..15 with a count, or none; counts go to 12) */
+        int t = rd8(a + i * 2), c = rd8(a + i * 2 + 1);
+        if (c > 30 || (c && t > 15)) return 0;
+    }
+    return rd8(a + 1) ? a : 0;
+}
+static int tb_have(int t) { u32 m = rd32(g_gen_rom_version == 1 ? 0x020b6538u : 0x020b64f0u); return in_ram(m) ? (s16)rd16(m + 0x3C + t * 2) : -1; }
+/* a message's text from the dump's file (codes left out; '\n' between lines) */
+static int tb_text(const char *file, int msg, char *out, int max) {
+    char path[64]; snprintf(path, sizeof path, "English/Message/%s.bmg", file);
+    u32 n = 0; const u8 *d = romfs_file(path, &n); out[0] = 0;
+    if (!d || n < 0x40 || memcmp(d, "MESGbmg1", 8)) return -1;
+#define T16(o) ((o) + 1 < n ? (u32)(d[o] | d[(o) + 1] << 8) : 0u)
+#define T32(o) (T16(o) | T16((o) + 2) << 16)
+    u32 so = 0x20, inf = 0, dat = 0;
+    for (int i = 0; i < 8 && so + 8 <= n; i++) {
+        u32 mg = T32(so), sz = T32(so + 4);
+        if (mg == 0x31464E49u) inf = so;
+        if (mg == 0x31544144u) dat = so + 8;
+        if (sz < 8) break;
+        so += sz;
+    }
+    if (!inf || !dat || msg < 0 || (u32)msg >= T16(inf + 8)) return -1;
+    u32 p = dat + (T32(inf + 0x10 + (u32)msg * T16(inf + 10)) & ~1u);
+    int k = 0;
+    for (int guard = 0; guard < 2000 && k < max - 4 && p + 1 < n; guard++) {
+        u16 ch = (u16)T16(p); p += 2;
+        if (!ch) break;
+        if (ch == 0x1A) { int sz = d[p]; p += sz > 2 ? (u32)sz - 2 : 0; continue; }
+        if (ch < 0x80) out[k++] = (char)ch;
+        else if (ch < 0x800) { out[k++] = (char)(0xC0 | ch >> 6); out[k++] = (char)(0x80 | (ch & 63)); }
+        else { out[k++] = (char)(0xE0 | ch >> 12); out[k++] = (char)(0x80 | ((ch >> 6) & 63)); out[k++] = (char)(0x80 | (ch & 63)); }
+    }
+#undef T16
+#undef T32
+    out[k] = 0;
+    return k;
+}
+static void tb_name_all(void) {
+    if (g_tb.named) return;
+    static const int base[4] = {184, 152, 200, 168};
+    for (int k = 0; k < 4; k++) for (int s = 0; s < 8; s++) {
+        tb_text("collect", base[k] + s, g_tb.names[k][s], sizeof g_tb.names[k][s]);
+        tb_text("collect", base[k] - 8 + s, g_tb.descs[k][s], sizeof g_tb.descs[k][s]);
+        for (char *q = g_tb.descs[k][s]; *q; q++) if (*q == '\n') *q = ' ';
+    }
+    for (int t = 0; t < 16; t++) tb_text("collect", 126 + t, g_tb.tname[t], sizeof g_tb.tname[t]);
+    for (int i = 0; i < 13; i++) tb_text("shop", i, g_tb.words[i], sizeof g_tb.words[i]);
+    tb_text("maingame", 196, g_tb.words[13], sizeof g_tb.words[13]);   /* "???" */
+    g_tb.named = 1;
+}
+/* the list's row objects: found once a visit by their vtable (and kept while they keep it) */
+static void tb_find_rows(void) {
+    int ok = g_tb.nrows > 0;
+    for (int i = 0; i < g_tb.nrows && ok; i++) ok = rd32(g_tb.rows[i]) == tb_row_vt();
+    if (ok || (g_tb.scanned && g_frames - g_tb.scanned < 20)) return;
+    g_tb.scanned = g_frames; g_tb.nrows = 0;
+    extern u8 *g_main;
+    u32 vt = tb_row_vt();
+    for (u32 off = 0; off + 0x60 < 0x3F0000 && g_tb.nrows < 8; off += 4) {
+        if (g_main[off] != (vt & 0xFF) || rd32(0x02000000u + off) != vt) continue;
+        u32 a = 0x02000000u + off; int sty = (int)rd32(a + 0x44);
+        if (sty < 0 || sty > 7 || (s16)rd16(a + 0x14) != 120) continue;   /* (the code's literals are no rows) */
+        g_tb.rows[g_tb.nrows++] = a;
+    }
+}
+/* the styles on the shown rows, top to bottom (y 65 / 101 / 137); how many are shown */
+static int tb_shown(int sty[3]) {
+    int n = 0;
+    for (int r = 0; r < 3; r++) {
+        sty[r] = -1;
+        for (int i = 0; i < g_tb.nrows; i++)
+            if ((s16)rd16(g_tb.rows[i] + 0x14) == 120 && abs((s16)rd16(g_tb.rows[i] + 0x16) - (65 + 36 * r)) <= 2) { sty[r] = (int)rd32(g_tb.rows[i] + 0x44); n++; }
+    }
+    return n;
+}
+int dialogue_recent(const char *file, int max_age, char *out, int max);
+u64 dialogue_recent_frame(const char *file);
+static int tb_msg(u64 *at) {   /* village.bmg's latest message the game looked up, and when */
+    char t[8]; int m = dialogue_recent("st:village", 1 << 30, t, sizeof t);
+    *at = dialogue_recent_frame("st:village");
+    return m;
+}
+/* a UI change under way: the screen it leaves and the one it goes to (-1 when none); 0 when none is under way (here, not
+ * in gamestate.c: that file is in the fixed core, and a change there would stop save states loading) */
+int gs_ui_change(int *from, int *to) {
+    *from = *to = -1;
+    if (g_game_ph) return 0;
+    u32 ui = rd32(0x0204A068u);
+    if (ui < 0x02000000u || ui >= 0x02400000u) return 0;
+    *from = (int)rd32(ui + 4); *to = (int)rd32(ui + 8);
+    return *from != -1 || *to != -1;
+}
+/* (also while the game changes to or from a board's screen and still shows its own two screens there: the board stays
+ * up through those frames, 13 on the way in and ~30 on the way out, where the old menu showed: playtest 2026-12-21.
+ * single.c says when the game's own screens are what would show, g_tb_hold) */
+int g_tb_hold;
+static int tb_where(void) {
+    if (g_game_ph || gs_mode() != GS_ADVENTURE) return 0;
+    int ui = gs_ui_mode();
+    if (ui == 14 || ui == 19) return ui == 14 ? 1 : 2;
+    int from, to;
+    if (ui == -1 && g_tb_hold && gs_ui_change(&from, &to)) {
+        if (to == 14 || to == 19) return to == 14 ? 1 : 2;
+        if (from == 14 || from == 19) return from == 14 ? 1 : 2;
+    }
+    return 0;
+}
+static int tb_page(void) {
+    int sty[3]; u64 at; int m = tb_msg(&at);
+    int list = tb_shown(sty) > 0;
+    if (g_tb.where == 1) return list ? (m == 242 && g_tb.ok_at && at >= g_tb.ok_at ? 2 : 1) : 0;
+    if (list) return 1;
+    if (m == 109 && g_tb.buy_at && at >= g_tb.buy_at) return 2;
+    if (m == 107 && g_tb.ok_at && at >= g_tb.ok_at) return 3;
+    return 0;
+}
+static int tb_owned(int s, int k) { u32 t = tb_train(); return t && (rd32(t + 0x30) >> (s * 4 + k) & 1); }
+static int tb_equipped(int k) { u32 t = tb_train(); return t ? (int)rd32(t + 0x10 + k * 4) : -1; }
+static int tb_nlist(int *list) { int n = 0; for (int s = g_tb.where == 2 ? 1 : 0; s < 8; s++) list[n++] = s; return n; }
+static int tb_afford(int s, int k) {
+    u32 c = tb_costs();
+    if (!c || s < 1) return 0;
+    for (int j = 0; j < 3; j++) {
+        int t = rd8(c + ((s - 1) * 4 + k) * 6 + j * 2), n = rd8(c + ((s - 1) * 4 + k) * 6 + j * 2 + 1);
+        if (n && tb_have(t) < n) return 0;
+    }
+    return 1;
+}
+int assist_train_view(TrainView *v) {
+    int w = tb_where();
+    if (!w) { g_tb.on = 0; return 0; }
+    if (!g_tb.on || g_tb.where != w || g_frames - g_tb.last > 10) {   /* a new visit */
+        memset(&g_tb.on, 0, (size_t)((char *)&g_tb.names - (char *)&g_tb.on));   /* (the words read once stay) */
+        g_tb.on = 1; g_tb.where = w; g_tb.gpart = -1; g_tb.goal = -1;
+        for (int k = 0; k < 4; k++) g_tb.orig[k] = tb_equipped(k);
+        g_tb.cur = w == 1 ? g_tb.orig[0] : 1;
+        if (g_tb.cur < 0 || g_tb.cur > 7) g_tb.cur = w == 1 ? 0 : 1;
+    }
+    g_tb.last = g_frames;
+    tb_name_all(); tb_find_rows();
+    { static int lg = -1; if (lg < 0) lg = getenv("PH_TRAINLOG") != NULL;
+      if (lg && g_frames % 30 == 0) { int sty[3]; int ns = tb_shown(sty);
+          fprintf(stderr, "[train] f%llu where %d page %d rows %d shown %d (%d %d %d) costs %08x have0 %d part %d/%d cur %d goal %d buying %d\n", (unsigned long long)g_frames,
+                  w, tb_page(), g_tb.nrows, ns, sty[0], sty[1], sty[2], tb_costs(), tb_have(0), g_tb.part, g_tb.gpart, g_tb.cur, g_tb.goal, g_tb.buying); } }
+    memset(v, 0, sizeof *v);
+    v->where = w; v->page = tb_page(); v->part = g_tb.part; v->cur = g_tb.cur; v->btn = g_tb.btn;
+    u32 t = tb_train();
+    for (int k = 0; k < 4; k++) v->equipped[k] = t ? (int)rd32(t + 0x10 + k * 4) : -1;
+    v->owned = t ? rd32(t + 0x30) : 0;
+    v->nlist = tb_nlist(v->list);
+    for (int i = 0; i < 16; i++) v->have[i] = tb_have(i);
+    u32 c = tb_costs();
+    if (w == 2 && c && g_tb.cur >= 1)
+        for (int j = 0; j < 3; j++) {
+            v->cost[j][0] = rd8(c + ((g_tb.cur - 1) * 4 + g_tb.part) * 6 + j * 2); v->cost[j][1] = rd8(c + ((g_tb.cur - 1) * 4 + g_tb.part) * 6 + j * 2 + 1);
+            if (v->cost[j][1]) snprintf(v->treasure[j], sizeof v->treasure[j], "%s", g_tb.tname[v->cost[j][0] & 15]);
+        }
+    v->afford = w == 2 && tb_afford(g_tb.cur, g_tb.part) && !(v->owned >> (g_tb.cur * 4 + g_tb.part) & 1);
+    v->busy = g_tb.goal >= 0 || g_tb.buying || g_tb.gpart != g_tb.part || g_nscript;
+    snprintf(v->title, sizeof v->title, "%s", g_tb.words[w == 1 ? 0 : 2]);
+    for (int s = 0; s < 8; s++) {
+        int known = w == 2 || (v->owned >> (s * 4 + g_tb.part) & 1);
+        snprintf(v->name[s], sizeof v->name[s], "%s", known ? g_tb.names[g_tb.part][s] : g_tb.words[13]);
+    }
+    for (int k = 0; k < 4; k++) if (v->equipped[k] >= 0 && v->equipped[k] < 8) snprintf(v->eqname[k], sizeof v->eqname[k], "%s", g_tb.names[k][v->equipped[k]]);
+    if (w == 2 || (v->owned >> (g_tb.cur * 4 + g_tb.part) & 1)) snprintf(v->desc, sizeof v->desc, "%s", g_tb.descs[g_tb.part][g_tb.cur & 7]);
+    {   char tx[400]; u64 at; int m = dialogue_recent("st:village", 1 << 30, tx, sizeof tx);
+        at = dialogue_recent_frame("st:village");
+        int mine = w == 1 ? (m >= 240 && m <= 243) : (m >= 106 && m <= 110);
+        if (m >= 0 && mine) tb_text("village", m, v->say, sizeof v->say);
+        (void)at;
+    }
+    if (w == 1) { snprintf(v->ask[0], sizeof v->ask[0], "%s", g_tb.words[4]); snprintf(v->ask[1], sizeof v->ask[1], "%s", g_tb.words[7]); snprintf(v->ok, sizeof v->ok, "%s", g_tb.words[9]); }
+    else { snprintf(v->ask[0], sizeof v->ask[0], "%s", g_tb.words[5]); snprintf(v->ask[1], sizeof v->ask[1], "%s", g_tb.words[8]); snprintf(v->ok, sizeof v->ok, "%s", g_tb.words[6]); }
+    snprintf(v->back, sizeof v->back, "%s", w == 2 ? g_tb.words[3] : "Back");   /* (Linebeck's: his Quit) */
+    return 1;
+}
+void assist_train_click(int what) { g_tb.click = what + 1; }
+/* the board's turn of a frame (from assist_st_apply while a board is on screen): the player's keys and clicks become
+ * the board's choices, and the choices taps on the game's screens, one at a time as the game takes them */
+static void tb_cursor(int s) {
+    if (s < (g_tb.where == 2 ? 1 : 0) || s > 7) return;
+    g_tb.cur = s;
+    if (g_tb.where == 1 && tb_owned(s, g_tb.part) && tb_equipped(g_tb.part) != s) g_tb.goal = s;   /* (on the train at once, as the game does) */
+    if (g_tb.where == 2) g_tb.goal = s;
+}
+static void tb_part(int k) {
+    if (k < 0 || k > 3 || k == g_tb.part) return;
+    g_tb.part = k; g_tb.goal = -1;
+    g_tb.cur = g_tb.where == 1 ? tb_equipped(k) : 1;
+    if (g_tb.cur < (g_tb.where == 2 ? 1 : 0) || g_tb.cur > 7) g_tb.cur = g_tb.where == 2 ? 1 : 0;
+    if (g_tb.where == 2) g_tb.goal = g_tb.cur;
+}
+static void tb_step(const AssistInput *in, const AssistInput *pv, u16 dn) {
+    TrainView v; if (!assist_train_view(&v)) return;
+    int page = v.page;
+    /* what the player asks for */
+    int act = in->action && !pv->action, back = in->roll && !pv->roll;
+    int dx = 0, dy = 0;
+    {   static int sdir;
+        int s = in->walk_x > 0.6f ? 1 : in->walk_x < -0.6f ? 2 : in->walk_y > 0.6f ? 3 : in->walk_y < -0.6f ? 4 : 0;
+        if (s && s != sdir) { dx = s == 1 ? 1 : s == 2 ? -1 : 0; dy = s == 3 ? 1 : s == 4 ? -1 : 0; }
+        sdir = s;
+        if (dn & 0x10) dx = 1; if (dn & 0x20) dx = -1; if (dn & 0x40) dy = -1; if (dn & 0x80) dy = 1;
+    }
+    /* the kind: the item bar's and the item's buttons (pads' LB / RB; keys X / E), or DS L / R (Q / W) */
+    int pk = (dn & 0x201) ? -1 : ((dn & 0x100) || (in->item && !pv->item)) ? 1 : 0;
+    int click = g_tb.click - 1; g_tb.click = 0;
+    if (page == 2) {   /* a question: its two answers */
+        g_tb.buying = 0;
+        if (dx) g_tb.btn = dx > 0;
+        if (click == 22 || click == 23) { g_tb.btn = click == 23; act = 1; }
+        if (back) { g_tb.btn = 0; act = 1; }
+        if (act && g_nscript == 0) {
+            if (g_tb.where == 1) tap(g_tb.btn ? 190 : 65, 96); else tap(g_tb.btn ? 190 : 62, 95);
+            g_tb.tap_at = g_frames;
+            if (g_tb.where == 1 && !g_tb.btn) g_tb.ok_at = 0;   /* (Go Back: the list again) */
+        }
+        return;
+    }
+    if (page == 3 && !g_tb.buying) {   /* Linebeck's price page left up (a Buy that didn't go): Quit */
+        if (g_nscript == 0 && g_frames - g_tb.tap_at > 60) { tap(60, 170); g_tb.tap_at = g_frames; g_tb.ok_at = 0; }
+        return;
+    }
+    if (click >= 0 && click <= 3) tb_part(click);
+    else if (click >= 10 && click <= 17) tb_cursor(click - 10);
+    else if (click == 20) act = 1;
+    else if (click == 21) back = 1;
+    if (pk) tb_part((g_tb.part + pk + 4) & 3);
+    if (g_tb.where == 1 && dx) { int s = g_tb.cur + dx; tb_cursor(s); }
+    if (g_tb.where == 2) { if (dy) tb_cursor(g_tb.cur + dy); if (dx) tb_part((g_tb.part + dx + 4) & 3); }
+    if (back) { script_clear(); g_tb.goal = -1; g_tb.buying = 0; tap(16, 174); g_tb.tap_at = g_frames; return; }   /* (the game's back: puts back, leaves) */
+    if (act && !g_tb.buying && g_tb.where == 1) {   /* (nothing changed: the game has no OK up, and OK means done: leave) */
+        int same = 1; for (int k = 0; k < 4; k++) same &= tb_equipped(k) == g_tb.orig[k];
+        if (same && g_tb.goal < 0) { act = 0; back = 1; }
+    }
+    if (back) { script_clear(); g_tb.goal = -1; g_tb.buying = 0; tap(16, 174); g_tb.tap_at = g_frames; return; }
+    if (act && !g_tb.buying) {
+        if (g_tb.where == 1) { g_tb.ok_sent = 1; }
+        else if (v.afford) { g_tb.buying = 1; g_tb.goal = g_tb.cur; }
+    }
+    /* the taps, one at a time once the game has taken the last */
+    if (g_nscript || g_frames - g_tb.tap_at < 10) return;
+    if (page == 0) {   /* the kind page: straight on to the list (the board's first kind) */
+        static const u8 kx[4] = {52, 86, 155, 205}, ky[4] = {81, 90, 90, 83};
+        tap(kx[g_tb.part], ky[g_tb.part]); g_tb.gpart = g_tb.part; g_tb.tap_at = g_frames; return;
+    }
+    if (g_tb.gpart != g_tb.part) { static const u8 tx_[4] = {28, 64, 101, 135}; tap(tx_[g_tb.part], 21); g_tb.gpart = g_tb.part; g_tb.tap_at = g_frames; return; }
+    if (g_tb.goal >= 0) {
+        int sty[3]; tb_shown(sty); int lo = 99, hi = -1;
+        for (int r = 0; r < 3; r++) if (sty[r] >= 0) { if (sty[r] == g_tb.goal) { tap(120, 65 + 36 * r); g_tb.goal = -1; g_tb.tap_at = g_frames; return; }
+                                                      if (sty[r] < lo) lo = sty[r]; if (sty[r] > hi) hi = sty[r]; }
+        if (hi < 0) return;
+        tap(236, g_tb.goal < lo ? 51 : 153); g_tb.tap_at = g_frames; return;   /* (a row a tap) */
+    }
+    if (g_tb.where == 1 && g_tb.ok_sent) { g_tb.ok_sent = 0; tap(130, 172); g_tb.tap_at = g_tb.ok_at = g_frames; g_tb.btn = 1; return; }
+    if (g_tb.where == 2 && g_tb.buying == 1) { tap(130, 172); g_tb.tap_at = g_tb.ok_at = g_frames; g_tb.buying = 2; return; }
+    if (g_tb.where == 2 && g_tb.buying == 2) {   /* the price page: Buy once its buttons have slid in */
+        static u64 seen;
+        if (page != 3) { seen = 0; if (g_frames - g_tb.ok_at > 90) g_tb.buying = 0; return; }   /* (the price page never came) */
+        if (!seen) seen = g_frames;
+        if (g_frames - seen < 24) return;
+        tap(200, 170); g_tb.tap_at = g_tb.buy_at = g_frames; g_tb.buying = 3; g_tb.btn = 1; seen = 0;
+        return;
+    }
+    if (g_tb.where == 2 && g_tb.buying == 3) {   /* bought: "fit that new car to your train?" (else Buy again) */
+        if (page == 2 || page == 1) g_tb.buying = 0;
+        else if (g_frames - g_tb.buy_at > 60) g_tb.buying = 2;
+        return;
+    }
+}
 /* what the shopkeeper says now, from the game's own message (the shop's latest lookup in shop.bmg, dialogue.c) with
  * the game's variables filled in as it fills them: the price (codes FE 0D / FE 0E) of the ware picked and a treasure's
  * name (FE 08). '\n' between lines; "\x01" + '1' where the highlight starts, "\x01" + '0' where it ends */

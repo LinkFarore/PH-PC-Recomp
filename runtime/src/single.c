@@ -7,6 +7,7 @@
  * touch screen.
  */
 #include <math.h>
+#include "region.h"
 #include "rt.h"
 #include "layers.h"
 #include "single.h"
@@ -19,6 +20,7 @@
 #include "font.h"
 #include "dialogue.h"
 #include "hud_icons.h"
+#include "menuart.h"   /* (the train boards need it early; the menu's look includes it again below) */
 
 extern u32 g_screen[2][256 * 192];
 extern u32 g_screen_wide[2][192 * WIDE_WMAX];
@@ -112,7 +114,10 @@ static void request_jobs(int top_engine) {
         g_ljobs[g_nljobs++] = (LayerJob){1 - top_engine, board, 0, 1, 0, g_job_fs_bg, 0, 0, 0};
         /* the top screen's picture: Phantom Hourglass's logo; Spirit Tracks' carved stone frieze,
          * scrolling past over a green ornament, shown whole in a fixed frame (a window onto it) */
-        g_ljobs[g_nljobs++] = (LayerJob){top_engine, 0x1B, 0, 0, 0, g_job_fs_top, 0, 0, 0};
+        /* (Spirit Tracks: all four backgrounds. The frieze is two layers, BG2 and BG1, the second carrying the part that
+         * has come round; without BG2 the window showed one piece sliding off into the ornament behind, playtest
+         * 2026-12-21: "cuts off partway rather than wrapping like how it does on the DS") */
+        g_ljobs[g_nljobs++] = (LayerJob){top_engine, g_game_ph ? 0x1B : 0x1F, 0, 0, 0, g_job_fs_top, 0, 0, 0};
         g_ljobs[g_nljobs++] = (LayerJob){1 - top_engine, 0x1F & ~board & ~(g_game_ph ? 0 : 0x04), 0, 0, 0, g_job_fs_touch, 0, 0, 0};
     }
     if (assist_nav_active() && g_nljobs + 4 <= MAX_LAYER_JOBS) {   /* menu buttons drawn as backgrounds */
@@ -397,7 +402,14 @@ static int g_blit_role;
 #define ROLE(r, call) do { int role_ = g_blit_role; g_blit_role = (r); call; g_blit_role = role_; } while (0)
 typedef struct { const u32 *src; int sw, cx, cy, cw, ch, k, style; u64 used; u32 *copy, *big, *out; u32 tfsig; } Hd2d;
 int g_hd2d_style;   /* the 2D filter's scaler: 0 HD (texfilter_hd.c), 1 xBR 4x, 2 HQ4x (texfilter.c), 3 Crisp (texfilter_hd.c: text and line art) */
-static Hd2d g_hd2c[12];
+/* (room for a board's pieces: the train boards draw ~40 different crops of their art, and with 12 places every whole drawing
+ * enlarged most of them again: 2026-12-21, playtest) */
+#define HD2D_N 64
+static Hd2d g_hd2c[HD2D_N];
+/* while set, the pictures drawn are the port's own art (the boards' pieces from menuart.c), which never hold the DS's
+ * letters: the text font doesn't look for them there (it searched each new crop for every canvas with letters: most
+ * of a board's first drawing, 0.1-0.3 s) */
+static int g_blit_noletters;
 typedef struct { const u32 *copy; int cw, ch, k, crisp, nearest; u32 *big; int n; int r[256][4]; } Hd2dJob;
 static void hd2d_band(void *ctx, int b, int n) {
     Hd2dJob *J = ctx;
@@ -434,7 +446,7 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     /* the text font: the DS's letters painted out of the picture first, the new font's drawn after */
     const TfPlaced *tp = NULL; int tn = 0;
     const u32 *src0 = *src; int sw0 = *sw, cx0 = *cx, cy0 = *cy;
-    if (g_text_font) {
+    if (g_text_font && !g_blit_noletters) {
         const u32 *clean;
         tn = tf_prepare(*src, *sw, *cx, *cy, *cw, *ch, &clean, &tp);
         if (tn) { *src = clean; *sw = *cw; *cx = 0; *cy = 0; }
@@ -445,10 +457,13 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     if (k > 6) k = 6;
     while (k > 2 && (size_t)*cw * *ch * k * k > (size_t)4 << 20) k--;   /* (at most 16 MB a picture) */
     if (k < 2) { *src = src0; *sw = sw0; *cx = cx0; *cy = cy0; return 0; }
+    /* (cached by the picture and crop the caller gave, not by the text font's cleaned copy: that copy is shared by every
+     * picture it cleans in turn, so keyed by it two pictures of one size took each other's enlargement: white pieces of the
+     * message box over the item box, the box drawn in pieces (playtest videos, text font and 2D filter on)) */
     Hd2d *e = NULL, *old = &g_hd2c[0];
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < HD2D_N; i++) {
         Hd2d *c = &g_hd2c[i];
-        if (c->big && c->src == *src && c->sw == *sw && c->cx == *cx && c->cy == *cy && c->cw == *cw && c->ch == *ch && c->k == k && c->style == style) { e = c; break; }
+        if (c->big && c->src == src0 && c->sw == sw0 && c->cx == cx0 && c->cy == cy0 && c->cw == *cw && c->ch == *ch && c->k == k && c->style == style) { e = c; break; }
         if (old->big && (!c->big || c->used < old->used)) old = c;   /* (a free one, else the longest unused) */
     }
     static Hd2dJob J;
@@ -456,7 +471,7 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
     const int T = 16;
     if (!e) {   /* a picture not seen (at this size): all of it */
         e = old; free(e->copy); free(e->big); free(e->out);
-        *e = (Hd2d){ *src, *sw, *cx, *cy, *cw, *ch, k, style, 0, malloc((size_t)*cw * *ch * 4), malloc((size_t)*cw * *ch * k * k * 4), NULL, 0 };
+        *e = (Hd2d){ src0, sw0, cx0, cy0, *cw, *ch, k, style, 0, malloc((size_t)*cw * *ch * 4), malloc((size_t)*cw * *ch * k * k * 4), NULL, 0 };
         if (!e->copy || !e->big) { free(e->copy); free(e->big); e->copy = e->big = NULL; *src = src0; *sw = sw0; *cx = cx0; *cy = cy0; return 0; }
         for (int y = 0; y < *ch; y++) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
         int T2 = *cw * *ch > 256 * 32 * 32 ? 64 : 32;   /* (pieces for the worker threads) */
@@ -483,9 +498,14 @@ static int hd2d_get(const u32 **src, int *sw, int *cx, int *cy, int *cw, int *ch
         if (J.n) for (int y = 0; y < *ch; y++) memcpy(&e->copy[y * *cw], &(*src)[(*cy + y) * *sw + *cx], (size_t)*cw * 4);
         if (J.n > 256) { J.n = 1; J.r[0][0] = J.r[0][1] = 0; J.r[0][2] = *cw; J.r[0][3] = *ch; }
     }
+    /* (changed is taken before xBR / HQ's whole-picture pass clears the pieces: taken after, the text font's lettered copy
+     * (e->out) was never redone when the picture under it changed, only when its letters moved, so with the 2D filter on
+     * in either of those styles and the text font on, pictures stayed as they were for seconds. Playtest 2026-12-21: the
+     * file screen's buttons "take several seconds to load", "the sword" stuck mid-animation, the top screen's frieze cut
+     * off partway; his settings: 2D filter All but the HUD, xBR 4x, text font on) */
+    int changed = J.n != 0;
     if (J.n && (style == 1 || style == 2)) { g_hd2d_version++; hd2d_classic(e->copy, *cw, *ch, style, e->big); J.n = 0; }
     J.crisp = style == 3; J.nearest = style == 4;
-    int changed = J.n != 0;
     if (J.n) {
         g_hd2d_version++;
         J.copy = e->copy; J.cw = *cw; J.ch = *ch; J.k = k; J.big = e->big;
@@ -527,7 +547,7 @@ static void blit(const u32 *src, int sw, int sh, int cx, int cy, int cw, int ch,
                  float dx, float dy, float dw, float dh, int alpha, float radius, int circle, int srcalpha) {
     (void)sh;
     {   int filt = g_hd2d && g_blit_role && !(g_hd2d == 2 && g_blit_role == R2D_HUD);
-        if ((filt || (g_blit_role && tf_active())) && !circle && cw >= 4 && ch >= 4 && dw >= cw * 1.75f && dh >= ch * 1.75f)
+        if ((filt || (g_blit_role && !g_blit_noletters && tf_active())) && !circle && cw >= 4 && ch >= 4 && dw >= cw * 1.75f && dh >= ch * 1.75f)
             hd2d_swap(&src, &sw, &cx, &cy, &cw, &ch, dw, filt); }
     int x0 = (int)floorf(dx), y0 = (int)floorf(dy), x1 = (int)ceilf(dx + dw), y1 = (int)ceilf(dy + dh);
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > g_cw) x1 = g_cw; if (y1 > g_ch) y1 = g_ch;
@@ -1898,7 +1918,7 @@ static int g_hud_alpha;   /* this frame: the field's HUD may show (0: dialogue, 
 typedef struct { float x, y, w, h; int what; } HudHit;
 static HudHit g_hit[24]; static int g_nhit;
 static int g_hud_press;   /* frames D-pad down stays pressed (the Map button clicked) */
-enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100 };   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
+enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100, HUD_TRAIN = 300, HUD_SHIP = 400 };   /* HUD_TRAIN + what: assist_train_click */   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
 static int g_settings_req;   /* the file screen's Settings button was clicked */
 int single_settings_request(void) { int r = g_settings_req; g_settings_req = 0; return r; }
 enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER, G_MENU };
@@ -2719,6 +2739,8 @@ int single_click(float cx, float cy) {
         if (t->what == HUD_MINI) g_mini_hidden ^= 1;
         else if (t->what == HUD_MAP) g_hud_press = 8;
         else if (t->what == HUD_SETTINGS) g_settings_req = 1;
+        else if (t->what >= HUD_SHIP) assist_yard_click(t->what - HUD_SHIP);
+        else if (t->what >= HUD_TRAIN) assist_train_click(t->what - HUD_TRAIN);
         else if (t->what >= HUD_SHOP) assist_shop_click(t->what - HUD_SHOP);
         else if (t->what >= HUD_FROG && t->what < HUD_FROG + 8) assist_frog_click(t->what - HUD_FROG);
         else if (t->what == HUD_FROG + 9) assist_frog_click(-1);
@@ -2806,7 +2828,42 @@ static void place_flute(int touch) {
         }
     }
 }
-static void place_view(int k, float ox, float oy, float dw, float dh) {
+/* Screen k's high-resolution 3D as the main picture without leaving the graphics card (Crayk's fight: both
+ * screens 3D in turn). The same buffer place_view picks, put through the card's composition with every pixel
+ * marked "3D, nothing over it" (kind 1), so it shows the 3D alone, as place_view does. place_view read the
+ * picture back from the card, converted it and sent it back every frame: at 8x, 25 ms a frame (reported as
+ * lag). 0: not on the card (the software renderer, no window on the card): place_view then. */
+static int pov_card(int k, float ox, float oy, float dw, float dh) {
+    int glshow_active(void);
+    int glshow_hd_compose(int slot, const u32 *lo, int W, int ext, const u8 *mk, const u8 *bl, int *w, int *h, int *scale);
+    extern int g_3d_hd_card[2], g_3d_hd_w[2], g_3d_hd_s[2], g_hd_back, g_hd_front; extern u64 g_hd_used;
+    if (!g_split_ok || g_mainl.on || !glshow_active()) return 0;
+    g_hd_used = g_frames;   /* (keep it rendered) */
+    int w = g_s3d_w[k], other = k ^ 1;
+    if (w < 256 || w > 448) return 0;
+    int latest = g_s3d_frame[other] == ~0ull || g_s3d_frame[k] >= g_s3d_frame[other];
+    /* (a picture left on the card has no size here until something reads it back: g_3d_hd_s stays 0, so
+     * "drawn on the card" is the test; glshow_hd_compose checks its size and widening itself) */
+    /* (on the card the picture this frame shows is in the front buffer, as the field's composition uses it,
+     * gpu2d_hd_gl; the one before is in the back buffer) */
+    int prev = !latest && g_s3d_frame[k] != ~0ull && g_s3d_frame[other] - g_s3d_frame[k] <= 2 && g_3d_hd_card[g_hd_back];
+    if (!latest && !prev) return 0;
+    int hb = prev ? g_hd_back : g_hd_front;
+    if (!g_3d_hd_card[hb]) return 0;
+    (void)g_3d_hd_w; (void)g_3d_hd_s;
+    static u8 mk[448 * 192 * 4], bl[448 * 192 * 4]; static u32 lo[448 * 192]; static int made;
+    if (!made) { for (int i = 0; i < 448 * 192; i++) mk[i * 4] = 1; made = 1; }
+    int pw, ph, ps;
+    if (!glshow_hd_compose(hb, lo, w, (w - 256) / 2, mk, bl, &pw, &ph, &ps)) return 0;
+    g_mainl.px = NULL; g_mainl.w = pw; g_mainl.h = ph; g_mainl.x = ox; g_mainl.y = oy; g_mainl.dw = dw; g_mainl.dh = dh;
+    g_mainl.on = 1; g_mainl.gl = 1; g_mainl.soft = 0;
+    return 1;
+}
+static void place_view_at(int k, int pov, float ox, float oy, float dw, float dh);
+static void place_view(int k, float ox, float oy, float dw, float dh) { place_view_at(k, 0, ox, oy, dw, dh); }
+/* pov: the buffers as Crayk's fight has them (the picture this frame shows in the front buffer, the one
+ * before in the back one: the other way round showed each screen's picture in the other's place) */
+static void place_view_at(int k, int pov, float ox, float oy, float dw, float dh) {
     int w = g_s3d_w[k];
     extern u16 g_3d_hd[2][192 * HD_SMAX][448 * HD_SMAX];
     extern int g_3d_hd_w[2], g_3d_hd_s[2], g_hd_back, g_hd_front; extern u64 g_hd_used;
@@ -2815,10 +2872,12 @@ static void place_view(int k, float ox, float oy, float dw, float dh) {
     /* with 3D on both screens the game draws them in turn: on the other screen's frames this screen's high-resolution
      * picture is the one before (the front buffer), not the DS-sized one. Fishing showed the DS-sized picture on every
      * other frame, which read as a lower resolution than the rest of the game (reported) */
-    int prev = !latest && g_s3d_frame[k] != ~0ull && g_s3d_frame[other] - g_s3d_frame[k] <= 2 && g_3d_hd_s[g_hd_front] >= 2;
+    int prev = !latest && g_s3d_frame[k] != ~0ull && g_s3d_frame[other] - g_s3d_frame[k] <= 2 && g_3d_hd_s[pov ? g_hd_back : g_hd_front] >= 2;
     if (latest || prev) {
         gpu3d_hd_need();   /* (... and brought back to memory) */
-        int hb = prev ? g_hd_front : g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front, S = g_3d_hd_s[hb];
+        int hb = prev ? g_hd_front : g_3d_hd_s[g_hd_back] >= 2 ? g_hd_back : g_hd_front;
+        if (pov) hb = prev ? g_hd_back : g_hd_front;
+        int S = g_3d_hd_s[hb];
         if (getenv("PH_VIEWLOG")) fprintf(stderr, "[view] f%llu k %d S %d hw %d w %d\n", (unsigned long long)g_frames, k, S, g_3d_hd_w[hb], w);
         if (S >= 2 && g_3d_hd_w[hb] == w * S) {
             int hw = w * S, hh = 192 * S;
@@ -3821,6 +3880,12 @@ static const char *ware_name(const ShopView *v, int i) {
 static int ledger_keep_ok(const ShopView *v, u32 *key_out);
 static inline int ceil_i(float v) { int i = (int)v; return v > (float)i ? i + 1 : i; }   /* (no ceilf: a new import moves the save states' pinned memory, twin-notes 111) */
 int assist_st_shop_early(void);   /* (assist_st.c: the counter coming) */
+static void place_trainboard(const TrainView *v, int kept);   /* (trainboard.inc, below) */
+static int train_keep_ok(const TrainView *v);
+static struct { u32 *px; size_t cap; u32 key, gen; int valid, nhit, pending; u64 at; HudHit hit[24]; } g_tkeep;   /* (the kept train board) */
+static void place_shipboard(const YardView *v, int kept);   /* (shipboard.inc, below) */
+static int ship_keep_ok(const YardView *v);
+static struct { u32 *px; size_t cap; u32 key; int valid, nhit; HudHit hit[24]; } g_skeep;   /* (the kept shipyard board) */
 static void place_ledger(const ShopView *v, int kept) {
     g_ctx_name = "shop";
     extern u64 g_hd_used; g_hd_used = g_frames;   /* (keep the high-resolution views coming) */
@@ -3942,6 +4007,12 @@ static void place_ledger(const ShopView *v, int kept) {
             const char *name = ware_name(v, i);
             float px = (h > 60 ? 27 : h * 0.45f) * u / 14.0f;
             draw_text(LX(rx + 8 + icw + 20), LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, name, 0xFF2E2416u, a);
+            if (!sold && v->price[i] < 0 && !g_game_ph) {   /* (ST: a price comes from the game's own price call, made while the
+                                                          * shopkeeper speaks; right after a save state's load there is none
+                                                          * until he does, so a quiet "..." rather than no price) */
+                float tw = text_width("...", px);
+                draw_text(LX(rx + rw - 20) - tw, LY(y) + (h * u - 14 * px) * 0.5f - px * 0.5f, px, "...", 0xFF8A7A60u, a);
+            }
             if (!sold && v->price[i] > 0) {
                 char t[16]; snprintf(t, sizeof t, "%d", v->price[i]);
                 if (g_dig_ok && g_rupee_w) price_draw(LX(rx + rw - 20), LY(y) + h * u * 0.5f, price_k(u), t, 1, a);   /* (the game's own rupee and digits) */
@@ -4320,10 +4391,29 @@ void single_compose(void) {
         if (shop.still && !shop.picked) last_focus = shop.focus;
         else if (!shop.picked && last_focus >= 0 && last_focus < shop.n) { shop.focus = last_focus; shop.talking = 1; }
     }
+    /* a train board (Alfonzo's Arrange Cars, Linebeck's Purchase Car; trainboard.inc) */
+    {   /* (a board's screen being changed to or from while the game's own screens would show: the board stays: tb_where) */
+        extern int g_tb_hold; int from, to;
+        g_tb_hold = !g_game_ph && !capture && (touch == 1 || coll_sw) && game_mode() == 2 && gs_ui_change(&from, &to) &&
+                    (from == 14 || from == 19 || to == 14 || to == 19);
+    }
+    TrainView tv; int trainb = !g_game_ph && !getenv("PH_NOTRAINBOARD") && assist_train_view(&tv) && menuart_train_load();
+    if (trainb) ledger = 0;
+    g_train_board = trainb;
+    int train_kept = trainb && train_keep_ok(&tv);
+    if (!trainb) g_tkeep.valid = 0;
+    /* the shipyard board (the shipwright's Customize; shipboard.inc) */
+    YardView sv; int shipb = g_game_ph && !trainb && !getenv("PH_NOSHIPBOARD") && assist_yard_view(&sv) && menuart_ship_load();
+    if (shipb) ledger = 0;
+    g_yard_board = shipb;
+    int ship_kept = shipb && ship_keep_ok(&sv);
+    if (!shipb) g_skeep.valid = 0;
     int ledger_kept = ledger && ledger_keep_ok(&shop, NULL) && !getenv("PH_LEDGERFULL");
     { static int lg = -1; if (lg < 0) lg = getenv("PH_LEDGERLOG") != NULL;
       if (lg && ledger) fprintf(stderr, "[ledger] f%llu kept %d: n %d picked %d pick %d focus %d btn %d talking %d still %d\n", (unsigned long long)g_frames, ledger_kept, shop.n, shop.picked, shop.pick, shop.focus, shop.focus_btn, shop.talking, shop.still); }
-    if (ledger_kept) canvas_restore(g_lkeep.px);
+    if (train_kept) canvas_restore(g_tkeep.px);
+    else if (ship_kept) canvas_restore(g_skeep.px);
+    else if (ledger_kept) canvas_restore(g_lkeep.px);
     else canvas_begin(g_split_ok);   /* (transparent: the presentation puts black, or the main picture, under it) */
     if (cp_on()) g_cp[0] += host_seconds() - cpt0;
     /* the opening at sea before the title (course demo_title until the title's
@@ -4333,7 +4423,7 @@ void single_compose(void) {
      * table at +0, with the logo up, counts. Otherwise the opening's upper camera
      * showed as "the title", with the logo missing) */
     u32 tob = gs_title_object();
-    int title_live = tob >= 0x02000000u && tob < 0x02400000u && rd32(tob) == 0x021897D8u && (rd8(tob + 0x14) & 0xFF) != 0;   /* (+0x14: 0 while the opening plays: after Save and Quit the object lives through it, and the opening comes back when the title idles; 2, 4 with the logo up) */
+    int title_live = tob >= 0x02000000u && tob < 0x02400000u && rd32(tob) == RGN(0x021897D8u, 0x02189858u, 0x02188A98u, 0x0218AE78u) && (rd8(tob + 0x14) & 0xFF) != 0;   /* (+0x14: 0 while the opening plays: after Save and Quit the object lives through it, and the opening comes back when the title idles; 2, 4 with the logo up) */
     int one_view = capture && course_is("demo_title") && !title_live;
     /* the title (the logo over the sky): the DS shows the logo's sky above and the
      * ship's deck below from two cameras that don't continue each other, so stacked
@@ -4349,6 +4439,7 @@ void single_compose(void) {
      * screens (fights, some cutscenes) drawn as one picture from the lower screen's
      * camera, widened to take in what the upper screen showed (gpu3d.c g_3d_union);
      * PH_UNION="sx,sy,cy" overrides the framing */
+    /* a train board (Alfonzo's Arrange Cars, Linebeck's Purchase Car; trainboard.inc) */
     g_ledger_on = ledger; g_shop_ledger = ledger;
     if (!ledger) g_lkeep.valid = 0;
     int one_cam = 0;
@@ -4482,7 +4573,11 @@ void single_compose(void) {
     static u64 oc_seen; static int oc_pause, oc_fish;   /* (oc_fish: the scene was fishing's view, place_fish_view) */
     { int assist_paused(void); int p = g_game_ph && game_mode() == 2 && assist_paused();
       if (!p) oc_pause = 0; else if (!oc_pause && g_frames - oc_seen < 12) oc_pause = 1; }
-    if (oc_pause && g_s3d_frame[1] != ~0ull) {
+    if (trainb) {   /* Spirit Tracks' train boards (trainboard.inc): the whole window */
+        place_trainboard(&tv, train_kept);
+    } else if (shipb) {   /* the shipyard board (shipboard.inc): the whole window */
+        place_shipboard(&sv, ship_kept);
+    } else if (oc_pause && g_s3d_frame[1] != ~0ull) {
         g_oc_pause = 1; if (oc_fish) place_fish_view(touch); else place_one_camera(touch); g_oc_pause = 0;
         g_ctx_name = "one camera, paused";
         fill(0, 0, (float)g_cw, (float)g_ch, 0xFF000000u, 128, 0);   /* the field darkened, as behind the pause elsewhere */
@@ -4520,16 +4615,28 @@ void single_compose(void) {
             /* (one 16 px period of it, from the middle: the layer is shaded toward its own left and
              * right edges, which would band if whole screens were tiled; the board's ends get a
              * shading of their own) */
+            /* (drawn once and kept: it is the same every frame, and the strips scaled with the filter and the ends'
+             * 2 x 10% one-pixel blends took most of the file screen's frame. Playtest 2026-12-21: "The file select
+             * screen is a bit laggy still"; his perf log: 14.4 ms a frame there, 9.5 of it this composition) */
+            static struct { u32 *px; size_t cap; u64 key; int cw, ch; } keep;
             const int sw = 16, sx0 = fs_bgw / 2 - sw / 2;
-            float tw = sw * bs, x = g_cw * 0.5f - tw * 0.5f;
-            while (x > 0) x -= tw;
-            for (; x < g_cw; x += tw) ROLE(R2D_UI, blit(g_job_fs_bg, fs_bgw, 192, sx0, 0, sw, 192, x, 0, tw, 192 * bs, 256, 0, 0, 0));
-            int ew = (int)(g_cw * 0.10f);
-            for (int k = 0; k < ew; k++) {   /* the ends darken a little, as the DS panel's do */
-                float t = 1.0f - (float)k / ew; int a = (int)(64.0f * t * t);
-                if (a <= 0) continue;
-                fill((float)k, 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
-                fill((float)(g_cw - 1 - k), 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
+            u64 key = 1469598103934665603ull ^ (u64)fs_bgw ^ ((u64)g_cw << 20) ^ ((u64)g_ch << 40) ^ ((u64)g_hd2d << 60) ^ ((u64)tf_active() << 62) ^ ((u64)g_hd2d_style << 56);
+            for (int y = 0; y < 192; y++) for (int x = sx0; x < sx0 + sw; x++) key = (key ^ g_job_fs_bg[y * fs_bgw + x]) * 1099511628211ull;
+            size_t n = (size_t)g_cw * g_ch;
+            if (keep.px && keep.key == key && keep.cw == g_cw && keep.ch == g_ch) { memcpy(g_canvas, keep.px, n * 4); touched_all(); }
+            else {
+                float tw = sw * bs, x = g_cw * 0.5f - tw * 0.5f;
+                while (x > 0) x -= tw;
+                for (; x < g_cw; x += tw) ROLE(R2D_UI, blit(g_job_fs_bg, fs_bgw, 192, sx0, 0, sw, 192, x, 0, tw, 192 * bs, 256, 0, 0, 0));
+                int ew = (int)(g_cw * 0.10f);
+                for (int k = 0; k < ew; k++) {   /* the ends darken a little, as the DS panel's do */
+                    float t = 1.0f - (float)k / ew; int a = (int)(64.0f * t * t);
+                    if (a <= 0) continue;
+                    fill((float)k, 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
+                    fill((float)(g_cw - 1 - k), 0, 1, (float)g_ch, 0xFF0E2A10u, a, 0);
+                }
+                if (n > keep.cap) { free(keep.px); keep.px = malloc(n * 4); keep.cap = keep.px ? n : 0; }
+                if (keep.px) { memcpy(keep.px, g_canvas, n * 4); keep.key = key; keep.cw = g_cw; keep.ch = g_ch; }
             }
         }
         int side = g_cw >= g_ch * 1.6f;
@@ -4660,9 +4767,11 @@ void single_compose(void) {
              * Ciela adding a newly found island to it, Linebeck's remarks; it stays
              * in the corner) */
         } else g_ctx_name = "field (no map)";
-    } else if (!capture && touch == 1 && a_has_3d && game_ui_mode() == 21 && !course_is("sea") && !getenv("PH_NOYARD")) {
+    } else if (!capture && touch == 1 && a_has_3d && game_ui_mode() == 21 && !course_is("sea") && a_2d_coverage() < 70 &&
+               !getenv("PH_NOYARD")) {
         /* (the shipyard's Customize: at sea the Collection is mode 21 too, with the sea's 3D on the upper screen, and
-         * was shown as the shipyard's board) */
+         * was shown as the shipyard's board; on land too where the field's 3D stays on under it. Customize's upper
+         * screen is mostly the ship (2D over 15% of it), the Collection's is its panel (all of it)) */
         place_shipyard(top);
     } else if (!capture && (touch == 1 || coll_sw) && (a_2d_coverage() > 70 || coll_sw) && g_want_menu &&
                job_width(g_job_mb[0]) && job_width(g_job_mb[1]) &&
@@ -4785,17 +4894,41 @@ void single_compose(void) {
     } else if (ledger) {
         place_ledger(&shop, ledger_kept);
     } else if (capture && course_is("boss_pluck") && g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) {
-        /* TWO VIEWS (Crayk): the arena is the picture; Crayk's eye view (the top
-         * screen) is a round bubble, the way the fight presents it: you watch Link
-         * through the invisible boss's eye. */
-        g_ctx_name = "pov";
-        int w = g_s3d_w[1];
+        /* TWO VIEWS (Crayk): the arena (the touch screen) is the picture; Crayk's eye view (the top
+         * screen) is a round bubble, the way the fight presents it: you watch Link through the
+         * invisible boss's eye. While the top screen tells his entrance (the intro camera, high over
+         * the arena, the name card) the top screen is the picture, whole: it was in the bubble,
+         * small. It ends when the top camera drops to his eye (the camera manager's +8 camera under
+         * 5 units up; the entrance camera is ~19 up, his eye ~1.5-1.8) or the player has Link
+         * (PlayerControl +0x7C); after that the bubble stays, except through a long loss of control
+         * with the top camera off his eye (the fight's end). Playtests 2026-12-21: the arena was
+         * the DS-sized picture (low resolution); "I want the camera to show Crayk when his title
+         * card is on screen" and his eye view in the bubble; and the fight ran slowly once the
+         * views were high resolution (read back from the graphics card and converted every frame:
+         * ~25 ms a frame at 8x). Now the main picture stays on the card (pov_card) and the bubble is
+         * the DS-sized eye view, scaled smoothly. */
+        static u64 ctl_at; static int ctl_room = -1;
+        int top_eye = 0;
+        {   u32 pc = rd32(0x027E0FB8u);
+            int ctl = pc >= 0x02000000u && pc < 0x02400000u && rd8(pc + 0x7C);
+            int room = (int)rd8(rd32(0x027E09A4u) + 0x0A);   /* (a new visit starts over) */
+            if (room != ctl_room || g_frames < ctl_at) { ctl_room = room; ctl_at = 0; }
+            if (ctl) ctl_at = g_frames;
+            u32 cm = rd32(0x027E0F64u), c8 = cm >= 0x02000000u && cm < 0x02400000u ? rd32(cm + 8) : 0;
+            if (c8 >= 0x02000000u && c8 < 0x02400000u) top_eye = (s32)rd32(c8 + 0x264) < 5 * 4096;
+        }
+        int eye = getenv("PH_POVEARLY") || top_eye || (ctl_at && g_frames - ctl_at < 240);
+        g_ctx_name = eye ? "pov" : "pov intro";
+        int main_k = eye ? 1 : 0, w = g_s3d_w[main_k];
         float s = (float)g_ch / 192.0f, dw = w * s;
-        blit(g_s3d[1], w, 192, 0, 0, w, 192, (g_cw - dw) * 0.5f, 0, dw, (float)g_ch, 256, 0, 0, 0);
+        if (main_k == 0 && dw < g_cw) { s = (float)g_cw / w; dw = (float)g_cw; }   /* (the entrance covers the canvas) */
+        if (!pov_card(main_k, (g_cw - dw) * 0.5f, (g_ch - 192 * s) * 0.5f, dw, 192 * s))
+            place_view_at(main_k, 1, (g_cw - dw) * 0.5f, (g_ch - 192 * s) * 0.5f, dw, 192 * s);
         g_touch_place = (Placed){(g_cw - w * s) * 0.5f, 0, s, w, 192, touch, 1};
-        g_touch_ok = 1;
+        g_touch_ok = eye;
         draw_hud(touch);
-        float d = g_ch * 0.42f, bx = g_cw - d - g_ch * 0.035f, by = g_ch * 0.17f;
+        if (!eye) goto pov_done;
+        float d = g_ch * 0.40f, bx = g_cw - d - g_ch * 0.035f, by = g_ch * 0.36f;   /* (under the item icon and its "Put Away") */
         int tw = g_s3d_w[0];
         float rim = g_ch * 0.012f;
         u32 ring[1] = {0xFF2A2018u};
@@ -4803,6 +4936,7 @@ void single_compose(void) {
         blit(ring, 1, 1, 0, 0, 1, 1, bx - rim, by - rim, d + 2 * rim, d + 2 * rim, 256, 0, 1, 0);                                             /* rim */
         /* the square middle of the eye view, filling the circle */
         blit(g_s3d[0], tw, 192, (tw - 192) / 2, 0, 192, 192, bx, by, d, d, 256, 0, 1, 0);
+        pov_done:;
     } else if (title_view && g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) {
         g_ctx_name = "title";
         int w = g_s3d_w[0];
@@ -5179,6 +5313,8 @@ static float skin_hint(float x, float y, float h, int face, const char *keys, co
     if (draw) text_rim(x + w + h * 0.3f, y + (h - 14 * px) * 0.5f - px, px, word, st->hint, st->hint_rim, A);
     return w + h * 0.3f + text_width(word, px);
 }
+#include "trainboard.inc"
+#include "shipboard.inc"
 static int skin_draw(int w, int h_full, const u32 *backdrop, int bw, int bh, const MenuView *v,
                      MenuBox *tab_boxes, MenuBox *row_boxes, MenuBox *close_box) {
     (void)backdrop; (void)bw; (void)bh;

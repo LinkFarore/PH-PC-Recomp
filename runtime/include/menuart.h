@@ -34,4 +34,19 @@ typedef struct {
 int menuart_load(void);              /* once: 1 when every piece was found */
 const MenuPic *menuart(int id);      /* NULL until loaded, or if missing */
 const MenuStyle *menuart_style(void);
+/* Spirit Tracks' train screens (Alfonzo's Arrange Cars, Linebeck's Purchase Car): the game's own pieces, for single.c's
+ * train boards. Loaded on first use; NULL for a missing one. */
+enum { TA_BG_TRI, TA_PARCH, TA_TRAY, TA_WALL, TA_WINDOW, TA_PLATE, TA_BRICK, TA_CARD,
+       TA_TAB0, TA_TABS0 = TA_TAB0 + 4, TA_STRIP = TA_TABS0 + 4, TA_STRIP_SEL, TA_STRIP_OFF, TA_ONTRAIN, TA_OWNED,
+       TA_UP, TA_DOWN, TA_THUMB, TA_TRACK, TA_PAY, TA_TREASURE0, TA_DIGIT0 = TA_TREASURE0 + 16, TA_DIGITO0 = TA_DIGIT0 + 10,
+       TA_OK = TA_DIGITO0 + 10, TA_QUIT, TA_BACK, TA_N };
+int menuart_train_load(void);        /* once: 1 when every piece was found */
+const MenuPic *menuart_train(int id);
+/* Phantom Hourglass's shipyard (Customize): the game's own pieces, for single.c's shipyard board. Loaded on first use;
+ * NULL for a missing one. Kinds and digits in order (the kinds in the game's ShipPart order: anchor, prow, hull, cannon,
+ * handrail, wheel, chimney, bridge). */
+enum { SA_CORK, SA_CLOTH, SA_FRAME, SA_TILE, SA_STRIP, SA_STRIP_SEL, SA_HEADER, SA_ONSHIP, SA_TIMES,
+       SA_KIND0, SA_DIGIT0 = SA_KIND0 + 8, SA_N = SA_DIGIT0 + 10 };
+int menuart_ship_load(void);         /* once: 1 when every piece was found */
+const MenuPic *menuart_ship(int id);
 #endif

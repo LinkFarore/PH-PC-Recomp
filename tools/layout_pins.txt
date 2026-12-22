@@ -2,3 +2,8 @@
 # Linux: .rodata start, snap_data_begin, snap_bss_begin; Windows: snap_data_begin, .rdata start, snap_bss_begin
 ph-native 41e5b000 42487610 424c7d80
 ph-native.exe 141e59000 141e9a000 1423e5030
+ph-native-eur 41e9b000 424dd610 4251fbe0
+ph-native-eur.exe 141e9e000 141ee1000 14243d030
+ph-native-jp 41e8a000 424cb610 4250dbe0
+ph-native-kr 41cd0000 422aa610 422ecbe0
+ph-native-jp.exe 141e8e000 141ed1000 14242c030

@@ -1,0 +1,44 @@
+# Phantom Hourglass (Europe, AZEP): the same hooks as hle.txt, each moved to the European release by the
+# decomp's symbol names (config/usa -> config/eur, the offset into the function kept) and checked by its first
+# four instruction words in both ROMs. Keep the two lists in step: a hook added to hle.txt goes here too.
+#   module:address  replace|wrap  c_function   # USA address
+main:0200dd04 wrap     hle_os_save_context   # USA 0200dd04
+main:0200dd50 replace  hle_os_load_context   # USA 0200dd50
+# OS_CreateThread (Thumb): a thread made again on an ended thread's record must start fresh (threads.c;
+# Spirit Tracks' Save and Quit hung on this; ST main:02026ba4)
+main:0200d5e4 wrap     hle_os_create_thread   # USA 0200d5e4
+# widescreen: the map decides which tiles to draw by unprojecting the four screen
+# corners (x = 0 / 255) onto the ground; in widescreen those corners move outward
+ov000:0208a464 wrap hle_map_view_bounds   # USA 0208a404
+itcm:01ffb7ec wrap hle_screen_to_world   # USA 01ffb7ec
+# harness: the loading mode copies the destination (course, map, entrance) here
+ov004:02100c6c wrap hle_load_dest   # USA 02100bec
+# debug: PH_FILELOG prints every file the game loads by path
+main:0202d3bc wrap hle_load_file   # USA 0202d3b8
+# dialogue for the PC controls: message files are patched right after they load
+main:020372f0 wrap hle_bmg_load   # USA 020372ac
+# ... and every message is looked up here (BMGFileInfo: the INF1 entry); the port notes the
+# latest per file, to redraw lines the game draws as pixels (Linebeck's remarks at sea)
+main:02037258 wrap hle_bmg_entry   # USA 02037214
+# sea: the camera orbits round the ship (right stick); the sea camera's controller
+# places the camera from its look-at point and angles and builds the view matrix
+ov000:0209d564 wrap hle_sea_camera   # USA 0209d504
+# harness: goto (a course change requested like a door), at the end of the adventure update
+ov009:02112ff4 wrap hle_adv_update   # USA 02112f74
+# enhancements: text speed (the message window's typing step)
+main:0203b264 wrap hle_msg_step   # USA 0203b220
+# free camera (settings): the camera's update runs its active controller, which places
+# the camera (+0x260), its look-at point (+0x26c) and its matrix (+0x1c); on land the
+# result is turned round the look-at point, raised / lowered and moved in / out
+ov000:020870a0 wrap hle_camera_update   # USA 02087040
+ov000:020870d0 wrap hle_camera_planes   # USA 02087070
+# the stick's walking pen is no stylus: the sword's touch decision (PlayerControl func_ov00_020b0b0c)
+# and the roll's edge check (func_ov00_020b12d0) ignore it (assist.c, GitHub issue 6 on 0.9.5)
+ov000:020b0b0c wrap hle_sword_touch   # USA 020b0aac
+ov000:020b12d0 wrap hle_roll_touch   # USA 020b1270
+# direct movement (setting): Link's move state's speed and angle from the stick when no stylus is down
+ov000:020b0328 wrap hle_touch_angle   # USA 020b02c8
+ov000:020b034c wrap hle_touch_speed   # USA 020b02ec
+# text font (setting): every letter the game draws into a text canvas (NNS_G2dCharCanvasDrawChar: r0 canvas,
+# r1 font, r2 x, r3 y, [sp] colour, [sp+4] character) is noted, so the port can draw it again in another font
+main:020296e0 wrap hle_canvas_draw_char   # USA 020296e0

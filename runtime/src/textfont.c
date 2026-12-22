@@ -142,8 +142,16 @@ static const TtGlyph *tt_glyph(u32 code, float em, int sub) {
 }
 
 /* ---------------------------------------------------------------- finding the letters in a picture */
-typedef struct { const u32 *pic; u32 canvas; int ox, oy, found; u64 frame, retry; u32 change; } Where;
-static Where g_where[32];
+/* Where each canvas's letters were found in each picture, or that they weren't (2026-12-21, playtest: the Collection and
+ * its letters ran at 5-15 fps with the text font on). Those screens have 16 canvases with letters over 4 pictures a
+ * frame: with room for 32 places, and the places not found taken first when room was needed, a canvas not in a picture
+ * was searched for there again almost every frame (a whole-picture search each time, ~200 ms a frame). Now there is
+ * room for every pair, the least recently used goes, and a canvas not found isn't searched for again while neither its
+ * letters (key) nor the picture (hash) changed; while only the picture changes (something moving on it), the searches
+ * thin out to one every 20, 40 .. 320 frames. */
+typedef struct { const u32 *pic; u32 canvas; int ox, oy, found, tries, fresh; u64 frame, retry, used; u32 key, hash; } Where;
+#define WHERE_N 256
+static Where g_where[WHERE_N];
 static int match_glyph(const u32 *s, int sw, int cx, int cy, int cw, int ch, const TfGlyph *t, const DsGlyph *g, int ox, int oy, u32 *col) {
     /* 1: every full pixel of the letter in one colour, unlike most clear pixels of its cell; 0 not; -1 outside */
     int x0 = ox + t->x + g->left, y0 = oy + t->y;
@@ -166,7 +174,7 @@ static int match_glyph(const u32 *s, int sw, int cx, int cy, int cw, int ch, con
     return 1;
 }
 /* where the canvas's letters are in this picture (crop): its offset, or 0 */
-static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canvas, int *ox, int *oy) {
+static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canvas, u32 hash, int *ox, int *oy) {
     /* the letters of this canvas, newest first, at most 24 */
     int idx[24], n = 0;
     for (int i = g_ngl - 1; i >= 0 && n < 24; i--) if (g_gl[i].canvas == canvas) idx[n++] = i;
@@ -180,17 +188,19 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
      * letters noted; they are neither looked for nor held against a place) */
     u8 fresh[24];
     for (int k = 0; k < n; k++) fresh[k] = g_frames - g_gl[idx[k]].frame <= 2;
+    u32 key = (u32)g_gl[idx[0]].frame * 977u + (u32)n * 31u + (u32)g_gl[idx[0]].ch;   /* (this canvas's letters, as they are now) */
     Where *w = NULL, *old = &g_where[0];
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < WHERE_N; i++) {
         if (g_where[i].pic == s && g_where[i].canvas == canvas) { w = &g_where[i]; break; }
-        if (g_where[i].frame < old->frame) old = &g_where[i];
+        if (g_where[i].used < old->used) old = &g_where[i];
     }
+    if (w) w->used = g_frames;
+    if (w && !w->found && !w->fresh && w->key == key && (w->hash == hash || g_frames < w->retry)) return 0;   /* (searched: nothing new since) */
     /* the place found before, if the letters still match there */
     DsGlyph g[24];
     int ng = 0;
     for (int k = 0; k < n; k++) if (ds_glyph(g_gl[idx[k]].font, g_gl[idx[k]].ch, &g[k])) ng++; else g[k].cw = 0;
     if (!ng) return 0;
-    if (w && !w->found && g_frames < w->retry && w->change == g_tf_change) return 0;   /* (not here a moment ago, nothing new) */
     if (w && !w->found && g_frames < w->frame + 3) return 0;   /* (and not more than once every 3 frames while letters keep
                                                                 * coming: the file screen's letters change every frame, and
                                                                 * a full search of each picture each frame was a tenth of
@@ -241,12 +251,15 @@ static int locate(const u32 *s, int sw, int cx, int cy, int cw, int ch, u32 canv
             int nold = 0; for (int k = 0; k < n; k++) nold += g[k].cw && !fresh[k];
             if (bad * 3 > good || good < (nold < 3 ? nold : 3)) continue;
             if (!w) { w = old; }
-            *w = (Where){s, canvas, tx, ty, 1, g_frames, 0, g_tf_change};
+            *w = (Where){s, canvas, tx, ty, 1, 0, 0, g_frames, 0, g_frames, key, hash};
             *ox = tx; *oy = ty;
             return 1;
         }
+    int anyfresh = 0; for (int k = 0; k < n; k++) anyfresh |= fresh[k];   /* (letters too new to judge: looked at again in 3 frames) */
+    int tries = w && !w->found && w->key == key && !anyfresh ? w->tries + 1 : 0;
     if (!w) w = old;
-    *w = (Where){s, canvas, 0, 0, 0, g_frames, g_frames + 20, g_tf_change};   /* searched again in 20 frames, or on new letters */
+    *w = (Where){s, canvas, 0, 0, 0, tries, anyfresh, g_frames, g_frames + (anyfresh ? 3u : 20u << (tries < 4 ? tries : 4)), g_frames, key, hash};   /* (again on new letters, a
+                                                                                                    * changed picture, at most every 20 .. 320 frames) */
     return 0;
 }
 
@@ -257,7 +270,7 @@ u32 tf_change(void) { return g_tf_change; }
 /* The letters shown in a picture's crop: a copy of the crop with the DS letters painted out (pitch cw, in
  * *clean, which this keeps per picture), and the letters to draw (crop coordinates). The count, 0 if none. */
 static TfPlaced g_pl[TF_MAX];
-typedef struct { const u32 *pic; int cw, ch; u32 *buf; u8 *mask; u64 used; } Clean;
+typedef struct { const u32 *pic; int cx, cy, cw, ch; u32 *buf; u8 *mask; u64 used; } Clean;
 static Clean g_clean[8];
 int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 **clean, const TfPlaced **out) {
     *clean = NULL; *out = NULL;
@@ -270,12 +283,14 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
     }
     int np = 0;
     Clean *cl = NULL;
+    u32 hash = 2166136261u;   /* (the crop's pixels, for locate: a picture unchanged since a search that failed isn't searched again) */
+    for (int y = cy; y < cy + ch; y++) { const u32 *r = &s[y * sw + cx]; u32 h = 0; for (int x = 0; x < cw; x++) h = (h ^ r[x]) * 16777619u + (u32)x; hash = (hash ^ h) * 16777619u; }
     for (int c = 0; c < ncv; c++) {
         int ox, oy;
-        int lok = locate(s, sw, cx, cy, cw, ch, cvs[c], &ox, &oy);
+        int lok = locate(s, sw, cx, cy, cw, ch, cvs[c], hash, &ox, &oy);
         if (!lok) {   /* a canvas not seen anywhere for half a minute since its last letter: forgotten */
             u64 newest = 0; for (int i = 0; i < g_ngl; i++) if (g_gl[i].canvas == cvs[c] && g_gl[i].frame > newest) newest = g_gl[i].frame;
-            int seen = 0; for (int i = 0; i < 32; i++) if (g_where[i].canvas == cvs[c] && g_where[i].found && g_frames - g_where[i].frame < 1800) seen = 1;
+            int seen = 0; for (int i = 0; i < WHERE_N; i++) if (g_where[i].canvas == cvs[c] && g_where[i].found && g_frames - g_where[i].frame < 1800) seen = 1;
             if (!seen && g_frames - newest > 1800) { int n = 0; for (int i = 0; i < g_ngl; i++) if (g_gl[i].canvas != cvs[c]) g_gl[n++] = g_gl[i]; g_ngl = n; g_tf_change++; }
         }
         { static int dbg = -1; if (dbg < 0) dbg = getenv("PH_TFLOG") != NULL;
@@ -289,12 +304,14 @@ int tf_prepare(const u32 *s, int sw, int cx, int cy, int cw, int ch, const u32 *
             if (!cl) {   /* this picture's copy */
                 Clean *old = &g_clean[0];
                 for (int k = 0; k < 8; k++) {
-                    if (g_clean[k].pic == s && g_clean[k].cw == cw && g_clean[k].ch == ch) { cl = &g_clean[k]; break; }
+                    if (g_clean[k].pic == s && g_clean[k].cx == cx && g_clean[k].cy == cy && g_clean[k].cw == cw && g_clean[k].ch == ch) { cl = &g_clean[k]; break; }   /* (by the crop's place too:
+                                                                         * two crops of one picture of the same size shared a copy,
+                                                                         * and the 2D filter's cache, keyed by it, mixed them) */
                     if (g_clean[k].used < old->used) old = &g_clean[k];
                 }
                 if (!cl) {
                     cl = old; free(cl->buf); free(cl->mask);
-                    *cl = (Clean){s, cw, ch, malloc((size_t)cw * ch * 4), malloc((size_t)cw * ch), 0};
+                    *cl = (Clean){s, cx, cy, cw, ch, malloc((size_t)cw * ch * 4), malloc((size_t)cw * ch), 0};
                     if (!cl->buf || !cl->mask) { free(cl->buf); free(cl->mask); memset(cl, 0, sizeof *cl); return 0; }
                 }
                 cl->used = g_frames;
@@ -386,3 +403,6 @@ int tf_letter(u32 code, float em, float mx, float by, int *x0, int *y0, int *w, 
 }
 /* after a save state's load the letters noted belong to another moment */
 void tf_reset(void) { g_ngl = 0; memset(g_where, 0, sizeof g_where); g_tf_change++; }
+/* (after a state load: the place cache's frames are from a later time than the clock now, so "not found, don't look again
+ * until frame N" held for minutes and old entries were never evicted; review 2026-12-21. The letters noted stay) */
+void tf_state_loaded(void) { memset(g_where, 0, sizeof g_where); g_tf_change++; }

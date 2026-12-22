@@ -98,7 +98,7 @@ def hinox_facing_err(e, h):
     hp = apos(e, h); p = pos3(e)
     want = math.degrees(math.atan2(p[0]-hp[0], p[2]-hp[2])) % 360
     return (e.u16(h+0x78) * 360 / 65536 - want + 540) % 360 - 180
-def fight_hinox(e, log=print, rounds=30, D=None, weak=False):
+def fight_hinox(e, log=print, rounds=60, D=None, weak=False):
     """As a player would: wait until the Hinox looks at Link, an arrow in the eye (the item
     button held to aim, let go to shoot), then the sword while it is dazed. Link starts WEST of
     it so a throw lands on the floor, not in the quicksand. Actor +0x120 = health (50)."""
@@ -112,7 +112,9 @@ def fight_hinox(e, log=print, rounds=30, D=None, weak=False):
             if abs(hinox_facing_err(e, h)) < 25: break
         if find(e, 'HNKS') != h: log('hinox gone after round', k); return True
         hp = apos(e, h); face(e, hp[0], hp[2], 2)
-        e.cmd('assist item 1'); e.run(14); e.cmd('assist item 0'); e.run(30)
+        # (held 30 frames: the bow is drawn while held and the arrow flies on release; with the shot ~30 frames after
+        # release, as before 2026-12-21, 14 frames were enough)
+        e.cmd('assist item 1'); e.run(30); e.cmd('assist item 0'); e.run(30)
         for i in range(16):
             if find(e, 'HNKS') != h: break
             hp = apos(e, h); q = pos3(e); d = math.hypot(hp[0]-q[0], hp[2]-q[2])

@@ -5,6 +5,7 @@
 *.dsv
 *.wav
 gen/
+gen_*/
 build/
 # Windows build outputs
 *.exe

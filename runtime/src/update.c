@@ -32,8 +32,12 @@
 
 const char *ph_version(void) { return PH_VERSION; }
 
-enum { U_IDLE, U_CHECKING, U_LATEST, U_AVAILABLE, U_DOWNLOADING, U_INSTALLED, U_ERROR, U_NONE };
+enum { U_IDLE, U_CHECKING, U_LATEST, U_AVAILABLE, U_DOWNLOADING, U_INSTALLED, U_ERROR, U_NONE, U_LAUNCHER };
 static volatile int g_ust = U_IDLE;
+/* Started by RecompLauncher (it sets RECOMPLAUNCHER=1 for every game it starts): the launcher installs each release
+ * itself, and a game that replaces its own files under it is against its rules, so the game neither checks nor
+ * updates itself then (the menu says the launcher does it). */
+static int under_launcher(void) { const char *v = getenv("RECOMPLAUNCHER"); return v && !strcmp(v, "1"); }
 static char g_tag[32], g_asset[512], g_err[160];
 static volatile int g_pct;
 static SDL_Thread *g_th;
@@ -212,6 +216,7 @@ static int update_thread(void *arg) {
     return 0;
 }
 static void start(int install) {
+    if (under_launcher()) { g_ust = U_LAUNCHER; return; }
     if (g_ust == U_CHECKING || g_ust == U_DOWNLOADING) return;
     if (g_th) { SDL_WaitThread(g_th, NULL); g_th = NULL; }
     g_ust = install ? U_DOWNLOADING : U_CHECKING; g_err[0] = 0;
@@ -226,13 +231,14 @@ int update_ready(void) { return g_ust == U_INSTALLED; }
 const char *update_status(void) {
     static char b[200];
     switch (g_ust) {
-    case U_IDLE: return "Check now";
+    case U_IDLE: return under_launcher() ? "RecompLauncher keeps the game up to date" : "Check now";
     case U_CHECKING: return "Checking...";
     case U_LATEST: snprintf(b, sizeof b, "Up to date (%s)", PH_VERSION); return b;
     case U_AVAILABLE: snprintf(b, sizeof b, "Install %s", g_tag); return b;
     case U_DOWNLOADING: snprintf(b, sizeof b, "Downloading %s... %d%%", g_tag, g_pct); return b;
     case U_INSTALLED: snprintf(b, sizeof b, "%s installed: Enter restarts", g_tag); return b;
     case U_NONE: return "Download new versions from GitHub";
+    case U_LAUNCHER: return "RecompLauncher keeps the game up to date";
     default: snprintf(b, sizeof b, "Couldn't: %s", g_err); return b;
     }
 }
@@ -253,6 +259,6 @@ void update_startup(void) {
         if (DeleteFileA(p)) fprintf(stderr, "removed unicorn.dll (no longer needed)\n");
     }
     extern int g_control;
-    if (!g_control && setting_int("check_for_updates", 1)) update_check();
+    if (!g_control && !under_launcher() && setting_int("check_for_updates", 1)) update_check();
 #endif
 }

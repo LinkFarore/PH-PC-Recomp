@@ -287,201 +287,434 @@ static void rot3(float *R, float yaw, float pitch, float roll) {   /* R = Rz Rx 
 }
 static void rv(const float *R, const float *v, float *o) { for (int i = 0; i < 3; i++) o[i] = R[i * 3] * v[0] + R[i * 3 + 1] * v[1] + R[i * 3 + 2] * v[2]; }
 
-/* the model drawn into size x size pixels (0xAARRGGBB, straight alpha); NULL if it can't be read */
-static u32 *draw_model_ex(const char *name, int size, float yaw, float pitch, float roll, float fit, int spin_fix) {
-    char path[96];
-    snprintf(path, sizeof path, "Player/get/%s.nsbmd", name);
-    u32 n1 = 0, n2 = 0; const u8 *d1 = romfs_file(path, &n1);
-    snprintf(path, sizeof path, "Player/get/%s.nsbtx", name);
-    const u8 *d2 = romfs_file(path, &n2);
-    if (!d1) return NULL;
-    double tp0 = host_seconds();
-    Model *M = calloc(1, sizeof *M); if (!M) return NULL;
+/* ------------------------------------------------------------ drawing a scene of models */
+/* Where a model's files are: an item-get model (Player/get/NAME.nsbmd, its textures in NAME.nsbtx) or, for
+ * "train:KIND_STYLE", a train part (Train/KIND/STYLE.bin, an LZ-packed archive holding model.nsbmd; its textures in
+ * Train/KIND/STYLE.nsbtx). */
+const u8 *menuart_narc_member(const u8 *d, u32 n, const char *prefix, const char *ext, u32 *size);
+u8 *lz10_decode(const u8 *d, u32 n, u32 *out_n);
+typedef struct {
+    Model *M; TexSet *T; Img tex[16]; u8 seethru[16]; float glass; int train; u8 *owned, *owned2;
+    float off[3], lo[3], hi[3]; int sil; float silc[3];   /* (silc: the silhouette's colour; 0 0 0 the DS's) */
+} Piece;
+static void piece_free(Piece *P) {
+    for (int i = 0; i < 16; i++) free(P->tex[i].px);
+    if (P->M) free(P->M->tri);
+    free(P->M); free(P->T); free(P->owned); free(P->owned2); memset(P, 0, sizeof *P);
+}
+static int mat_shown(const Piece *P, int mi);
+static int piece_load(Piece *P, const char *name) {
+    memset(P, 0, sizeof *P);
+    int sil_after = 0; float silc_after[3] = {0, 0, 0};
+    char path[96]; u32 n1 = 0, n2 = 0; const u8 *d1 = NULL, *d2 = NULL;
+    if (!strncmp(name, "train:", 6)) {
+        char kind[8], sty[8]; const char *u = strchr(name + 6, '_');
+        int sl = 0; while (u && u[1 + sl] && u[1 + sl] != '~') sl++;   /* (the style's length; no strcspn: a new import moves the pins) */
+        if (!u || u - (name + 6) >= (int)sizeof kind || sl >= (int)sizeof sty) return 0;
+        memcpy(kind, name + 6, (size_t)(u - (name + 6))); kind[u - (name + 6)] = 0; snprintf(sty, sizeof sty, "%.*s", sl, u + 1);
+        const char *t = strchr(u + 1, '~');   /* ("train:KIND_STYLE~RRGGBB": a car not owned, as a silhouette of that colour) */
+        if (t) { unsigned c = (unsigned)strtoul(t + 1, NULL, 16); sil_after = 1; silc_after[0] = (c >> 16 & 255) / 255.0f; silc_after[1] = (c >> 8 & 255) / 255.0f; silc_after[2] = (c & 255) / 255.0f; }
+        snprintf(path, sizeof path, "Train/%s/%s.bin", kind, sty);
+        u32 na = 0; const u8 *a = romfs_file(path, &na);
+        if (!a) return 0;
+        if (na >= 4 && a[0] == 0x10) { u32 un = 0; P->owned = lz10_decode(a, na, &un); if (!P->owned) return 0; a = P->owned; na = un; }
+        d1 = menuart_narc_member(a, na, "model", "nsbmd", &n1);
+        snprintf(path, sizeof path, "Train/%s/%s.nsbtx", kind, sty);
+        d2 = romfs_file(path, &n2);
+        P->train = 1;
+    } else if (!strncmp(name, "ship:", 5)) {   /* ("ship:anc01g": Phantom Hourglass's ship part Ship/sp_anc01g, LZ-packed) */
+        u32 na = 0; const u8 *a = NULL;
+        snprintf(path, sizeof path, "Ship/sp_%s.bin", name + 5); a = romfs_file(path, &na);   /* (the model with its _t
+                                                                     * textures; the _nsbmd / _nsbtx files are left over) */
+        if (!a) return 0;
+        if (na >= 4 && a[0] == 0x10) { u32 un = 0; P->owned = lz10_decode(a, na, &un); if (!P->owned) return 0; a = P->owned; na = un; }
+        d1 = a; n1 = na;
+        snprintf(path, sizeof path, "Ship/sp_%s_t.bin", name + 5); a = romfs_file(path, &na);
+        if (a && na >= 4 && a[0] == 0x10) { u32 un = 0; P->owned2 = lz10_decode(a, na, &un); a = P->owned2; na = un; }
+        d2 = a; n2 = na;
+    } else {
+        snprintf(path, sizeof path, "Player/get/%s.nsbmd", name); d1 = romfs_file(path, &n1);
+        snprintf(path, sizeof path, "Player/get/%s.nsbtx", name); d2 = romfs_file(path, &n2);
+    }
+    if (!d1) { piece_free(P); return 0; }
+    P->M = calloc(1, sizeof *P->M);
+    if (!P->M) { piece_free(P); return 0; }
     Buf bm = {d1, n1};
-    if (!model_load(M, bm)) { free(M); return NULL; }
-    TexSet *T = calloc(1, sizeof *T);
-    if (T && !(d2 && texset(T, (Buf){d2, n2})) && !texset(T, bm)) { free(T); T = NULL; }
-    model_tris(M);
-    Img tex[16]; memset(tex, 0, sizeof tex);
-    for (int i = 0; i < M->nmat && T; i++) if (M->mat[i].tex[0]) { tex_decode(T, M->mat[i].tex, M->mat[i].plt[0] ? M->mat[i].plt : NULL, &tex[i]); tex[i].rep = (M->mat[i].teximg >> 16) & 15; }
+    if (!model_load(P->M, bm)) { piece_free(P); return 0; }
+    P->T = calloc(1, sizeof *P->T);
+    if (P->T && !(d2 && texset(P->T, (Buf){d2, n2})) && !texset(P->T, bm)) { free(P->T); P->T = NULL; }
+    model_tris(P->M);
+    Model *M = P->M;
+    for (int i = 0; i < M->nmat && P->T; i++) if (M->mat[i].tex[0]) { tex_decode(P->T, M->mat[i].tex, M->mat[i].plt[0] ? M->mat[i].plt : NULL, &P->tex[i]); P->tex[i].rep = (M->mat[i].teximg >> 16) & 15; }
     /* the bottles: the game shows what is in them through the glass (its material changes as it is drawn there); here the
      * glass (material 0) is drawn see-through so the potion inside shows, as in the DS's pictures of them */
-    float glass = !strncmp(name, "gd_rev_bin", 10) || (!strncmp(name, "rev", 3) && strlen(name) == 4) ? 0.20f : 1.0f;   /* (PH gd_rev_bin*, ST revR / revP / revY) */
+    P->glass = !strncmp(name, "gd_rev_bin", 10) || (!strncmp(name, "rev", 3) && strlen(name) == 4) ? 0.20f : 1.0f;   /* (PH gd_rev_bin*, ST revR / revP / revY) */
+    /* which materials have see-through texels (or are the glass): only those are drawn in the second pass */
+    for (int i = 0; i < M->nmat && i < 16; i++) {
+        if (i == 0 && P->glass < 1) { P->seethru[i] = 1; continue; }
+        if (P->tex[i].px) for (int k = 0; k < P->tex[i].w * P->tex[i].h; k++) { float a = P->tex[i].px[k * 4 + 3]; if (a >= 0.03f && a < 0.97f) { P->seethru[i] = 1; break; } }
+    }
+    for (int j = 0; j < 3; j++) { P->lo[j] = 1e30f; P->hi[j] = -1e30f; }
+    for (int t = 0; t < M->ntri; t++) {
+        if (!mat_shown(P, M->tri[t].mat)) continue;   /* (an engine's headlight beam would make the car small in its picture) */
+        for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) {
+            float v = M->tri[t].v[k].p[j]; if (v < P->lo[j]) P->lo[j] = v; if (v > P->hi[j]) P->hi[j] = v; } }
+    P->sil = sil_after; memcpy(P->silc, silc_after, sizeof P->silc);
+    if (M->ntri <= 0) { piece_free(P); return 0; }   /* (a model with nothing to draw: freed here, its callers don't. Review
+                                                      * 2026-12-21: a picture asked for every frame leaked it every frame) */
+    return 1;
+}
+/* a material drawn here? A train engine's headlight beam (material "light": drawn from behind only, polygon attribute
+ * bit 7 clear) is a see-through cone the game adds in the field; on a picture of the part it hides the engine */
+static int mat_shown(const Piece *P, int mi) {
+    if (!P->train || mi < 0 || mi >= P->M->nmat) return 1;
+    return (P->M->mat[mi].polyattr & 0x80) && strcmp(P->M->mat[mi].tex, "light");
+}
+/* The pieces drawn together into W x H pixels (0xAARRGGBB, straight alpha), turned by yaw / pitch / roll, each moved by its
+ * offset; with a depth buffer at SS times the size, then shrunk. Framed by `box` (lo / hi corners of a box in model units
+ * that the picture fits, `fit` of it), or when box is NULL by the pieces' own bounds; `spin_fix`: framed on the middle and
+ * farthest point of the (single) model, the same at every angle. `outline`: the dark ring's width in pixels (< 0: the
+ * item icons' own, which grows with the picture). `glow` >= 0: a soft gold halo round that piece (the board's chosen car).
+ * NULL if a piece can't be read. */
+static u32 *draw_scene(Piece *P, int np, int W, int H, float yaw, float pitch, float roll, float fit, int spin_fix,
+                       const float *box, int outline, int glow) {
     double tp1 = host_seconds();
+    int size = W > H ? W : H;
     /* (drawn SS times larger and shrunk: 3x for the list's pictures, 2x for the big ones, where 3x took ~60 ms of a
      * ~100 ms picture and the difference doesn't show) */
     const int SS = size >= 160 ? 2 : 3;
-    int S = size * SS;
-    /* which materials have see-through texels (or are the glass): only those are drawn in the second pass */
-    u8 seethru[16] = {0};
-    for (int i = 0; i < M->nmat && i < 16; i++) {
-        if (i == 0 && glass < 1) { seethru[i] = 1; continue; }
-        if (tex[i].px) for (int k = 0; k < tex[i].w * tex[i].h; k++) { float a = tex[i].px[k * 4 + 3]; if (a >= 0.03f && a < 0.97f) { seethru[i] = 1; break; } }
-    }
+    int SW = W * SS, SH = H * SS, S = SW < SH ? SW : SH;
     static int modulate = -1; if (modulate < 0) modulate = getenv("PH_ICONMODULATE") != NULL;
-    float *zb = malloc((size_t)S * S * sizeof(float)), *im = calloc((size_t)S * S * 4, sizeof(float));
-    u32 *out = calloc((size_t)size * size, 4);
-    if (!zb || !im || !out || !M->ntri) { free(zb); free(im); free(out); out = NULL; goto done; }
-    for (int i = 0; i < S * S; i++) zb[i] = -1e30f;
+    float *zb = malloc((size_t)SW * SH * sizeof(float)), *im = calloc((size_t)SW * SH * 4, sizeof(float));
+    u8 *idb = glow >= 0 ? calloc((size_t)SW * SH, 1) : NULL;
+    u32 *out = calloc((size_t)W * H, 4);
+    int ntri = 0; for (int p = 0; p < np; p++) ntri += P[p].M->ntri;
+    if (!zb || !im || !out || !ntri || (glow >= 0 && !idb)) { free(zb); free(im); free(idb); free(out); return NULL; }
+    for (size_t i = 0; i < (size_t)SW * SH; i++) zb[i] = -1e30f;
     float R[9]; rot3(R, yaw, pitch, roll);
-    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
-    for (int t = 0; t < M->ntri; t++) for (int k = 0; k < 3; k++) { float q[3]; rv(R, M->tri[t].v[k].p, q); for (int j = 0; j < 3; j++) { if (q[j] < lo[j]) lo[j] = q[j]; if (q[j] > hi[j]) hi[j] = q[j]; } }
-    float c[3] = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
-    float ext = fmaxf(hi[0] - lo[0], hi[1] - lo[1]) / 2; if (ext < 1e-6f) ext = 1;
-    if (spin_fix) {   /* (a turning picture: framed on the model's own middle and its farthest point from it, the same for
-                         * every angle, so the item turns in place at one size instead of shifting and pulsing as it turns) */
-        float ml[3] = {1e30f, 1e30f, 1e30f}, mh[3] = {-1e30f, -1e30f, -1e30f};
-        for (int t = 0; t < M->ntri; t++) for (int k = 0; k < 3; k++) for (int j = 0; j < 3; j++) {
-            float v = M->tri[t].v[k].p[j]; if (v < ml[j]) ml[j] = v; if (v > mh[j]) mh[j] = v; }
-        float cm[3] = {(ml[0] + mh[0]) / 2, (ml[1] + mh[1]) / 2, (ml[2] + mh[2]) / 2}, r2 = 0;
-        for (int t = 0; t < M->ntri; t++) for (int k = 0; k < 3; k++) {
-            const float *q = M->tri[t].v[k].p; float dx = q[0] - cm[0], dy = q[1] - cm[1], dz = q[2] - cm[2];
-            float d = dx * dx + dy * dy + dz * dz; if (d > r2) r2 = d; }
-        rv(R, cm, c);
-        ext = sqrtf(r2); if (ext < 1e-6f) ext = 1;
+    float c[3], sc;
+    if (box) {   /* (a fixed box: every picture of this kind at one scale and place) */
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (int k = 0; k < 8; k++) {
+            float v[3] = {box[k & 1 ? 3 : 0], box[k & 2 ? 4 : 1], box[k & 4 ? 5 : 2]}, q[3]; rv(R, v, q);
+            for (int j = 0; j < 3; j++) { if (q[j] < lo[j]) lo[j] = q[j]; if (q[j] > hi[j]) hi[j] = q[j]; }
+        }
+        for (int j = 0; j < 3; j++) c[j] = (lo[j] + hi[j]) / 2;
+        float sx = (float)SW * fit / fmaxf(hi[0] - lo[0], 1e-6f), sy = (float)SH * fit / fmaxf(hi[1] - lo[1], 1e-6f);
+        sc = sx < sy ? sx : sy;
+        if (getenv("PH_ICONPHASE")) fprintf(stderr, "[iconphase] box x %.3f..%.3f y %.3f..%.3f sx %.1f sy %.1f\n", lo[0], hi[0], lo[1], hi[1], sx, sy);
+    } else {
+        float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (int p = 0; p < np; p++) for (int t = 0; t < P[p].M->ntri; t++) for (int k = 0; k < 3; k++) {
+            if (!mat_shown(&P[p], P[p].M->tri[t].mat)) continue;   /* (framed by what is drawn: no headlight beam) */
+            float v[3], q[3]; for (int j = 0; j < 3; j++) v[j] = P[p].M->tri[t].v[k].p[j] + P[p].off[j];
+            rv(R, v, q); for (int j = 0; j < 3; j++) { if (q[j] < lo[j]) lo[j] = q[j]; if (q[j] > hi[j]) hi[j] = q[j]; } }
+        for (int j = 0; j < 3; j++) c[j] = (lo[j] + hi[j]) / 2;
+        float ext = fmaxf(hi[0] - lo[0], hi[1] - lo[1]) / 2; if (ext < 1e-6f) ext = 1;
+        if (spin_fix && np == 1) {   /* (a turning picture: framed on the model's own middle and its farthest point from it, the
+                                      * same for every angle, so the item turns in place at one size instead of shifting and
+                                      * pulsing as it turns) */
+            const Model *M = P[0].M;
+            float cm[3] = {(P[0].lo[0] + P[0].hi[0]) / 2, (P[0].lo[1] + P[0].hi[1]) / 2, (P[0].lo[2] + P[0].hi[2]) / 2}, r2 = 0;
+            for (int t = 0; t < M->ntri; t++) for (int k = 0; k < 3; k++) {
+                if (!mat_shown(&P[0], M->tri[t].mat)) continue;
+                const float *q = M->tri[t].v[k].p; float dx = q[0] - cm[0], dy = q[1] - cm[1], dz = q[2] - cm[2];
+                float d = dx * dx + dy * dy + dz * dz; if (d > r2) r2 = d; }
+            rv(R, cm, c);
+            ext = sqrtf(r2); if (ext < 1e-6f) ext = 1;
+        }
+        sc = (float)S / 2 * fit / ext;
     }
-    float sc = (float)S / 2 * fit / ext;
     float L[3] = {-0.4f, -0.6f, -0.7f}, ln = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]); for (int j = 0; j < 3; j++) L[j] /= ln;
-    float H[3] = {L[0], L[1], L[2] - 1}, hn = sqrtf(H[0] * H[0] + H[1] * H[1] + H[2] * H[2]); for (int j = 0; j < 3; j++) H[j] /= hn;
-    /* two passes: the solid texels (with the depth buffer), then the see-through ones (glass, a potion's bottle)
-     * blended over them, the triangles farthest first */
-    int *order = malloc(sizeof(int) * (size_t)M->ntri); float *tz = malloc(sizeof(float) * (size_t)M->ntri);
-    if (!order || !tz) { free(order); free(tz); free(zb); free(im); free(out); out = NULL; goto done; }
-    for (int t = 0; t < M->ntri; t++) {
-        float q[3], zs = 0; for (int k = 0; k < 3; k++) { rv(R, M->tri[t].v[k].p, q); zs += q[2]; }
-        order[t] = t; tz[t] = zs;
+    float H3[3] = {L[0], L[1], L[2] - 1}, hn = sqrtf(H3[0] * H3[0] + H3[1] * H3[1] + H3[2] * H3[2]); for (int j = 0; j < 3; j++) H3[j] /= hn;
+    for (int p = 0; p < np; p++) {
+        Piece *Pp = &P[p]; const Model *M = Pp->M;
+        /* two passes: the solid texels (with the depth buffer), then the see-through ones (glass, a potion's bottle)
+         * blended over them, the triangles farthest first */
+        int *order = malloc(sizeof(int) * (size_t)M->ntri); float *tz = malloc(sizeof(float) * (size_t)M->ntri);
+        if (!order || !tz) { free(order); free(tz); continue; }
+        for (int t = 0; t < M->ntri; t++) {
+            float q[3], v[3], zs = 0; for (int k = 0; k < 3; k++) { for (int j = 0; j < 3; j++) v[j] = M->tri[t].v[k].p[j] + Pp->off[j]; rv(R, v, q); zs += q[2]; }
+            order[t] = t; tz[t] = zs;
+        }
+        for (int i = 1; i < M->ntri; i++) { int v = order[i]; int j = i - 1; while (j >= 0 && tz[order[j]] > tz[v]) { order[j + 1] = order[j]; j--; } order[j + 1] = v; }
+        for (int pass = 0; pass < 2; pass++)
+        for (int ti = 0; ti < M->ntri; ti++) {
+            int t = pass ? order[ti] : ti;
+            const Tri *tr = &M->tri[t];
+            int mi = tr->mat < M->nmat ? tr->mat : -1;
+            if (!mat_shown(Pp, mi)) continue;
+            if (pass && !(mi >= 0 && mi < 16 && Pp->seethru[mi])) continue;   /* (nothing see-through in it) */
+            float dif[3] = {1, 1, 1}, amb[3] = {0.5f, 0.5f, 0.5f}, emi[3] = {0, 0, 0};
+            if (mi >= 0) { c555((u16)M->mat[mi].diffamb, dif); c555((u16)(M->mat[mi].diffamb >> 16), amb); c555((u16)(M->mat[mi].specemi >> 16), emi); }
+            const Img *tx = mi >= 0 && Pp->tex[mi].px ? &Pp->tex[mi] : NULL;
+            int toon = mi >= 0 && ((M->mat[mi].polyattr >> 4) & 3) == 2 && !modulate;
+            float X[3], Y[3], Z[3], N[3][3];
+            for (int k = 0; k < 3; k++) {
+                float q[3], v[3]; for (int j = 0; j < 3; j++) v[j] = tr->v[k].p[j] + Pp->off[j];
+                rv(R, v, q); X[k] = SW / 2.0f + (q[0] - c[0]) * sc; Y[k] = SH / 2.0f - (q[1] - c[1]) * sc; Z[k] = q[2]; rv(R, tr->v[k].n, N[k]); }
+            float den = (Y[1] - Y[2]) * (X[0] - X[2]) + (X[2] - X[1]) * (Y[0] - Y[2]);
+            if (fabsf(den) < 1e-9f) continue;
+            const float id = 1.0f / den, a0 = (Y[1] - Y[2]) * id, b0 = (X[2] - X[1]) * id, a1 = (Y[2] - Y[0]) * id, b1 = (X[0] - X[2]) * id;
+            int x0 = (int)floorf(fminf(X[0], fminf(X[1], X[2]))), x1 = (int)ceilf(fmaxf(X[0], fmaxf(X[1], X[2])));
+            int y0 = (int)floorf(fminf(Y[0], fminf(Y[1], Y[2]))), y1 = (int)ceilf(fmaxf(Y[0], fmaxf(Y[1], Y[2])));
+            if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > SW - 1) x1 = SW - 1; if (y1 > SH - 1) y1 = SH - 1;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++) {
+                    float px = x + 0.5f, py = y + 0.5f;
+                    float w0 = a0 * (px - X[2]) + b0 * (py - Y[2]);
+                    float w1 = a1 * (px - X[2]) + b1 * (py - Y[2]);
+                    float w2 = 1 - w0 - w1;
+                    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                    float z = w0 * Z[0] + w1 * Z[1] + w2 * Z[2];
+                    size_t at = (size_t)y * SW + x;
+                    if (z <= zb[at]) continue;
+                    float col[3], a = 1;
+                    const float *t4 = NULL;
+                    if (tx) {   /* (the texel first: its alpha decides the pass before any lighting is worked out) */
+                        float u = w0 * tr->v[0].uv[0] + w1 * tr->v[1].uv[0] + w2 * tr->v[2].uv[0];
+                        float v = w0 * tr->v[0].uv[1] + w1 * tr->v[1].uv[1] + w2 * tr->v[2].uv[1];
+                        int ui = wrapi((int)floorf(u), tx->w, tx->rep & 1, tx->rep & 4), vi = wrapi((int)floorf(v), tx->h, tx->rep & 2, tx->rep & 8);
+                        t4 = &tx->px[(vi * tx->w + ui) * 4];
+                        a = t4[3];
+                        if (mi == 0 && Pp->glass < 1 && a > 0.5f) a = Pp->glass;
+                    }
+                    if (pass == 0 ? a < 0.97f : (a >= 0.97f || a < 0.03f)) continue;
+                    float nn[3]; for (int j = 0; j < 3; j++) nn[j] = w0 * N[0][j] + w1 * N[1][j] + w2 * N[2][j];
+                    float nl = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]); if (nl > 1e-6f) for (int j = 0; j < 3; j++) nn[j] /= nl;
+                    float ndl = -(nn[0] * L[0] + nn[1] * L[1] + nn[2] * L[2]); if (ndl < 0) ndl = 0;
+                    float sp = -(nn[0] * H3[0] + nn[1] * H3[1] + nn[2] * H3[2]);
+                    if (sp > 0) { float s2 = sp * sp, s4 = s2 * s2, s8 = s4 * s4; sp = s8 * s8 * s8 * 0.35f; } else sp = 0;   /* (sp^24) */
+                    if (toon) {   /* (toon / highlight shading, polygon mode 2: the DS looks the lit red level up in the game's
+                                   * toon table, where the models' half-grey diffuse (0x3DEF) is full light; so shade relative to it) */
+                        float lit = (emi[0] + amb[0] * 0.55f + dif[0] * (0.30f + 0.70f * ndl)) / (dif[0] > 0.2f ? dif[0] : 0.2f);
+                        if (lit > 1) lit = 1;
+                        for (int j = 0; j < 3; j++) col[j] = lit;
+                    } else
+                        for (int j = 0; j < 3; j++) { float s = emi[j] + amb[j] * 0.55f + dif[j] * (0.25f + 0.75f * ndl); col[j] = s > 1.2f ? 1.2f : s; }
+                    if (t4) {
+                        for (int j = 0; j < 3; j++) col[j] *= t4[j];
+                    } else {
+                        for (int j = 0; j < 3; j++) col[j] *= w0 * tr->v[0].c[j] + w1 * tr->v[1].c[j] + w2 * tr->v[2].c[j];
+                    }
+                    if (Pp->sil) { int own = Pp->silc[0] + Pp->silc[1] + Pp->silc[2] > 0;
+                                   col[0] = own ? Pp->silc[0] : 0.09f; col[1] = own ? Pp->silc[1] : 0.05f; col[2] = own ? Pp->silc[2] : 0.03f; sp = 0; }   /* (a part not owned: the DS's silhouette) */
+                    float *o = &im[at * 4];
+                    if (pass == 0) {
+                        zb[at] = z;
+                        for (int j = 0; j < 3; j++) { float s = col[j] + sp; o[j] = s > 1 ? 1 : s; }
+                        o[3] = 1;
+                        if (idb) idb[at] = (u8)(p + 1);
+                    } else {
+                        for (int j = 0; j < 3; j++) { float s = col[j] + sp * 2; if (s > 1) s = 1; o[j] = o[3] > 0 ? o[j] * (1 - a) + s * a : s; }
+                        o[3] = o[3] + a * (1 - o[3]);
+                    }
+                }
+        }
+        free(order); free(tz);
     }
-    for (int i = 1; i < M->ntri; i++) { int v = order[i]; int j = i - 1; while (j >= 0 && tz[order[j]] > tz[v]) { order[j + 1] = order[j]; j--; } order[j + 1] = v; }
-    for (int pass = 0; pass < 2; pass++)
-    for (int ti = 0; ti < M->ntri; ti++) {
-        int t = pass ? order[ti] : ti;
-        const Tri *tr = &M->tri[t];
-        int mi = tr->mat < M->nmat ? tr->mat : -1;
-        if (pass && !(mi >= 0 && mi < 16 && seethru[mi])) continue;   /* (nothing see-through in it) */
-        float dif[3] = {1, 1, 1}, amb[3] = {0.5f, 0.5f, 0.5f}, emi[3] = {0, 0, 0};
-        if (mi >= 0) { c555((u16)M->mat[mi].diffamb, dif); c555((u16)(M->mat[mi].diffamb >> 16), amb); c555((u16)(M->mat[mi].specemi >> 16), emi); }
-        const Img *tx = mi >= 0 && tex[mi].px ? &tex[mi] : NULL;
-        int toon = mi >= 0 && ((M->mat[mi].polyattr >> 4) & 3) == 2 && !modulate;
-        float X[3], Y[3], Z[3], N[3][3];
-        for (int k = 0; k < 3; k++) { float q[3]; rv(R, tr->v[k].p, q); X[k] = S / 2.0f + (q[0] - c[0]) * sc; Y[k] = S / 2.0f - (q[1] - c[1]) * sc; Z[k] = q[2]; rv(R, tr->v[k].n, N[k]); }
-        float den = (Y[1] - Y[2]) * (X[0] - X[2]) + (X[2] - X[1]) * (Y[0] - Y[2]);
-        if (fabsf(den) < 1e-9f) continue;
-        const float id = 1.0f / den, a0 = (Y[1] - Y[2]) * id, b0 = (X[2] - X[1]) * id, a1 = (Y[2] - Y[0]) * id, b1 = (X[0] - X[2]) * id;
-        int x0 = (int)floorf(fminf(X[0], fminf(X[1], X[2]))), x1 = (int)ceilf(fmaxf(X[0], fmaxf(X[1], X[2])));
-        int y0 = (int)floorf(fminf(Y[0], fminf(Y[1], Y[2]))), y1 = (int)ceilf(fmaxf(Y[0], fmaxf(Y[1], Y[2])));
-        if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > S - 1) x1 = S - 1; if (y1 > S - 1) y1 = S - 1;
-        for (int y = y0; y <= y1; y++)
-            for (int x = x0; x <= x1; x++) {
-                float px = x + 0.5f, py = y + 0.5f;
-                float w0 = a0 * (px - X[2]) + b0 * (py - Y[2]);
-                float w1 = a1 * (px - X[2]) + b1 * (py - Y[2]);
-                float w2 = 1 - w0 - w1;
-                if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-                float z = w0 * Z[0] + w1 * Z[1] + w2 * Z[2];
-                if (z <= zb[y * S + x]) continue;
-                float col[3], a = 1;
-                const float *t4 = NULL;
-                if (tx) {   /* (the texel first: its alpha decides the pass before any lighting is worked out) */
-                    float u = w0 * tr->v[0].uv[0] + w1 * tr->v[1].uv[0] + w2 * tr->v[2].uv[0];
-                    float v = w0 * tr->v[0].uv[1] + w1 * tr->v[1].uv[1] + w2 * tr->v[2].uv[1];
-                    int ui = wrapi((int)floorf(u), tx->w, tx->rep & 1, tx->rep & 4), vi = wrapi((int)floorf(v), tx->h, tx->rep & 2, tx->rep & 8);
-                    t4 = &tx->px[(vi * tx->w + ui) * 4];
-                    a = t4[3];
-                    if (mi == 0 && glass < 1 && a > 0.5f) a = glass;
-                }
-                if (pass == 0 ? a < 0.97f : (a >= 0.97f || a < 0.03f)) continue;
-                float nn[3]; for (int j = 0; j < 3; j++) nn[j] = w0 * N[0][j] + w1 * N[1][j] + w2 * N[2][j];
-                float nl = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]); if (nl > 1e-6f) for (int j = 0; j < 3; j++) nn[j] /= nl;
-                float ndl = -(nn[0] * L[0] + nn[1] * L[1] + nn[2] * L[2]); if (ndl < 0) ndl = 0;
-                float sp = -(nn[0] * H[0] + nn[1] * H[1] + nn[2] * H[2]);
-                if (sp > 0) { float s2 = sp * sp, s4 = s2 * s2, s8 = s4 * s4; sp = s8 * s8 * s8 * 0.35f; } else sp = 0;   /* (sp^24) */
-                if (toon) {   /* (toon / highlight shading, polygon mode 2: the DS looks the lit red level up in the game's toon
-                               * table, where the models' half-grey diffuse (0x3DEF) is full light; so shade relative to it) */
-                    float lit = (emi[0] + amb[0] * 0.55f + dif[0] * (0.30f + 0.70f * ndl)) / (dif[0] > 0.2f ? dif[0] : 0.2f);
-                    if (lit > 1) lit = 1;
-                    for (int j = 0; j < 3; j++) col[j] = lit;
-                } else
-                    for (int j = 0; j < 3; j++) { float s = emi[j] + amb[j] * 0.55f + dif[j] * (0.25f + 0.75f * ndl); col[j] = s > 1.2f ? 1.2f : s; }
-                if (t4) {
-                    for (int j = 0; j < 3; j++) col[j] *= t4[j];
-                } else {
-                    for (int j = 0; j < 3; j++) col[j] *= w0 * tr->v[0].c[j] + w1 * tr->v[1].c[j] + w2 * tr->v[2].c[j];
-                }
-                float *o = &im[(y * S + x) * 4];
-                if (pass == 0) {
-                    zb[y * S + x] = z;
-                    for (int j = 0; j < 3; j++) { float s = col[j] + sp; o[j] = s > 1 ? 1 : s; }
-                    o[3] = 1;
-                } else {
-                    for (int j = 0; j < 3; j++) { float s = col[j] + sp * 2; if (s > 1) s = 1; o[j] = o[3] > 0 ? o[j] * (1 - a) + s * a : s; }
-                    o[3] = o[3] + a * (1 - o[3]);
-                }
-            }
-    }
-    free(order); free(tz);
     double tp2 = host_seconds();
     {   /* the outline: a dark ring round the silhouette */
-        int r = (int)lroundf(SS * size / 128.0f * 1.6f); if (r < 1) r = 1;
+        int r = outline < 0 ? (int)lroundf(SS * size / 128.0f * 1.6f) : SS * outline; if (r < 1) r = 1;
         /* (a pixel gets the ring when a covered pixel lies within r of it, dx^2 + dy^2 <= r^2; found in two passes: each
          * row's distance to its nearest covered pixel, then up and down the column. The same ring as testing the whole
          * disc round every pixel, which grew with the picture: ~1 s for an enlarged icon) */
-        u8 *al = malloc((size_t)S * S); u16 *hd = malloc((size_t)S * S * sizeof(u16));
+        u8 *al = malloc((size_t)SW * SH); u16 *hd = malloc((size_t)SW * SH * sizeof(u16));
         if (al && hd) {
             u16 far = (u16)(r + 1);
-            for (int i = 0; i < S * S; i++) al[i] = im[i * 4 + 3] > 0;
-            for (int y = 0; y < S; y++) {
-                u16 *h = hd + (size_t)y * S; const u8 *a = al + (size_t)y * S; int d = far;
-                for (int x = 0; x < S; x++) { d = a[x] ? 0 : d < far ? d + 1 : far; h[x] = (u16)d; }
+            for (size_t i = 0; i < (size_t)SW * SH; i++) al[i] = im[i * 4 + 3] > 0;
+            for (int y = 0; y < SH; y++) {
+                u16 *h = hd + (size_t)y * SW; const u8 *a = al + (size_t)y * SW; int d = far;
+                for (int x = 0; x < SW; x++) { d = a[x] ? 0 : d < far ? d + 1 : far; h[x] = (u16)d; }
                 d = far;
-                for (int x = S - 1; x >= 0; x--) { d = a[x] ? 0 : d < far ? d + 1 : far; if (d < h[x]) h[x] = (u16)d; }
+                for (int x = SW - 1; x >= 0; x--) { d = a[x] ? 0 : d < far ? d + 1 : far; if (d < h[x]) h[x] = (u16)d; }
             }
-            for (int y = 0; y < S; y++)
-                for (int x = 0; x < S; x++) {
-                    if (al[y * S + x]) continue;
+            for (int y = 0; y < SH; y++)
+                for (int x = 0; x < SW; x++) {
+                    if (al[(size_t)y * SW + x]) continue;
                     int hit = 0;
                     for (int dy = -r; dy <= r && !hit; dy++) {
-                        int yy = y + dy; if (yy < 0 || yy >= S) continue;
-                        int dx = hd[(size_t)yy * S + x]; if (dx <= r && dx * dx + dy * dy <= r * r) hit = 1;
+                        int yy = y + dy; if (yy < 0 || yy >= SH) continue;
+                        int dx = hd[(size_t)yy * SW + x]; if (dx <= r && dx * dx + dy * dy <= r * r) hit = 1;
                     }
-                    if (hit) { float *o = &im[(y * S + x) * 4]; o[0] = 0.12f; o[1] = 0.09f; o[2] = 0.07f; o[3] = 1; }
+                    if (hit) { float *o = &im[((size_t)y * SW + x) * 4]; o[0] = 0.12f; o[1] = 0.09f; o[2] = 0.07f; o[3] = 1; }
                 }
         }
         free(al); free(hd);
     }
-    for (int y = 0; y < size; y++)   /* shrunk: each pixel the mean of SS x SS (colour weighted by coverage) */
-        for (int x = 0; x < size; x++) {
+    for (int y = 0; y < H; y++)   /* shrunk: each pixel the mean of SS x SS (colour weighted by coverage) */
+        for (int x = 0; x < W; x++) {
             float s[4] = {0, 0, 0, 0};
-            for (int j = 0; j < SS; j++) for (int i = 0; i < SS; i++) { const float *o = &im[((y * SS + j) * S + x * SS + i) * 4]; for (int k = 0; k < 3; k++) s[k] += o[k] * o[3]; s[3] += o[3]; }
+            for (int j = 0; j < SS; j++) for (int i = 0; i < SS; i++) { const float *o = &im[(((size_t)y * SS + j) * SW + x * SS + i) * 4]; for (int k = 0; k < 3; k++) s[k] += o[k] * o[3]; s[3] += o[3]; }
             if (s[3] <= 0) continue;
             u32 A = (u32)lroundf(s[3] / (SS * SS) * 255);
             u32 Rr = (u32)lroundf(s[0] / s[3] * 255), G = (u32)lroundf(s[1] / s[3] * 255), B = (u32)lroundf(s[2] / s[3] * 255);
-            out[y * size + x] = A << 24 | Rr << 16 | G << 8 | B;
+            out[(size_t)y * W + x] = A << 24 | Rr << 16 | G << 8 | B;
         }
-    if (getenv("PH_ICONPHASE")) fprintf(stderr, "[iconphase] %s %d load %.1f draw %.1f rest %.1f\n", name, size, (tp1 - tp0) * 1e3, (tp2 - tp1) * 1e3, (host_seconds() - tp2) * 1e3);
-done:
-    free(zb); free(im);
-    for (int i = 0; i < 16; i++) free(tex[i].px);
-    free(T); free(M->tri); free(M);
+    if (idb) {   /* the chosen piece's halo: its cover at the picture's size, spread and softened, gold under the picture */
+        float *m = calloc((size_t)W * H, sizeof(float)), *t = calloc((size_t)W * H, sizeof(float));
+        if (m && t) {
+            for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+                int n = 0; for (int j = 0; j < SS; j++) for (int i = 0; i < SS; i++) n += idb[((size_t)y * SS + j) * SW + x * SS + i] == glow + 1;
+                m[(size_t)y * W + x] = (float)n / (SS * SS); }
+            int rad = W / 160 + 3;
+            for (int it = 0; it < 3; it++) {   /* (three box passes: near a gaussian) */
+                for (int y = 0; y < H; y++) { float acc = 0; int cnt = 0;
+                    for (int x = -rad; x < W + rad; x++) {
+                        if (x + rad < W) { acc += m[(size_t)y * W + x + rad]; cnt++; }
+                        if (x - rad - 1 >= 0) { acc -= m[(size_t)y * W + x - rad - 1]; cnt--; }
+                        if (x >= 0 && x < W) t[(size_t)y * W + x] = acc / (2 * rad + 1); } }
+                for (int x = 0; x < W; x++) { float acc = 0;
+                    for (int y = -rad; y < H + rad; y++) {
+                        if (y + rad < H) acc += t[(size_t)(y + rad) * W + x];
+                        if (y - rad - 1 >= 0) acc -= t[(size_t)(y - rad - 1) * W + x];
+                        if (y >= 0 && y < H) m[(size_t)y * W + x] = acc / (2 * rad + 1); } }
+            }
+            for (size_t i = 0; i < (size_t)W * H; i++) {
+                float g = m[i] * 3.2f; if (g > 1) g = 1; if (g <= 0) continue;
+                u32 o = out[i]; float oa = (o >> 24) / 255.0f, ga = g * (1 - oa), A = oa + ga; if (A <= 0) continue;
+                float gc[3] = {1.0f, 0.84f, 0.35f}, oc[3] = {((o >> 16) & 255) / 255.0f, ((o >> 8) & 255) / 255.0f, (o & 255) / 255.0f}, rc[3];
+                for (int j = 0; j < 3; j++) rc[j] = (oc[j] * oa + gc[j] * ga) / A;
+                out[i] = (u32)lroundf(A * 255) << 24 | (u32)lroundf(rc[0] * 255) << 16 | (u32)lroundf(rc[1] * 255) << 8 | (u32)lroundf(rc[2] * 255);
+            }
+        }
+        free(m); free(t);
+    }
+    if (getenv("PH_ICONPHASE")) fprintf(stderr, "[iconphase] %d pieces %dx%d draw %.1f rest %.1f\n", np, W, H, (tp2 - tp1) * 1e3, (host_seconds() - tp2) * 1e3);
+    free(zb); free(im); free(idb);
+    return out;
+}
+/* one model drawn into size x size pixels (0xAARRGGBB, straight alpha); NULL if it can't be read */
+static u32 *draw_model_ex(const char *name, int size, float yaw, float pitch, float roll, float fit, int spin_fix) {
+    Piece P;
+    if (!piece_load(&P, name)) return NULL;
+    u32 *out = draw_scene(&P, 1, size, size, yaw, pitch, roll, fit, spin_fix, NULL, -1, -1);
+    piece_free(&P);
     return out;
 }
 
 /* ------------------------------------------------------------ the icons kept */
-typedef struct { char name[24]; int size; u32 *px; int failed; } Kept;
-static Kept g_kept[48]; static int g_nkept;
+#include <pthread.h>
+typedef struct { char name[24]; int size; u32 *px; int failed; u64 used; } Kept;
+static Kept g_kept[192]; static int g_nkept; static u64 g_kept_clock;
 static u32 *draw_model(const char *name, int size, float yaw, float pitch, float roll, float fit) { return draw_model_ex(name, size, yaw, pitch, roll, fit, 0); }
-const u32 *itemicon_get(const char *model, int size, float yaw, float pitch, float roll, float fit) {
-    if (size < 16) size = 16; if (size > 256) size = 256;
-    size = (size + 15) & ~15;   /* (sizes in steps: a window resized a little keeps its pictures) */
-    for (int i = 0; i < g_nkept; i++)
-        if (g_kept[i].size == size && !strcmp(g_kept[i].name, model)) return g_kept[i].failed ? NULL : g_kept[i].px;
+static void icon_size_norm(int *size) {
+    if (*size < 16) *size = 16; if (*size > 256) *size = 256;
+    *size = (*size + 15) & ~15;   /* (sizes in steps: a window resized a little keeps its pictures) */
+}
+static Kept *kept_find(const char *model, int size) {
+    for (int i = 0; i < g_nkept; i++) if (g_kept[i].size == size && !strcmp(g_kept[i].name, model)) { g_kept[i].used = ++g_kept_clock; return &g_kept[i]; }
+    return NULL;
+}
+static Kept *kept_add(const char *model, int size, u32 *px) {   /* (the least recently used goes when full) */
     Kept *k;
     if (g_nkept < (int)(sizeof g_kept / sizeof g_kept[0])) k = &g_kept[g_nkept++];
-    else { k = &g_kept[0]; free(k->px); memmove(&g_kept[0], &g_kept[1], sizeof(Kept) * (size_t)(g_nkept - 1)); k = &g_kept[g_nkept - 1]; }
+    else { k = &g_kept[0]; for (int i = 1; i < g_nkept; i++) if (g_kept[i].used < k->used) k = &g_kept[i]; free(k->px); }
     memset(k, 0, sizeof *k);
-    snprintf(k->name, sizeof k->name, "%s", model); k->size = size;
+    snprintf(k->name, sizeof k->name, "%s", model); k->size = size; k->px = px; k->failed = !px; k->used = ++g_kept_clock;
+    return k;
+}
+
+/* Still pictures drawn in the background (2026-12-21, playtest: the train boards stuttered). A board that will want
+ * pictures it hasn't shown yet (another kind's cars on Alfonzo's tray, Linebeck's other parts) asks for them ahead with
+ * itemicon_prefetch; two worker threads draw them, and the finished ones join the kept pictures the next time the
+ * main thread asks for any (only the main thread changes the kept list, so a picture it is drawing is never freed
+ * under it). Drawn on the main thread, each was 5-20 ms, so a new kind of car (8 pictures) froze the board for
+ * 60-140 ms. itemicon_get still draws what it needs now (taking it out of the queue, or waiting for the worker that
+ * has it); itemicon_get_ready never waits: NULL until the picture is there. */
+typedef struct { char name[24]; int size, state; float yaw, pitch, roll, fit; u32 *px; u64 seq; } StillJob;   /* state: 0 free, 1 waiting, 2 drawing, 3 done */
+static StillJob g_sj[128]; static u64 g_sj_seq; static int g_sj_started;
+static u32 g_icon_gen;   /* (counts pictures finished in the background: a board kept while waiting for one is drawn again;
+                           * raised by two workers under different locks: atomic) */
+u32 itemicon_generation(void) { return __atomic_load_n(&g_icon_gen, __ATOMIC_ACQUIRE); }
+static pthread_mutex_t g_sjmx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_sjcv = PTHREAD_COND_INITIALIZER, g_sjdone = PTHREAD_COND_INITIALIZER;
+static void *still_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_sjmx);
+        StillJob *J = NULL;
+        for (;;) {
+            for (int i = 0; i < 128; i++) if (g_sj[i].state == 1 && (!J || g_sj[i].seq < J->seq)) J = &g_sj[i];
+            if (J) break;
+            pthread_cond_wait(&g_sjcv, &g_sjmx);
+        }
+        J->state = 2;
+        StillJob c = *J;
+        pthread_mutex_unlock(&g_sjmx);
+        double t0 = host_seconds();
+        u32 *px = draw_model(c.name, c.size, c.yaw, c.pitch, c.roll, c.fit);
+        if (getenv("PH_ICONLOG")) fprintf(stderr, "[icon] %s at %d: %s in %.1f ms (background)\n", c.name, c.size, px ? "drawn" : "not drawn", (host_seconds() - t0) * 1e3);
+        pthread_mutex_lock(&g_sjmx);
+        J->px = px; J->state = 3; __atomic_add_fetch(&g_icon_gen, 1, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&g_sjdone);
+        pthread_mutex_unlock(&g_sjmx);
+    }
+    return NULL;
+}
+static void still_adopt(void) {   /* (main thread) the finished pictures into the kept list */
+    pthread_mutex_lock(&g_sjmx);
+    for (int i = 0; i < 128; i++) {
+        StillJob *J = &g_sj[i];
+        if (J->state != 3) continue;
+        if (!kept_find(J->name, J->size)) kept_add(J->name, J->size, J->px); else free(J->px);
+        J->px = NULL; J->state = 0;
+    }
+    pthread_mutex_unlock(&g_sjmx);
+}
+static StillJob *still_job(const char *model, int size) {   /* (under the lock) */
+    for (int i = 0; i < 128; i++) if (g_sj[i].state && g_sj[i].size == size && !strcmp(g_sj[i].name, model)) return &g_sj[i];
+    return NULL;
+}
+void itemicon_prefetch(const char *model, int size, float yaw, float pitch, float roll, float fit) {
+    icon_size_norm(&size);
+    if (kept_find(model, size)) return;
+    pthread_mutex_lock(&g_sjmx);
+    if (!still_job(model, size))
+        for (int i = 0; i < 128; i++)
+            if (!g_sj[i].state) {
+                StillJob *J = &g_sj[i];
+                memset(J, 0, sizeof *J); snprintf(J->name, sizeof J->name, "%s", model);
+                J->size = size; J->yaw = yaw; J->pitch = pitch; J->roll = roll; J->fit = fit; J->seq = ++g_sj_seq; J->state = 1;
+                pthread_cond_broadcast(&g_sjcv);
+                break;
+            }
+    if (!g_sj_started) {   /* (two threads, as the turning pictures' workers) */
+        pthread_t th;
+        g_sj_started = pthread_create(&th, NULL, still_worker, NULL) == 0 ? 1 : -1;
+        if (g_sj_started == 1) pthread_create(&th, NULL, still_worker, NULL);
+    }
+    pthread_mutex_unlock(&g_sjmx);
+}
+const u32 *itemicon_get_ready(const char *model, int size, float yaw, float pitch, float roll, float fit) {
+    icon_size_norm(&size);
+    still_adopt();
+    Kept *k = kept_find(model, size);
+    if (k) return k->failed ? NULL : k->px;
+    itemicon_prefetch(model, size, yaw, pitch, roll, fit);
+    return NULL;
+}
+/* (a picture already tried that couldn't be drawn: the boards don't wait for it) */
+int itemicon_failed(const char *model, int size) { icon_size_norm(&size); Kept *k = kept_find(model, size); return k && k->failed; }
+const u32 *itemicon_get(const char *model, int size, float yaw, float pitch, float roll, float fit) {
+    icon_size_norm(&size);
+    still_adopt();
+    Kept *k = kept_find(model, size);
+    if (k) return k->failed ? NULL : k->px;
+    {   /* (asked for ahead: still waiting, drawn here instead; being drawn, waited for) */
+        pthread_mutex_lock(&g_sjmx);
+        StillJob *J = still_job(model, size);
+        if (J && J->state == 1) J->state = 0;
+        else if (J) {
+            while (J->state == 2) pthread_cond_wait(&g_sjdone, &g_sjmx);
+            if (J->state == 3) { k = kept_add(model, size, J->px); J->px = NULL; J->state = 0; }
+        }
+        pthread_mutex_unlock(&g_sjmx);
+        if (k) return k->failed ? NULL : k->px;
+    }
     double t0 = host_seconds();
-    k->px = draw_model(model, size, yaw, pitch, roll, fit);
-    k->failed = !k->px;
+    u32 *px = draw_model(model, size, yaw, pitch, roll, fit);
+    k = kept_add(model, size, px);
     if (getenv("PH_ICONLOG")) fprintf(stderr, "[icon] %s at %d: %s in %.1f ms\n", model, size, k->failed ? "not drawn" : "drawn", (host_seconds() - t0) * 1e3);
     return k->px;
 }
@@ -520,7 +753,6 @@ const u32 *itemicon_spin(const char *model, int size, int step, int steps, float
  * worker thread draws them ahead, while the ware is only highlighted, and itemicon_spin_ready hands over what is done.
  * Two sets are kept (the one asked for and the one before). Only the thread functions the program already imports are
  * used (texfilter.c's worker): a new import would move the save states' pinned memory (twin-notes 111). */
-#include <pthread.h>
 typedef struct { char name[24]; int size, steps, failed, done, base; float pitch, fit; u32 *px[96]; u8 busy[96]; u64 used, gen; } BigSpin;
 static BigSpin g_big[2]; static u64 g_big_gen, g_big_clock;
 static int g_big_want = -1, g_big_started;   /* (the set the worker fills) */
@@ -639,6 +871,102 @@ const u32 *itemicon_spin_near(const char *model, int size, int step, int steps, 
     pthread_mutex_unlock(&g_bigmx);
     if (px && got) *got = size;
     return px;
+}
+/* ------------------------------------------------------------ whole trains (Spirit Tracks' train boards) */
+/* A train's four cars (engine, cannon, passenger car, freight car) drawn together from their part models, in a row along
+ * the track as the game couples them (each part sits at its own origin, front +z, wheels at y 0), into a w x h picture at
+ * one fixed scale and place for every combination, so a car swapped on the board stays where it was. `sty`: each car's
+ * style (0-7, -1 none), `sil`: a bit per car drawn as a silhouette, `glow`: a car with a gold halo (-1 none). Drawn by a
+ * worker thread (~0.2 s): until the picture asked for is done, the last one drawn for that size is returned and *ready
+ * is 0. Four are kept. NULL before any is drawn. */
+static const char *const k_tkind[4] = {"loco", "cann", "pass", "flat"};
+static const char *const k_tsty[8] = {"lord", "wood", "iron", "bone", "euro", "fest", "cute", "gold"};
+typedef struct { u32 key; int w, h; float yaw, pitch; u32 *px; int failed; u64 used; } TrainPic;
+static TrainPic g_tpic[4]; static u64 g_tclock;
+static u32 g_twant_key; static int g_twant_w, g_twant_h, g_twant = 0, g_tstarted; static float g_twant_yaw, g_twant_pitch;
+static pthread_mutex_t g_tmx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_tcv = PTHREAD_COND_INITIALIZER;
+static u32 *draw_train(u32 key, int w, int h, float yaw, float pitch) {
+    Piece P[4]; int np = 0, glow = -1; float tail = 0, front = 0;
+    for (int k = 0; k < 4; k++) {
+        int s = (int)((key >> (4 * k)) & 15);
+        if (s > 7) continue;
+        char nm[24]; snprintf(nm, sizeof nm, "train:%s_%s", k_tkind[k], k_tsty[s]);
+        if (!piece_load(&P[np], nm)) { for (int i = 0; i < np; i++) piece_free(&P[i]); return NULL; }
+        Piece *p = &P[np];
+        if (!np) { p->off[2] = 0; front = p->hi[2]; tail = p->lo[2]; }
+        else { p->off[2] = tail - 0.03f - p->hi[2]; tail = p->off[2] + p->lo[2]; }
+        p->sil = (int)((key >> (16 + k)) & 1);
+        if ((int)((key >> 20) & 7) == k + 1) glow = np;
+        np++;
+    }
+    (void)front;
+    /* (the box every train is framed by: from the longest engine's nose back past the longest set of cars) */
+    static const float box[6] = {-0.12f, 0.02f, -1.08f, 0.12f, 0.42f, 0.63f};
+    u32 *px = np ? draw_scene(P, np, w, h, yaw, pitch, 0, 0.94f, 0, box, 2, glow) : NULL;
+    for (int i = 0; i < np; i++) piece_free(&P[i]);
+    return px;
+}
+static const u32 *g_tlent;   /* the picture itemicon_train last handed out (under g_tmx) */
+static u32 *g_tfree[4]; static int g_ntfree;   /* pictures the worker replaced while lent: freed by the main thread */
+static void *train_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_tmx);
+        while (!g_twant) pthread_cond_wait(&g_tcv, &g_tmx);
+        u32 key = g_twant_key; int w = g_twant_w, h = g_twant_h; float yaw = g_twant_yaw, pitch = g_twant_pitch; g_twant = 0;
+        pthread_mutex_unlock(&g_tmx);
+        double t0 = host_seconds();
+        u32 *px = draw_train(key, w, h, yaw, pitch);
+        if (getenv("PH_ICONLOG")) fprintf(stderr, "[icon] train %05x %dx%d in %.1f ms\n", key, w, h, (host_seconds() - t0) * 1e3);
+        pthread_mutex_lock(&g_tmx);
+        TrainPic *T = &g_tpic[0];
+        for (int i = 1; i < 4; i++) if (g_tpic[i].used < T->used) T = &g_tpic[i];
+        /* (the picture last handed to the board may be being drawn on the main thread right now (a train of the same
+         * size shown while this one was drawn): it is freed there, at the next ask, not here. Review 2026-12-21) */
+        if (T->px && T->px == g_tlent && g_ntfree < 4) g_tfree[g_ntfree++] = T->px;
+        else free(T->px);
+        T->key = key; T->w = w; T->h = h; T->yaw = yaw; T->pitch = pitch; T->px = px; T->failed = !px; T->used = ++g_tclock;
+        __atomic_add_fetch(&g_icon_gen, 1, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_tmx);
+    }
+    return NULL;
+}
+const u32 *itemicon_train(const int sty[4], int sil, int glow, int w, int h, float yaw, float pitch, int *ready) {
+    if (w < 32) w = 32; if (h < 16) h = 16; if (w > 1600) w = 1600; if (h > 900) h = 900;
+    w = (w + 7) & ~7; h = (h + 7) & ~7;   /* (sizes in steps: a window resized a little keeps its pictures) */
+    u32 key = 0;
+    for (int k = 0; k < 4; k++) key |= (u32)(sty[k] >= 0 && sty[k] < 8 ? sty[k] : 15) << (4 * k);
+    key |= (u32)(sil & 15) << 16 | (u32)(glow >= 0 && glow < 4 ? glow + 1 : 0) << 20;
+    const u32 *best = NULL; u64 bu = 0; int hit = 0;
+    pthread_mutex_lock(&g_tmx);
+    for (int i = 0; i < g_ntfree; i++) free(g_tfree[i]);   /* (the last one lent has been drawn by now) */
+    g_ntfree = 0;
+    for (int i = 0; i < 4; i++) {
+        TrainPic *T = &g_tpic[i];
+        if (!T->px || T->w != w || T->h != h || T->yaw != yaw || T->pitch != pitch) continue;
+        if (T->key == key) { best = T->px; hit = 1; T->used = ++g_tclock; break; }
+        if (T->used > bu) { bu = T->used; best = T->px; }
+    }
+    int failed = 0;
+    for (int i = 0; i < 4; i++) if (g_tpic[i].key == key && g_tpic[i].w == w && g_tpic[i].h == h && g_tpic[i].failed) failed = 1;
+    if (!hit && !failed && !(g_twant && g_twant_key == key && g_twant_w == w && g_twant_h == h)) {
+        g_twant_key = key; g_twant_w = w; g_twant_h = h; g_twant_yaw = yaw; g_twant_pitch = pitch; g_twant = 1;
+        pthread_cond_broadcast(&g_tcv);
+    }
+    if (!g_tstarted) { pthread_t th; g_tstarted = pthread_create(&th, NULL, train_worker, NULL) == 0 ? 1 : -1; }
+    /* (a train that couldn't be drawn (no memory for a very large one): nothing, and done; showing another train and
+     * waiting for this one kept the board redrawing every 30 frames for good. Review 2026-12-21) */
+    if (!hit && failed) { best = NULL; hit = 1; }
+    g_tlent = best;
+    pthread_mutex_unlock(&g_tmx);
+    if (ready) *ready = hit;
+    return best;
+}
+/* the picture's real size for a requested one (the steps above) */
+void itemicon_train_size(int *w, int *h) {
+    if (*w < 32) *w = 32; if (*h < 16) *h = 16; if (*w > 1600) *w = 1600; if (*h > 900) *h = 900;
+    *w = (*w + 7) & ~7; *h = (*h + 7) & ~7;
 }
 int itemicon_size_of(const u32 *px) { for (int i = 0; i < g_nkept; i++) if (g_kept[i].px == px) return g_kept[i].size; return 0; }
 int g_item_icons;

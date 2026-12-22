@@ -9,13 +9,13 @@
 
 # Phantom Hourglass PC Recomp
 
-A native Windows and Linux port of **The Legend of Zelda: Phantom Hourglass** (Nintendo DS,
-USA), made by statically recompiling the game's own code to C and running it on a new PC
+A native Windows and Linux port of **The Legend of Zelda: Phantom Hourglass** (Nintendo DS:
+the USA, European and Japanese releases), made by statically recompiling the game's own code to C and running it on a new PC
 runtime, and redesigned to play on **one widescreen picture with a keyboard, mouse or
 controller**: no stylus, no second screen.
 
 > **You need your own copy of the game.** Apart from the screenshots on this page, this
-> project contains no game code, pictures, sounds or text. The program asks for your own dump of the USA cartridge (`.nds`) and the
+> project contains no game code, pictures, sounds or text. The program asks for your own dump of the USA, European or Japanese cartridge (`.nds`) and the
 > DS BIOS files (`bios7.bin`, `bios9.bin`) dumped from your own DS. It is not affiliated
 > with or endorsed by Nintendo.
 
@@ -48,7 +48,9 @@ controller**: no stylus, no second screen.
    [Releases](../../releases) and unzip it anywhere.
 2. Put your game (`.nds`) and `bios7.bin` / `bios9.bin` next to `ph-native.exe`, or in the
    folder above it, or in a `BIOS` folder. (Or just start it: it asks for each file once.)
-3. Double-click `ph-native.exe`.
+3. Double-click `ph-native.exe`. (A European or Japanese game file is played by
+   `ph-native-eur.exe` or `ph-native-jp.exe`, also in the zip; `ph-native.exe` starts the
+   right one for you.)
 
 **Settings:** Esc, the Guide / PS button, or Back + Start. **All the controls:**
 `CONTROLS.txt`. **Your save:** `PhantomHourglass.sav` next to the program; saves from
@@ -60,17 +62,26 @@ Something wrong? Run **`Run self-test.bat`** and attach the `selftest` folder an
 The game checks for updates at start (Settings > Game > Updates installs them; your saves
 and settings stay).
 
+## With RecompLauncher
+
+The port works with [RecompLauncher](https://recomplauncher.com): each release carries a
+`recomplauncher.json` that tells the launcher what the game needs. Pick your own `.nds` (and,
+if you like, `bios7.bin` / `bios9.bin`) on the game's page once, and Play starts it with them;
+the launcher installs new releases itself (the game's own update check stays off there).
+Without the BIOS files picked, the game looks for them next to itself and asks, as usual.
+Your save (`PhantomHourglass.sav`) and `settings.ini` are the files the launcher backs up.
+
 ## Download and play (Linux)
 
-1. Download `Phantom-Hourglass-PC-vX.Y.Z-linux-x64.zip` from [Releases](../../releases) and
-   unzip it anywhere. It needs a 64-bit Linux with glibc 2.38 or newer (Ubuntu 24.04,
+1. Download `Phantom-Hourglass-PC-vX.Y.Z-linux-x64.zip` (or the same files as `.tar.gz`) from
+   [Releases](../../releases) and unzip it anywhere. It needs a 64-bit Linux with glibc 2.38 or newer (Ubuntu 24.04,
    Fedora 39, Debian 13, Arch or later) and SDL2, which most desktops already have.
 2. Put your game (`.nds`) and `bios7.bin` / `bios9.bin` next to `ph-native`, as on Windows.
 3. Double-click `ph-native`, or run `./ph-native` in that folder.
 
 `README.txt` in the zip says what to install if it doesn't start. Updates: download the new
 zip and replace `ph-native` (your save, settings and states stay). Self-test:
-`./run-self-test.sh`. You can also build it from source with `./BUILD-LINUX.sh` (see
+`./run-self-test.sh`. You can also build it from source with `bash BUILD-LINUX.sh` (see
 [docs/BUILDING.md](docs/BUILDING.md)); the Windows build runs under Wine too.
 
 ## Building from source

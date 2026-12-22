@@ -51,8 +51,9 @@ def emit(db: Database, out: Path, modules: list[str]):
     # hle_st.txt for the decomp's "usa" (Rev 0) and hle_st_usa1.txt for the tools/rev1 config (Rev 1)
     if db.game_code.startswith("BKI"):
         name = "hle_st_usa1.txt" if db.version == "usa1" else "hle_st.txt"
-    else:
-        name = "hle.txt"
+    else:   # Phantom Hourglass: hle.txt for USA, hle_ph_<version>.txt for another release (the same hooks moved; tools
+            # and checks in TECHNICAL.md, "Other releases")
+        name = f"hle_ph_{db.version}.txt" if db.version != "usa" else "hle.txt"
     hle = load_hle(Path(__file__).parent / name)
     out.mkdir(parents=True, exist_ok=True)
     stats = Counter()
@@ -177,8 +178,9 @@ def main():
     ap.add_argument("--func")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--modules", default="all")
+    ap.add_argument("--version", help="the decomp's release to read (default: usa, or ST's usa1 when present); eur for PH Europe")
     args = ap.parse_args()
-    db = Database(args.decomp)
+    db = Database(args.decomp, args.version)
     if args.func:
         t = Translator(db, find(db, args.func))
         print(t.translate())
