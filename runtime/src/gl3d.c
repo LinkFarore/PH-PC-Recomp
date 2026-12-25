@@ -1512,6 +1512,130 @@ static const char *k_comp_fs =
     "  o = vec4(vec3((c << 3) | (c >> 2)) / 255.0, 1.0);\n"
     "}\n";
 
+/* ---------------------------------------------------------------- screen filters (Settings > Display)
+ * The window is drawn into a picture of its own size, then onto the window through one pass: edge smoothing (an
+ * FXAA-style blend along edges at the window's pixels; the DS's own pixel steps are the 2D and texture filters'
+ * work), DS screen colours, and a screen look over the DS pixel grid (scanlines, an LCD grid or a CRT's lines, mask,
+ * glow and darker corners). Written for the port. All off by default; the graphics card's
+ * window only (Compatible shows none). The grid comes from the frontend (glshow_post_grid): where the game's picture
+ * starts and how many window pixels a DS pixel is, so the lines follow the DS's 192 rows however the picture is sized. */
+int g_screen_fx, g_screen_fx_k = 75, g_ds_colors, g_edge_aa;   /* look 0 off / 1 scanlines / 2 LCD grid / 3 CRT; strength %; 0/1; 0/1 */
+static GLuint g_pprog, g_ptex, g_pfbo; static int g_ptw, g_pth, g_pon, g_pdone;
+static struct { GLint src, size, fx, k, aa, ds, grid, st; } SF;
+static float g_grid[3] = {0, 0, 4};
+void glshow_post_grid(float ox, float oy, float pitch) { g_grid[0] = ox; g_grid[1] = oy; g_grid[2] = pitch > 0.5f ? pitch : 4; }
+static const char *k_screen_fs =
+    "#version 330 core\n"
+    "uniform sampler2D u_src; uniform vec2 u_size; uniform int u_fx, u_aa, u_ds; uniform float u_k, u_st; uniform vec3 u_grid;\n"
+    "out vec4 o;\n"
+    "vec3 at(vec2 p) { return texture(u_src, p / u_size).rgb; }\n"
+    "float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
+    /* edge smoothing: where the contrast round a pixel is high, blend along the edge's direction (the direction from the
+     * diagonal neighbours' lightness, the blend kept inside the neighbourhood's range so text and thin lines hold) */
+    "vec3 smoothed(vec2 p) {\n"
+    "  vec3 c = at(p); float l = lum(c), t = u_st;\n"
+    "  float n = lum(at(p + vec2(0, t))), s = lum(at(p - vec2(0, t))), e = lum(at(p + vec2(t, 0))), w = lum(at(p - vec2(t, 0)));\n"
+    "  float lo = min(l, min(min(n, s), min(e, w))), hi = max(l, max(max(n, s), max(e, w)));\n"
+    "  if (hi - lo < max(0.05, hi * 0.125)) return c;\n"
+    "  float nw = lum(at(p + vec2(-t, t))), ne = lum(at(p + vec2(t, t))), sw = lum(at(p + vec2(-t, -t))), se = lum(at(p + vec2(t, -t)));\n"
+    "  vec2 d = vec2((sw + se) - (nw + ne), (nw + sw) - (ne + se));\n"
+    "  float r = 1.0 / (min(abs(d.x), abs(d.y)) + max((nw + ne + sw + se) * 0.03, 0.008));\n"
+    "  d = clamp(d * r, vec2(-6.0), vec2(6.0)) * t;\n"
+    "  vec3 a = 0.5 * (at(p - d / 6.0) + at(p + d / 6.0));\n"
+    "  vec3 b = 0.5 * a + 0.25 * (at(p - d * 0.5) + at(p + d * 0.5));\n"
+    "  float lb = lum(b);\n"
+    "  return (lb < lo || lb > hi) ? a : b;\n"
+    "}\n"
+    /* the DS's screen: its colours in light (gamma 2.2) mixed a little into each other and the range narrowed (a
+     * backlit TN screen of 2004-08: duller reds and greens, greyer blacks, whites not quite white), shown again at a
+     * flatter gamma. An approximation by eye, not a measured profile. */
+    "vec3 ds(vec3 c) {\n"
+    "  vec3 l = pow(c, vec3(2.2));\n"
+    "  l = mat3(0.86, 0.04, 0.02,  0.10, 0.86, 0.08,  0.04, 0.10, 0.90) * l;\n"
+    "  vec3 o = pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.15));\n"
+    "  o = mix(vec3(dot(o, vec3(0.299, 0.587, 0.114))), o, 0.88);\n"   /* a little less saturated */
+    "  return 0.025 + 0.95 * o;\n"
+    "}\n"
+    "void main() {\n"
+    "  vec2 p = gl_FragCoord.xy;\n"
+    "  vec3 c = u_aa != 0 ? smoothed(p) : at(p);\n"
+    "  if (u_ds != 0) c = ds(c);\n"
+    "  if (u_fx != 0) {\n"
+    "    float pitch = u_grid.z, k = u_k * clamp((pitch - 1.5) / 1.5, 0.0, 1.0);\n"   /* (fades out where a DS pixel is under 3 window pixels) */
+    "    vec2 g = (vec2(p.x, u_size.y - p.y) - u_grid.xy) / pitch;\n"   /* DS pixels from the picture's top-left */
+    "    vec2 f = fract(g);\n"
+    "    if (u_fx == 2) {\n"   /* LCD grid: thin dark lines between the DS's pixels, both ways */
+    "      vec2 e = min(f, 1.0 - f) * pitch;\n"
+    "      float lw = max(0.7, pitch * 0.11), m = smoothstep(0.0, lw, min(e.x, e.y));\n"
+    "      c *= mix(1.0, 0.45 + 0.55 * m, k) * (1.0 + 0.10 * k);\n"
+    "    } else {\n"   /* scanlines: each DS row bright in the middle, dark at its edges */
+    "      float s = max(sin(3.14159265 * f.y), 0.0);\n"
+    "      float kl = k * (u_fx == 3 ? 0.85 : 0.9), line = mix(1.0, 0.18 + 0.82 * sqrt(s), kl), mean = 1.0 - kl * 0.1035;\n"
+    "      vec3 lit = c;\n"
+    "      if (u_fx == 3) {\n"   /* CRT: a little glow of the neighbouring light, an aperture-grille mask, darker corners */
+    "        vec3 glow = (at(p + vec2(2, 0)) + at(p - vec2(2, 0)) + at(p + vec2(0, 2)) + at(p - vec2(0, 2))) * 0.25;\n"
+    "        lit = c + max(glow - 0.35, 0.0) * 0.35 * k;\n"
+    "        int i = int(mod(p.x, 3.0));\n"
+    "        vec3 mask = i == 0 ? vec3(1.0, 0.72, 0.72) : i == 1 ? vec3(0.72, 1.0, 0.72) : vec3(0.72, 0.72, 1.0);\n"
+    "        lit *= mix(vec3(1.0), mask, 0.55 * k) / (1.0 - 0.55 * k * 0.1867);\n"
+    "        vec2 q = p / u_size - 0.5;\n"
+    "        lit *= 1.0 - 0.35 * k * pow(clamp(length(q * vec2(1.0, 1.25)) * 1.25, 0.0, 1.0), 3.0);\n"
+    "      }\n"
+    "      c = lit * line / mean;\n"
+    "    }\n"
+    "  }\n"
+    "  o = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
+    "}\n";
+static void tex_params_post(void);
+static int post_wanted(void) { return g_pprog && (g_screen_fx || g_ds_colors || g_edge_aa); }
+/* the window's own picture, while a filter is on (size kept with the window) */
+static void post_target(void) {
+    { static int te = 0; if (!te) { te = 1; const char *e = getenv("PH_SCREENFX");   /* (tests: look,colours,smoothing,strength) */
+        if (e) { int v[4] = {0, 0, 0, 75}; sscanf(e, "%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]); g_screen_fx = v[0] & 3; g_ds_colors = v[1]; g_edge_aa = v[2]; g_screen_fx_k = v[3] < 25 ? 25 : v[3] > 100 ? 100 : v[3]; } } }
+    if (!post_wanted()) { g_pon = 0; return; }
+    static int fail_w = -1, fail_h = -1;
+    if (g_ow == fail_w && g_oh == fail_h) { g_pon = 0; return; }   /* (that size failed: the plain window, no retry each frame) */
+    if (!g_ptex || g_ptw != g_ow || g_pth != g_oh) {
+        if (!g_ptex) { qGenTextures(1, &g_ptex); qGenFramebuffers(1, &g_pfbo); }
+        qActiveTexture(GL_TEXTURE0);
+        qBindTexture(GL_TEXTURE_2D, g_ptex);
+        qTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, g_ow, g_oh, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+        tex_params_post();
+        qBindFramebuffer(GL_FRAMEBUFFER, g_pfbo);
+        qFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_ptex, 0);
+        if (qCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            qBindFramebuffer(GL_FRAMEBUFFER, 0); g_pon = 0; g_ptw = 0;
+            if (g_ow > 0 && g_oh > 0) fprintf(stderr, "[show] no screen filters at %dx%d (the card took no picture that size)\n", g_ow, g_oh);
+            fail_w = g_ow; fail_h = g_oh; return;
+        }
+        g_ptw = g_ow; g_pth = g_oh;
+    }
+    g_pon = 1;
+}
+/* the picture through the filters onto the window (once a frame: before it is read or shown) */
+static void post_finish(void) {
+    if (!g_pon || g_pdone) return;
+    g_pdone = 1;
+    qBindFramebuffer(GL_FRAMEBUFFER, 0);
+    qViewport(0, 0, g_ow, g_oh);
+    qDisable(GL_BLEND); qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_SCISSOR_TEST);
+    qColorMask(1, 1, 1, 1);
+    qBindVertexArray(g_svao);
+    qUseProgram(g_pprog);
+    qActiveTexture(GL_TEXTURE0);
+    qBindTexture(GL_TEXTURE_2D, g_ptex);
+    qUniform1i(SF.src, 0);
+    qUniform2f(SF.size, (float)g_ow, (float)g_oh);
+    qUniform1i(SF.fx, g_screen_fx & 3);
+    qUniform1f(SF.k, (float)(g_screen_fx_k < 10 ? 10 : g_screen_fx_k > 100 ? 100 : g_screen_fx_k) / 100.0f);
+    qUniform1i(SF.aa, g_edge_aa != 0);
+    qUniform1f(SF.st, 1.0f);   /* (the step in window pixels: wider steps speckle text and don't round the DS's own pixel steps) */
+    qUniform1i(SF.ds, g_ds_colors != 0);
+    qUniform3fv(SF.grid, 1, g_grid);
+    qDrawArrays(GL_TRIANGLES, 0, 3);
+    qColorMask(1, 1, 1, 0);
+}
+
 int glshow_active(void) { return g_show; }
 const char *glshow_error(void) { return g_show_err; }
 int glshow_start(void *sdl_window) {
@@ -1533,6 +1657,12 @@ int glshow_start(void *sdl_window) {
     g_qprog = link(k_quad_vs, k_quad_fs);
     g_cprog = link(k_post_vs, k_comp_fs);
     if (!g_qprog || !g_cprog) { snprintf(g_show_err, sizeof g_show_err, "the window's shaders didn't compile"); SDL_GL_DeleteContext(c); return 0; }
+    g_pprog = link(k_post_vs, k_screen_fs);   /* (the screen filters: none without it) */
+    if (g_pprog) {
+#define L(f) SF.f = qGetUniformLocation(g_pprog, "u_" #f);
+        L(src) L(size) L(fx) L(k) L(aa) L(ds) L(grid) L(st)
+#undef L
+    } else fprintf(stderr, "[show] the screen filters' shader didn't compile: no screen filters\n");
 #define L(f) Q.f = qGetUniformLocation(g_qprog, "u_" #f);
     L(dst) L(screen) L(src) L(mode) L(alpha) L(color) L(tex)
 #undef L
@@ -1547,7 +1677,7 @@ int glshow_start(void *sdl_window) {
 }
 /* the state every draw here relies on (the 3D renderer leaves its own behind) */
 static void show_state(void) {
-    qBindFramebuffer(GL_FRAMEBUFFER, 0);
+    qBindFramebuffer(GL_FRAMEBUFFER, g_pon ? g_pfbo : 0);
     qViewport(0, 0, g_ow, g_oh);
     qDisable(GL_DEPTH_TEST); qDisable(GL_STENCIL_TEST); qDisable(GL_SCISSOR_TEST); qDisable(GL_CULL_FACE); qDisable(GL_MULTISAMPLE);
     qColorMask(1, 1, 1, 0); qDepthMask(0);
@@ -1560,12 +1690,18 @@ static void show_state(void) {
 }
 void glshow_begin(int ow, int oh) {
     g_ow = ow; g_oh = oh;
+    post_target(); g_pdone = 0;
     show_state();
     qDisable(GL_BLEND);
     qColorMask(1, 1, 1, 1);
     qClearColor(0, 0, 0, 1);
     qClear(GL_COLOR_BUFFER_BIT);
     qColorMask(1, 1, 1, 0);   /* (the window stays opaque whatever the pictures' alpha: some desktops show through it) */
+}
+static void tex_params_post(void) {
+    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
 static void tex_params(int smooth) {
     qTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smooth ? GL_LINEAR : GL_NEAREST);
@@ -1625,9 +1761,10 @@ void glshow_fill(float x, float y, float w, float h, u32 argb) {
     qUniform4f(Q.dst, x, y, w, h);
     qDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
-void glshow_present(void) { SDL_GL_SwapWindow(g_swin); }
+void glshow_present(void) { post_finish(); SDL_GL_SwapWindow(g_swin); }
 int glshow_read(u32 *argb, int w, int h) {
     if (!g_show || w != g_ow || h != g_oh) return 0;
+    post_finish();
     qBindFramebuffer(GL_FRAMEBUFFER, 0);
     qReadBuffer(GL_BACK);
     qPixelStorei(GL_PACK_ALIGNMENT, 4);

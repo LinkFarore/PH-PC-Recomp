@@ -70,7 +70,7 @@ typedef struct {
     char strict[32];               /* the build it was made by, beyond the build line: the movable code's end */
     u32 thumb[THUMB_W * THUMB_H];  /* the picture when it was saved */
 } Slot;
-static Slot *g_slot[NSLOTS + 1];
+static Slot *g_slot[NSLOTS + 2];   /* (+ slot 12: a clip's start, clips.c; it moves the file to and from clips/) */
 
 /* ---- what stays as it is in this run ---- */
 static struct { void *p; size_t n; } g_keep[32];
@@ -410,7 +410,7 @@ const char *state_unavailable(void) { check(); return g_ok ? NULL : g_why; }
 int state_save(int k, const char **err) {
     *err = "";
     if (!check()) { *err = g_why; return -1; }
-    if (k < 0 || k > RESUME) { *err = "no such slot"; return -1; }
+    if (k < 0 || k > RESUME + 1) { *err = "no such slot"; return -1; }
     if (card_busy()) { *err = "The game is saving. Try again in a moment."; return -1; }
     Slot *s = slot_mem(k);
     if (!s) { *err = "out of memory"; return -1; }
@@ -436,7 +436,7 @@ int state_save(int k, const char **err) {
 static int load(int k, const char **err, int reply) {
     *err = "";
     if (!check()) { *err = g_why; return -1; }
-    if (k < 0 || k > RESUME) { *err = "no such slot"; return -1; }
+    if (k < 0 || k > RESUME + 1) { *err = "no such slot"; return -1; }
     Slot *s = slot_ready(k);
     if (!s) {
         char path[1200]; file_path(k, path, sizeof path);
@@ -534,3 +534,11 @@ void state_scan_pointers(void) {
 #else
 void state_scan_pointers(void) {}
 #endif
+
+/* clips.c: forget the clip slot's copy in memory, so its next load reads the file (the clip chosen now). (Kept at
+ * the end of this file: the code above must stay as it is for states of earlier builds to load, their stacks
+ * return into it.) */
+void state_forget_clip_slot(void) {
+    Slot *s = g_slot[NSLOTS + 1];
+    if (s) { s->used = 0; s->checked_disk = 0; }
+}

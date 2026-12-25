@@ -155,6 +155,15 @@ chart instead, open the map (below) and draw. In the fight with the Massive Eye
 on the way to Goron Island the ship can't move: Action fires at the creature's
 nearest open eye (a little ahead of it while it moves).
 
+Aiming the cannon yourself (Settings > Controls > Cannon aim > Hold LB; Auto
+unless you choose it): at sea, hold the item bar button (LB, or X on the
+keyboard) and a crosshair comes up on the view. The left stick (the arrow keys)
+moves it while the ship keeps its heading, the right stick (Q / W) still turns
+the camera, and Action fires right at the crosshair: no help, the ball goes
+where you point, as a tap on the DS did. Let go and Action aims for you again.
+The crosshair stays where you left it for the next time. The mouse always
+fires where you click.
+
 The Cyclone Slate (Menu > Slate at sea): instead of a blank stone, the whole sea
 chart comes up with the six Golden Frogs on it, each with its symbol and the island
 it is by. Frogs you haven't shot with the cannon yet are grey with a "?". Move
@@ -204,6 +213,14 @@ picture on the card from start to finish - the fastest. "Compatible" is the olde
 way (the picture goes through the computer's memory); choose it if the picture
 ever looks wrong. It takes effect the next time the game starts. If the card has
 no OpenGL 3.3 the game uses Compatible by itself.
+
+Screen filters (Settings > Display, all off until you turn them on; Graphics card
+window only): Screen look - Scanlines, LCD grid (the DS's own pixel grid) or CRT
+(an old TV's lines, glow, colour mask and darker corners), lined up with the DS's
+pixels, with Screen look strength 25-100 %; Colours - DS screen (softer, slightly
+greyer colours, closer to a DS's own screen); Edge smoothing - softens the fine
+jagged edges. They apply to the whole window, so you can see each choice behind
+the menu as you change it.
 
 V-sync (Settings > Display, on by default): each picture waits for the monitor,
 so it never tears. Off shows each picture at once (slightly less delay; it may
@@ -349,6 +366,7 @@ A [Cross]      action (what the prompt says: speak / read / open / lift / grab /
 B [Circle]     roll; while carrying: set it down; in menus: back
 X [Square]     sword slash          Y [Triangle]  spin attack
 RB             use the equipped item (hold to aim)   LB  item bar
+               (at sea with Cannon aim on Hold LB: hold LB for the crosshair)
 Back [Share]   Menu                 Start [Options]  pause / save
 Guide / PS, or Back + Start          the settings menu
 LB + RB        close the DS lid     D-pad        DS D-pad (down: the map; up: switch
@@ -416,6 +434,17 @@ F10   frame counter: frames per second (the game runs at 60) and where each
 F11   fullscreen
 F12   screenshot: saved as a PNG in the "screenshots" folder next to the game
       (handy for sending a picture of a problem)
+Ctrl+F12  record a clip / stop recording (Settings > Game: play, export)
+
+Clips (Settings > Game)
+Record a clip (or Ctrl+F12) starts one; Enter there, or Ctrl+F12, stops it.
+Clip picks one, Play shows it, Export writes its pictures (PNG) and sound (WAV)
+to clips/NAME-export, Delete (Enter twice) removes it. A clip plays only in
+the version that made it. While one plays:
+  Start / Enter / Space   pause or play
+  R / . (paused)          a frame on        L / , (paused)   a frame back
+  [ ] or D-pad left/right a second back / on
+  Select / Backspace / Esc  stop
 Widescreen (16:9 default / 21:9 / off (DS 4:3) / 16:10) is on the settings menu's
       Display page. The 3D view is rendered wider than the DS screen. Hearts,
       rupees, the Menu button and the menu bar move out to the new edges (and

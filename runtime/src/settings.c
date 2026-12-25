@@ -89,6 +89,12 @@ void setting_set(const char *key, const char *val) {
     g_nset++;
 }
 void setting_set_int(const char *key, int v) { char b[16]; snprintf(b, sizeof b, "%d", v); setting_set(key, b); }
+int settings_text(char *buf, int n) {   /* every setting as "key=value" lines (clips.c keeps them with a clip) */
+    settings_load();
+    int used = 0; if (n > 0) buf[0] = 0;
+    for (int i = 0; i < g_nset && used < n; i++) { int w = snprintf(buf + used, (size_t)(n - used), "%s=%s\n", g_set[i].key, g_set[i].val); if (w < 0 || w >= n - used) break; used += w; }
+    return used;
+}
 
 /* The language the game starts in. The USA cartridges carry English, French and Spanish and pick by the DS's own
  * language setting (user settings at 027FFC80 +0x64, bits 0-2: 1 English, 2 French, 5 Spanish), which main.c sets

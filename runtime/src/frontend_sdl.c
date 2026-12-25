@@ -165,9 +165,10 @@ static int g_mon_hz;     /* the monitor's refresh rate (asked now and then; 0 no
  * behind), whether it is the frame's own picture (shown after the game's work, which takes a
  * varying time) or one in between: even movement. With V-sync the picture is seen at the
  * monitor's next refresh after the last one. */
+int clips_fast(void);   /* (clips.c: a clip seeking or exporting runs as fast-forward does) */
 double frontend_present_frac(void) {
     extern int g_control;
-    if (g_control || g_fast || g_pad_fast || !g_gls || !g_frame_t0) return 0;
+    if (g_control || g_fast || g_pad_fast || clips_fast() || !g_gls || !g_frame_t0) return 0;
     u64 freq = SDL_GetPerformanceFrequency(), frame = (u64)(freq / 59.8261);
     u64 now = SDL_GetPerformanceCounter(), seen = now;
     if (g_vsync && g_mon_hz > 0 && g_swap_at) {
@@ -228,7 +229,8 @@ static void audio_init(void) {
 static void audio_pump(void) {
     static s16 buf[8192 * 2];
     int n = spu_take(buf, 8192);
-    if (!g_audio || g_mute || g_fast || (g_mute_bg && g_focus_lost)) return;
+    { void clips_audio(const s16 *, int); clips_audio(buf, n); }   /* (a clip's export keeps the sound) */
+    if (!g_audio || g_mute || g_fast || clips_fast() || (g_mute_bg && g_focus_lost)) return;
     u32 queued = SDL_GetQueuedAudioSize(g_audio) / 4;
     if (queued > 547 * 4) return;
     if (g_volume < 100) {   /* the settings menu's volume (a curve: half way sounds half as loud) */
@@ -243,6 +245,8 @@ static void audio_pump(void) {
 static SDL_GameController *g_pads[MAX_PADS];
 static u16 g_pad_keys = 0x3FF, g_pad_ext = 0x7F;
 static AssistInput g_pad_assist, g_kb_assist;
+int clips_replaying(void), clips_paused(void); void clips_set_paused(int on); int clips_step_done(void); void clips_step(void); int clips_stop(void);
+int clips_fast(void), clips_exporting(void); void clips_seek(long to); unsigned clips_frame_now(void);
 static int g_pad_lid, g_kb_arrows, g_kb_fold;   /* arrows: bit 0 right, 1 left, 2 up, 3 down */
 static int g_pad_fast;
 static float g_cur_x = 128, g_cur_y = 96;   /* pointer on the touch screen */
@@ -361,7 +365,8 @@ static void vpad_drive(void) {
                                     !strcmp(name, "RT") ? "righttrigger" : "-");
         if (ax != SDL_CONTROLLER_AXIS_INVALID) { SDL_JoystickSetVirtualAxis(g_vjoy, ax, (Sint16)(v * 32767)); continue; }
         SDL_GameControllerButton b = SDL_GameControllerGetButtonFromString(!strcmp(name, "A") ? "a" : !strcmp(name, "B") ? "b" :
-                                     !strcmp(name, "X") ? "x" : !strcmp(name, "Y") ? "y" : !strcmp(name, "START") ? "start" : "-");
+                                     !strcmp(name, "X") ? "x" : !strcmp(name, "Y") ? "y" : !strcmp(name, "START") ? "start" :
+                                     !strcmp(name, "LB") ? "leftshoulder" : !strcmp(name, "RB") ? "rightshoulder" : "-");
         if (b != SDL_CONTROLLER_BUTTON_INVALID) SDL_JoystickSetVirtualButton(g_vjoy, b, 1);
     }
     SDL_JoystickUpdate();
@@ -659,6 +664,7 @@ static void state_slot_toast(void) {
 }
 static void settings_apply(void);
 void frontend_state_loaded(int slot) {
+    { void clips_any_load(int); clips_any_load(slot); }   /* (another moment loaded: a clip in progress ends; a replay's own start doesn't) */
     /* the settings live partly in the game's half of memory (text speed, sailing
      * speed, 3D resolution ...): a loaded state brought back the old values */
     if (!g_headless) settings_apply();
@@ -820,7 +826,71 @@ static void rumble_frame(void) {
 }
 
 /* Applies host input on top of any scripted input. */
+static void frontend_input_live(u16 *keys, u16 *ext, int *touch, int *tx, int *ty);
+static void clip_replay_keys(u16 keys);
 void frontend_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
+    void clips_frame(u16 *, u16 *, int *, int *, int *);
+    frontend_input_live(keys, ext, touch, tx, ty);
+    if (clips_replaying()) clip_replay_keys(*keys);   /* (the player's keys steer the replay: Start pause, R step, Select stop) */
+    clips_frame(keys, ext, touch, tx, ty);   /* (a clip records this frame's input here, or a replay puts the recording's in) */
+}
+/* A clip's replay (clips.c): the player's keys steer it, not the game (the recording's go to the game).
+ * Start pauses / plays, R steps one frame while paused, Select stops. Paused, the frame loop waits here and the
+ * picture is drawn again (the in-between pictures' way: interp3d.c draws the newest 3D again, gpu2d's last 2D goes
+ * over it), so the window stays alive. */
+static void clip_pause_loop(void) {
+    extern int g_frame_rate; int fr = g_frame_rate; if (!fr) g_frame_rate = 1;   /* (gpu2d_hd_gl_sub draws only with it) */
+    int gpu2d_hd_gl_sub(double frac);
+    void single_toast(const char *msg); single_toast("Paused: Start plays, R / . a frame on, L / , a frame back, [ ] a second; Select stops");
+    static long maxms = -1; if (maxms < 0) { const char *e = getenv("PH_CLIPPAUSEMS"); maxms = e ? atol(e) : 0; }   /* (tests: a pause ends by itself) */
+    u32 t_paused = SDL_GetTicks();
+    while (clips_paused() && clips_replaying()) {
+        if (maxms > 0 && (long)(SDL_GetTicks() - t_paused) > maxms) { clips_set_paused(0); break; }
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) { settings_store(); quit_game(); }
+            int play = 0, step = 0, stop = 0;
+            if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                SDL_Keycode k = ev.key.keysym.sym;
+                if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) play = 1;
+                else if (k == SDLK_PERIOD || k == SDLK_r) step = 1;
+                else if (k == SDLK_COMMA) { clips_seek((long)clips_frame_now() - 1); }        /* a frame back */
+                else if (k == SDLK_LEFTBRACKET) { clips_seek((long)clips_frame_now() - 60); }  /* a second back */
+                else if (k == SDLK_RIGHTBRACKET) { clips_seek((long)clips_frame_now() + 60); } /* a second on */
+                else if (k == SDLK_BACKSPACE || k == SDLK_ESCAPE) stop = 1;
+            }
+            if (ev.type == SDL_CONTROLLERBUTTONDOWN) {
+                if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_START) play = 1;
+                else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) step = 1;
+                else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) clips_seek((long)clips_frame_now() - 1);
+                else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) clips_seek((long)clips_frame_now() - 60);
+                else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) clips_seek((long)clips_frame_now() + 60);
+                else if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_BACK) stop = 1;
+            }
+            if (play) clips_set_paused(0);
+            if (step) clips_step();
+            if (stop) clips_stop();
+        }
+        pads_poll();
+        if (g_sub.ok && g_gls && gpu2d_hd_gl_sub(0.5)) {
+            frame_clear(g_sub.ww, g_sub.wh);
+            glshow_hd_draw(g_sub.dx, g_sub.dy, g_sub.dw, g_sub.dh, g_sub.smooth);
+            tex_draw(T_CANVAS, 0, 0, (float)g_sub.cw, (float)g_sub.ch, (float)g_sub.rc.x, (float)g_sub.rc.y, (float)g_sub.rc.w, (float)g_sub.rc.h, g_sub.split ? 2 : 0, 255, 1);
+            frame_show();
+        }
+        SDL_Delay(15);
+    }
+    g_frame_rate = fr;
+}
+static void clip_replay_keys(u16 keys) {
+    static u16 was = 0x3FF;
+    u16 down = (u16)(was & ~keys); was = keys;   /* (DS keys: 0 = held) */
+    if (clips_step_done()) clips_set_paused(1);
+    if (down & 0x8) clips_set_paused(!clips_paused());   /* Start */
+    else if (down & 0x4) { clips_stop(); return; }       /* Select */
+    if (clips_paused()) clip_pause_loop();
+}
+static void frontend_input_live(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     rumble_frame();
     if (g_headless) return;
     if (getenv("PH_TOUCHLOG") && (g_mouse_touch || g_pad_touch)) LOG(0, "f%llu touch %d,%d\n", (unsigned long long)g_frames, g_pad_touch ? g_ptx : g_mtx, g_pad_touch ? g_pty : g_mty);
@@ -861,7 +931,16 @@ void frontend_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
               if (c->walk_x || c->walk_y) { a.walk_x = c->walk_x; a.walk_y = c->walk_y; }
               if (c->cam_x) a.cam_x = c->cam_x;
               if (c->cam_y) a.cam_y = c->cam_y;
-              a.action |= c->action; a.slash |= c->slash; a.roll |= c->roll; a.spin |= c->spin; a.item |= c->item; a.blow |= c->blow; a.menu |= c->menu; a.partner |= c->partner; } }
+              a.action |= c->action; a.slash |= c->slash; a.roll |= c->roll; a.spin |= c->spin; a.item |= c->item; a.blow |= c->blow; a.menu |= c->menu; a.partner |= c->partner;
+              a.aim |= c->aim; } }
+        {   /* at sea with Cannon aim on "Hold LB": the item bar button (LB; the DS A key) held is the crosshair, not the
+             * DS's A (assist.c sea_frame) */
+            extern int g_sea_aim_mode;
+            if (g_game_ph && g_sea_aim_mode && assist_sea_camera()) {
+                if (!(g_host_keys & 1) || !(g_pad_keys & 1)) a.aim = 1;
+                if (a.aim) *keys |= 1;
+            }
+        }
         g_assist = a;
         g_fold = g_kb_fold || g_pad_lid;
         if (!g_game_ph && a.item && !gs_is_train()) *keys &= (u16)~(1u << 8);   /* Spirit Tracks: the item button is the DS's R (on the train: Route)
@@ -993,6 +1072,7 @@ static long page_faults(void) {
 #endif
 }
 void frontend_frame(void) {
+    { void clips_frame_start(void); clips_frame_start(); }   /* (a clip's start is saved, or a replay's lands, where save states are: right after the frame loop's state_service) */
     if (g_headless) return;
     g_t_enter = host_seconds();
     {   /* a new version found by the check at start: say so once */
@@ -1025,7 +1105,7 @@ void frontend_frame(void) {
         case SDL_CONTROLLERBUTTONUP: g_pad_activity_frame = (u32)g_frames; break;
         case SDL_KEYDOWN:
             if (ev.key.repeat && !(is_volume_key(ev.key.keysym.sym) && !key_taken(ev.key.keysym.sym))) break;   /* (held volume keys repeat) */
-            if (nkeys < 32) keys_down[nkeys++] = ev.key.keysym.sym;
+            if (nkeys < 32) keys_down[nkeys++] = ev.key.keysym.sym == SDLK_F12 && (ev.key.keysym.mod & KMOD_CTRL) ? (SDL_Keycode)0x7FF12 : ev.key.keysym.sym;   /* (Ctrl+F12: a clip) */
             break;
         case SDL_TEXTINPUT:   /* the name keyboard: typed characters */
             if (assist_name_entry()) for (const char *q = ev.text.text; *q; q++) if ((unsigned char)*q >= 32 && (unsigned char)*q < 127) assist_type(*q);
@@ -1076,6 +1156,7 @@ void frontend_frame(void) {
         case SDLK_F4: g_smooth ^= 1; break;
         case SDLK_F10: g_show_fps ^= 1; break;
         case SDLK_F12: take_screenshot(); break;
+        case 0x7FF12: { void clips_toggle_record(void); if (!clips_replaying()) clips_toggle_record(); } break;   /* Ctrl+F12: start / stop recording a clip */
         case SDLK_F11: {
             u32 fl = SDL_GetWindowFlags(g_win);
             SDL_SetWindowFullscreen(g_win, (fl & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -1156,10 +1237,12 @@ void frontend_frame(void) {
              * (premultiplied); without custom blending, the canvas is the whole picture */
             const u32 *mp; int mw, mh; float mx, my, mdw, mdh;
             int mk = single_main_layer(&mp, &mw, &mh, &mx, &my, &mdw, &mdh);
+            if (g_gls) glshow_post_grid(g_rect_canvas.x * g_ux, g_rect_canvas.y * g_uy, g_rect_canvas.h * g_uy / 192.0f);
             if (mk) {
                 float sx = (float)g_rect_canvas.w / cw, sy = (float)g_rect_canvas.h / chh;
                 float ddx = g_rect_canvas.x + mx * sx, ddy = g_rect_canvas.y + my * sy, ddw = mdw * sx, ddh = mdh * sy;
                 float pxw = ddw * g_ux;   /* output pixels across */
+                if (g_gls) glshow_post_grid(ddx * g_ux, ddy * g_uy, ddh * g_uy / 192.0f);   /* (the screen filters' DS pixel grid) */
                 int smooth = mk == 3 || !(fabsf(pxw / mw - roundf(pxw / mw)) < 0.01f && pxw >= mw);   /* whole multiples: sharp */
                 if (mk == 2) {
                     glshow_hd_draw(ddx * g_ux, ddy * g_uy, ddw * g_ux, ddh * g_uy, smooth);   /* already on the card */
@@ -1192,6 +1275,7 @@ void frontend_frame(void) {
         int scr = order[k];
         SDL_Rect r = scr == 0 ? g_rect_top : g_rect_bot;
         if (r.w <= 0) continue;
+        if (g_gls && k == 1) glshow_post_grid(r.x * g_ux, r.y * g_uy, r.h * g_uy / 192.0f);   /* (the main screen's DS pixel grid) */
         int is_pip = g_layout == 0 && scr != g_focus;
         tex_draw(scr == 0 ? T_TOP : T_BOT, (float)src_scr[scr].x, (float)src_scr[scr].y, (float)src_scr[scr].w, (float)src_scr[scr].h,
                  (float)r.x, (float)r.y, (float)r.w, (float)r.h, is_pip ? 1 : 0, is_pip ? 230 : 255, g_smooth);
@@ -1215,10 +1299,16 @@ drawn:
         }
     }
     {   /* (fast-forward isn't held to the monitor's rate) */
-        static int ff_was; int ff = g_fast || g_pad_fast;
+        static int ff_was; int ff = g_fast || g_pad_fast || clips_fast();
         if (ff != ff_was) { ff_was = ff; if (ff) { if (g_gls) SDL_GL_SetSwapInterval(0); else SDL_RenderSetVSync(g_ren, 0); } else vsync_apply(); }
     }
     subshot(0);
+    if (clips_exporting()) {   /* a clip's export: each picture shown, as a file */
+        const char *clips_export_next(void); int write_png(const char *p, const u32 *argb, int w, int h);
+        int ow, oh; out_size(&ow, &oh); u32 *buf = malloc((size_t)ow * oh * 4);
+        if (buf && frame_read(buf, ow, oh)) write_png(clips_export_next(), buf, ow, oh);
+        free(buf);
+    }
     frame_show();
     {   /* where the frame's time went (perf.h): showing the picture, and the whole
          * frame before the wait; a line in perf-log.txt now and then */
@@ -1300,7 +1390,7 @@ drawn:
         }
     }
     u64 now = SDL_GetPerformanceCounter();
-    if (g_fast || g_pad_fast) g_next_tick = now;
+    if (g_fast || g_pad_fast || clips_fast()) g_next_tick = now;   /* (fast-forward, or a clip seeking / exporting) */
     else if (g_next_tick > now) {
         u64 wait_ms = (g_next_tick - now) * 1000 / freq;
         if (wait_ms > 2) SDL_Delay((u32)(wait_ms - 2));   /* (sleep most of it, spin the last 2 ms) */
@@ -1323,8 +1413,8 @@ void frontend_menu_preview(const char *path, int tab, int cursor) { (void)path; 
 void frontend_menu_test(const char *path, int tab) { (void)path; (void)tab; }
 void frontend_fatal_notice(const char *msg, const char *report) { (void)msg; (void)report; }
 void frontend_sdl_init(int headless) { (void)headless; }
-void frontend_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) { (void)keys; (void)ext; (void)touch; (void)tx; (void)ty; }
-void frontend_frame(void) {}
+void frontend_input(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) { void clips_frame(u16 *, u16 *, int *, int *, int *); clips_frame(keys, ext, touch, tx, ty); }
+void frontend_frame(void) { void clips_frame_start(void); clips_frame_start(); }
 double frontend_present_frac(void) { return 0; }
 void frontend_state_loaded(int slot) { (void)slot; }
 #endif

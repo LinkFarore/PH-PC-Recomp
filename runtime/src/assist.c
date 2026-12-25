@@ -846,10 +846,15 @@ static int g_reacted(void) {
  * for the next page (or the message ends). */
 static struct { int on, frames, typing0, last; } g_talk;
 static u32 msg_proc(void) { u32 p = rd32(G_MESSAGE + 0x40); return in_ram(p) ? p : 0; }
+/* where the box is tapped: its middle; in Japan a word under the pen shows its reading (furigana over a kanji the game
+ * underlines in red) instead of turning the page, and the lines are centred, so there the tap goes to the box's left
+ * end between its two lines (daily check 14: Gongoron's thanks stuck on 今度 for 200 presses) */
+#define TALK_X RGN(128, 128, 24, 128)
+#define TALK_Y RGN(150, 150, 162, 150)
 static void talk_tap(int first) {
     pen_up_first();
-    for (int i = 0; i < 6; i++) add(128, 150, 1, 0);
-    add(128, 150, 0, 0); add(128, 150, 0, 0);
+    for (int i = 0; i < 6; i++) add(TALK_X, TALK_Y, 1, 0);
+    add(TALK_X, TALK_Y, 0, 0); add(TALK_X, TALK_Y, 0, 0);
     u32 mp = msg_proc();
     if (first) {
         g_talk.on = mp != 0; g_talk.frames = 0;
@@ -1425,7 +1430,7 @@ int assist_yard_view(YardView *v) {
     v->busy = g_sb.goal >= 0 || g_sb.attach || g_sb.leave || g_sb.revert;
     return 1;
 }
-void assist_yard_click(int what) { g_sb.click = what + 1; }
+void assist_yard_click(int what) { int clips_event(int, int); if (clips_event(4, what)) return; g_sb.click = what + 1; }
 static void sb_kind(int k) {
     if (k < 0 || k > 7 || !sb_held(k)) return;
     if (k != g_sb.kind) { g_sb.kind = k; g_sb.cur = sb_equipped(k); g_sb.goal = -1; g_sb.attach = 0; }
@@ -1573,7 +1578,7 @@ static int assist_nav(u16 *keys, AssistInput *in, AssistInput *prev, int active)
     int same = -1;
     {   /* a new main button appeared (a new screen or panel): start over there, once
          * it has held still (screens slide in) */
-        static float pcx[48], pcy[48]; static int pn, settle;
+        static float pcx[MAX_TG], pcy[MAX_TG]; static int pn, settle;   /* (were 48: the name keyboard has 57+ targets, so the copy below ran past them into pn / settle and on) */
         int amax = 0;
         for (int i = 0; i < g_ntg; i++) { int a = (g_tg[i].x1 - g_tg[i].x0) * (g_tg[i].y1 - g_tg[i].y0); if (a > amax) amax = a; }
         int fresh = 0;
@@ -1848,6 +1853,7 @@ static void frog_play(int i) {
     script_clear();
 }
 void assist_frog_click(int what) {
+    { int clips_event(int, int); if (clips_event(5, what)) return; }
     if (!g_game_ph || g_draw_kind != 1 || g_frog.playing) return;
     if (what < 0) { g_frog.picker ^= 1; return; }
     if (what < 6) { g_frog.sel = what; if (frog_found(what)) frog_play(what); }
@@ -2045,7 +2051,7 @@ void assist_shop_prices(Cpu *c) {   /* (from the adventure update, in the game's
 }
 static struct { u32 actor; float sx, sy; } g_home[16]; static int g_nhome, g_shop_age;   /* the wares' places (shop_targets) */
 static int g_shop_req;     /* a click on the ledger, done on the next frame (assist_shop_click) */
-void assist_shop_click(int what) { if (!g_game_ph) { void assist_st_shop_click(int); assist_st_shop_click(what); return; } g_shop_req = what + 1; }
+void assist_shop_click(int what) { { int clips_event(int, int); if (clips_event(2, what)) return; } if (!g_game_ph) { void assist_st_shop_click(int); assist_st_shop_click(what); return; } g_shop_req = what + 1; }
 static int shop_btn(int quit), shop_page_btn(void);
 static int msg_waiting(void);
 int assist_shop_view(ShopView *v) { if (!g_game_ph) { int assist_st_shop_view(ShopView *); return assist_st_shop_view(v); }   /* (Spirit Tracks: assist_st.c) */
@@ -2346,9 +2352,11 @@ static void item_icon_tap(void) {
 }
 static int equipped_item(void) { u32 m = rd32(G_ITEM_MGR); return in_ram(m) ? (int)rd32(m) : -1; }
 int assist_range_sight(float *x, float *y);
+int assist_sea_aiming(float *x, float *y);
 int assist_st_aim(float *x, float *y, int *path);
 int assist_aim(float *x, float *y, int *path) { if (!g_game_ph) return assist_st_aim(x, y, path);
     if (assist_range_sight(x, y)) { *path = 0; return 1; }
+    if (assist_sea_aiming(x, y)) { *path = 0; return 1; }
     if (!g_aim.on || g_aim.frames < (g_aim.item == 5 ? 1 : 12)) return 0;
     if (g_aim.flat) { *x = g_aim.sx; *y = g_aim.sy; *path = 1; return 1; }
     /* where the input saw it: in a fight drawn on both screens (Crayk's) the camera holds the other screen's view
@@ -2387,6 +2395,7 @@ int assist_prompt(float *x, float *y, const char **verb) { if (!g_game_ph) retur
 #define G_SEA_ROUTE RGN(0x0218EE9Cu, 0x0218EF1Cu, 0x0218CB9Cu, 0x02190390u)
 static float g_sea_yaw;           /* camera orbit offset, radians */
 int g_sea_cam_invert, g_sea_cam_speed = 100;   /* the settings menu */
+int g_sea_aim_mode;   /* Settings > Controls > Cannon aim: 0 auto (the cannon picks the foe), 1 hold LB for a crosshair */
 int g_keep_chart;                               /* settings: show the route chart on leaving port */
 /* faster sailing (settings, percent): at sea the ship is the player, and its position
  * is gPlayerPos itself (the ship actor's own copy follows it). Each frame the player
@@ -2786,8 +2795,52 @@ static void sea_cannon(float px, float pz, int targets_only) {
     if (best < 1e9f) tap(fminf(fmaxf(bx, 4), 251), fminf(fmaxf(by, 4), 170));
 }
 static int g_sea_lock;   /* the camera is on a sea creature (sea_frame) */
-static void sea_frame(const AssistInput *in, const AssistInput *prev, u32 ship) {
+/* Manual cannon aim (asked for 2026-12-22: "If LB is free, maybe we could use that as a Manual Firing mode which then
+ * brings up the crosshairs while it's held. Otherwise the ship uses its auto aim"). With the setting on, the item bar
+ * button held at sea (LB; the DS A key on the keyboard, which does nothing at sea) shows a crosshair on the view: the
+ * left stick moves it (the ship keeps its heading meanwhile), the right stick still turns the camera, and Action fires
+ * exactly there, as a tap on the DS's touch screen does: no help. Let go and Action picks the foe again. The crosshair
+ * stays on the DS's own part of the picture (the game can't take a tap in the widescreen strips; turn the camera) and
+ * is kept between holds. */
+static struct { int on; float x, y; u64 f; } g_xh = {0, 128, 80, 0};
+int assist_sea_aiming(float *x, float *y) {
+    if (!g_xh.on || g_frames - g_xh.f > 1) return 0;
+    if (x) *x = g_xh.x;
+    if (y) *y = g_xh.y;
+    return 1;
+}
+int assist_sea_project_dbg(float x, float y, float z, float *sx, float *sy) { return sea_project(x, y, z, sx, sy); }   /* (harness "sproj") */
+static void sea_fire_at(float x, float y) {
+    g_assist_rumble = 45;
+    /* a touch-screen button under the crosshair (Go / Stop, Menu, Route, the jump arrow) would be pressed instead:
+     * the shot goes just beside it, the nearer side */
+    if (touch_obj_at(x, y, 1)) {
+        int found = 0;
+        for (int d = 2; d < 48 && !found; d += 2) {
+            if (!touch_obj_at(x - d, y, 1) && x - d >= 4) { x -= d; found = 1; }
+            else if (!touch_obj_at(x + d, y, 1) && x + d <= 251) { x += d; found = 1; }
+        }
+        if (!found) { snprintf(g_cannon_dbg, sizeof g_cannon_dbg, "manual blocked %.0f %.0f", x, y); return; }   /* (no shot rather than a press of the button) */
+    }
+    snprintf(g_cannon_dbg, sizeof g_cannon_dbg, "manual %.0f %.0f", x, y);
+    tap(fminf(fmaxf(x, 4), 251), fminf(fmaxf(y, 4), 186));
+}
+static void sea_frame(const AssistInput *in_, const AssistInput *prev, u32 ship) {
     float px = q12(rd32(ship + 0x14)), pz = q12(rd32(ship + 0x1C));
+    AssistInput aimin;
+    const AssistInput *in = in_;
+    { static int env = -1; if (env < 0) { const char *e = getenv("PH_CANNONAIM"); env = e ? atoi(e) : 0; if (e) g_sea_aim_mode = env ? 1 : 0; } }   /* (tests) */
+    if (g_sea_aim_mode && in_->aim && !sea_boss()) {   /* (also while a shot's tap is still going: else the stick steered for those frames) */
+        float wx = in_->walk_x, wy = in_->walk_y, m = sqrtf(wx * wx + wy * wy);
+        if (!g_xh.on) g_xh.on = 1;
+        if (m > 0.12f) {   /* (up to ~2 DS screen widths a second, gentle near the middle) */
+            float sp = 0.8f + 7.2f * m * m;
+            g_xh.x += wx / m * sp; g_xh.y += wy / m * sp;
+        }
+        g_xh.x = fminf(fmaxf(g_xh.x, 6), 250); g_xh.y = fminf(fmaxf(g_xh.y, 6), 178);
+        g_xh.f = g_frames;
+        aimin = *in_; aimin.walk_x = aimin.walk_y = 0; in = &aimin;   /* (the stick aims: the ship keeps its heading) */
+    } else g_xh.on = 0;
     /* camera: the right stick turns it round the ship; once let go it drifts back
      * behind the ship while sailing */
     float cx = in->cam_x;
@@ -2895,7 +2948,8 @@ static void sea_frame(const AssistInput *in, const AssistInput *prev, u32 ship) 
     }
     if (g_nscript) return;
     if (in->action && !prev->action) {
-        sea_cannon(px, pz, 0);
+        if (g_xh.on) sea_fire_at(g_xh.x, g_xh.y);
+        else sea_cannon(px, pz, 0);
     } else if (in->roll && !prev->roll) {
         tap(128, 182);   /* jump: the arrow button at the bottom of the touch screen */
     }
@@ -2930,7 +2984,33 @@ static int g_wfc_hidden; static Target g_wfc_rect;
 static char g_typeq[64]; static int g_typen;
 int assist_st_name_entry(void); void assist_st_type(int c);
 int assist_name_entry(void) { return g_game_ph ? g_name_on : assist_st_name_entry(); }
-void assist_type(int c) { if (!g_game_ph) { assist_st_type(c); return; } if (g_name_on && g_typen < (int)sizeof g_typeq) g_typeq[g_typen++] = (char)c; }
+void assist_type(int c) { { int clips_event(int, int); if (clips_event(1, c)) return; } if (!g_game_ph) { assist_st_type(c); return; } if (g_name_on && g_typen < (int)sizeof g_typeq) g_typeq[g_typen++] = (char)c; }
+/* Japan's name keyboard has five tabs (32x32 sprites at y 29, x 10 / 60 / 110 / 160 / 210; the open one in palette 8):
+ * kana, Latin (the USA keyboard's layout, k_name_keys), accented letters, symbols, faces; it opens on kana, and its
+ * "Enter a name" is mainselect 11. The kana grid is a background like the Latin keys: its key centres (DS pixels,
+ * measured from the screen, 2026-12-23) are below. The other releases' keyboards open on the Latin keys. */
+static int name_tab(void) {
+#if defined(PH_JP)
+    const u8 *oam = &g_oam[gpu_a_on_top() ? 0x400 : 0];
+    for (int i = 0; i < 128; i++) {
+        const u8 *q = &oam[i * 8];
+        if ((q[1] & 3) == 2 || q[0] != 29 || q[1] >> 6 || q[3] >> 6 != 2) continue;   /* (32x32 at y 29) */
+        int x = (q[2] | q[3] << 8) & 0x1FF, pal = q[5] >> 4;
+        if (pal == 8 && x >= 10 && x <= 210 && (x - 10) % 50 == 0) return (x - 10) / 50;
+    }
+    return -1;
+#else
+    return 1;
+#endif
+}
+#if defined(PH_JP)
+static const struct { s16 x, y, h; } k_kana_keys[] = {   /* a column of the grid at a time (あいうえお, かきくけこ, ...) */
+#define KCOL(X) {X, 63, 18}, {X, 84, 18}, {X, 104, 18}, {X, 124, 18}, {X, 144, 18}
+    KCOL(17), KCOL(40), KCOL(60), KCOL(80), KCOL(99), KCOL(119), KCOL(139), KCOL(159), KCOL(178), KCOL(198), KCOL(218),
+#undef KCOL
+    {237, 63, 18}, {237, 94, 38}, {237, 134, 38},   /* ー, the back arrow, SPACE */
+};
+#endif
 static int name_screen(void) {
     if (rd32(G_GAME) != 3) return 0;
     int tabs = 0;
@@ -2939,7 +3019,7 @@ static int name_screen(void) {
      * which keeps the same sprites up */
     u32 mp = msg_proc(); const char *f = NULL;
     int m = mp ? dialogue_message_at(rd32(mp + 0x12C), &f) : -1;
-    return tabs >= 4 && m == 12 && f && !strcmp(f, "mainselect");
+    return tabs >= 4 && m == RGN(12, 12, 11, 12) && f && !strcmp(f, "mainselect");
 }
 /* The postman's signature panel (a letter to sign for: Jolene's, and every letter he brings). His request
  * (field 24) stays up while the panel shows the signature pad and two buttons along the bottom, OK on the left and
@@ -2975,6 +3055,16 @@ static const NameKey *name_key(char c) {
 }
 /* the keys as focus targets (the tabs, name field and OK / Cancel are found already) */
 static void name_targets(void) {
+    int tab = name_tab();
+#if defined(PH_JP)
+    if (tab == 0) {   /* the kana grid */
+        for (int i = 0; i < (int)(sizeof k_kana_keys / sizeof k_kana_keys[0]) && g_ntg < MAX_TG; i++)
+            g_tg[g_ntg++] = (Target){(s16)(k_kana_keys[i].x - 9), (s16)(k_kana_keys[i].y - k_kana_keys[i].h / 2),
+                                     (s16)(k_kana_keys[i].x + 9), (s16)(k_kana_keys[i].y + k_kana_keys[i].h / 2), 0};
+        return;
+    }
+#endif
+    if (tab != 1) return;   /* (Japan's other tabs: their keys aren't listed; the tabs, OK and the mouse still work) */
     for (int i = 0; i < N_NAME_KEYS && g_ntg < MAX_TG; i++) {
         const NameKey *k = &k_name_keys[i];
         if (!k->w) continue;
@@ -3344,6 +3434,7 @@ void assist_remark_box_hide(void) {
     if (!n || dialogue_recent_frame(g_remark_fname) != g_remark_latch_at) g_remark_latch = 0;
     else for (int k = 0; k < n; k++) g_obj_hide[e][idx[k] >> 5] |= 1u << (idx[k] & 31);
 }
+
 
 /* Sun shadows (gl3d.c, Settings > Display > Sun shadows): at sea PH steers the sun. A fixed direction in the world (from the
  * left and a little from behind the camera, high: shadows fall to the right and a little away; PH_SUNW=x,y,z) is
@@ -4260,16 +4351,26 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
         *keys |= 0xC0;
         if (g_nchoice && !*touch && in.action && !prev.action) { if (CHOICE_READY()) tap(g_cx[g_choice_sel], g_cy[g_choice_sel]); }
         else if (g_nchoice && !*touch && in.roll && !prev.roll) { if (CHOICE_READY()) tap(g_cx[g_nchoice - 1], g_cy[g_nchoice - 1]); }   /* back: the last answer (No) */
-        else if (!g_nchoice && !*touch && g_nscript == 0 && in.action && !prev.action) tap(128, 150);   /* a page with no answers: on (a tap on its box) */
+        else if (!g_nchoice && !*touch && g_nscript == 0 && in.action && !prev.action) tap(TALK_X, TALK_Y);   /* a page with no answers: on (a tap on its box) */
     }
     /* no buttons to move between here: no ring (at sea the branch below that clears it is
      * skipped for the ship, so a ring from the pause screen stayed on the sailing screen) */
     if (!nav_on) g_nav = 0;
     if (fs_msg) {}
-    else if (g_name_on && !*touch && g_nscript == 0 && g_typen && g_name_steady >= 30) {   /* typed on the keyboard */
-        char c = g_typeq[0];
-        memmove(g_typeq, g_typeq + 1, (size_t)--g_typen);
-        name_type(c);
+    else if (g_name_on && !*touch && g_nscript == 0 && g_typen && g_name_steady >= RGN(30, 30, 75, 30)) {   /* typed on the keyboard (Japan's takes no tap for its first second or so) */
+        static u64 tab_at; static int tab_tries;
+        if (name_tab() != 1 && g_typeq[0] != '\b' && g_typeq[0] != '\n' && tab_tries < 3) {   /* (Japan: typed letters go on the Latin tab; it is opened first; the back arrow and OK are in the same places on every tab) */
+            if (g_frames - tab_at > 40) {
+                tab_at = g_frames; key_tap(76, 38);
+                if (++tab_tries == 3) fprintf(stderr, "[assist] the name keyboard's Latin tab wasn't seen: typing on the tab shown\n");
+            }
+        } else {
+            if (name_tab() == 1) tab_tries = 0;
+            char c = g_typeq[0];
+            memmove(g_typeq, g_typeq + 1, (size_t)--g_typen);
+            if (!g_typen) tab_tries = 0;   /* (the next typing tries the tab again) */
+            name_type(c);
+        }
     }
     else if (!*touch && g_nscript == 0 && nav_on && g_shop && talking && in.action && !prev.action && (msg_waiting() || shop_page_btn() >= 0)) {
         int b = shop_page_btn();
@@ -4628,7 +4729,14 @@ static void aim_pan_frame(void) {   /* (see hle_camera_update) */
     if (g_pan_hold > 0) return;
     g_pan_x += (g_pan_tx - g_pan_x) * 0.12f; g_pan_z += (g_pan_tz - g_pan_z) * 0.12f;
 }
-void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
+static void assist_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *ty);
+void assist_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {   /* (clips.c: a clip records what this did; a replay puts that in instead) */
+    int clips_assist(int phase, u16 *, u16 *, int *, int *, int *);
+    if (clips_assist(0, keys, ext, touch, tx, ty)) return;
+    assist_apply_live(keys, ext, touch, tx, ty);
+    clips_assist(1, keys, ext, touch, tx, ty);
+}
+static void assist_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     int user = *touch;   /* (the mouse or the pointer, before the port's own) */
     text_speed_frame();
     aim_pan_frame();
@@ -4653,6 +4761,16 @@ void assist_state_loaded(void) {
     g_focus = -1;
     g_pan_x = g_pan_z = g_pan_tx = g_pan_tz = 0; g_pan_hold = 0; g_pan_cam = 0; g_pan_dx = g_pan_dz = 0;   /* (the bow's camera pan) */
     memset(&g_sb, 0, sizeof g_sb);   /* (the shipyard board: found again, from its start) */
+    /* the sea camera's and the free camera's own state lives here, not in the save state: left as it was, a load (and
+     * a clip's replay, which starts with one) went on from the angle of whatever was played after the save */
+    {   /* (the follow goes on from the angle in the camera itself, which the state holds: no jump) */
+        u32 cam = g_game_ph && course_sea() && in_ram(g_sea_cam) ? g_sea_cam : 0;
+        g_sea_follow = cam ? (float)(u16)rd16(cam + 0x226) / 10430.378f : 0; g_sea_follow_on = cam != 0;
+    }
+    g_sea_yaw = 0; g_sea_cam_turned = 0; g_sea_wrote = g_sea_game = 0;
+    g_sea_cam = 0; g_sea_cam_frame = 0; memset(&g_sea, 0, sizeof g_sea); g_sea_lock = 0;
+    g_xh.on = 0; g_xh.x = 128; g_xh.y = 80; g_xh.f = 0;
+    g_fc_yaw = g_fc_h = g_fc_w = 0; g_fc_ctrl = -1;
     { void tf_state_loaded(void); tf_state_loaded(); }   /* (the text font's place cache: its frames are from later) */
     if (!g_game_ph) assist_st_state_loaded();
 }

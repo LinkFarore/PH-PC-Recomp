@@ -1108,6 +1108,36 @@ frontend asked `single_canvas()` for the canvas size, which flattened the whole
 picture in memory each time (now `single_size()`); and the save-state thumbnail
 flattened it once per thumbnail pixel.
 
+### Screen filters (Settings > Display: Screen look, Screen look strength, Colours, Edge smoothing)
+
+Off by default; graphics-card window only (the Compatible window shows none). While any is
+on, `glshow_begin` points the window's drawing at a texture of the window's size
+(`post_target`), and one pass draws it onto the window just before it is shown or read for a
+screenshot (`post_finish`, once a frame; `k_screen_fs`). So everything in the window is
+filtered, the settings menu included, and a change shows live behind the menu. In the pass,
+in this order:
+
+- **Edge smoothing**: an FXAA-style blend along edges where the contrast round a pixel is high
+  (direction from the diagonal neighbours' lightness; the blend kept inside the
+  neighbourhood's range, so text and thin lines hold). Window pixels only: steps the size of
+  a DS pixel are the 3D resolution's and the 2D and texture filters' work (a version at half
+  a DS pixel speckled text and didn't round them).
+- **Colours: DS screen**: the picture in linear light (gamma 2.2) mixed a little across
+  channels, a little less saturated, blacks lifted and whites lowered slightly, shown at a
+  flatter gamma (2.15). Written by eye for this port, not a measured profile.
+- **Screen look**, lined up with the DS's pixels: the frontend passes where the game's picture
+  starts and how many window pixels one DS row is (`glshow_post_grid`: the canvas or the main
+  layer in single screen, the main screen in the two-screen layouts). Scanlines darken each
+  row's top and bottom (a `sqrt(sin)` profile); LCD grid darkens thin lines between pixels
+  both ways; CRT adds scanlines, a little glow from the light 2 pixels round, an
+  aperture-grille mask over every three window columns and darker corners. Each look divides
+  by its own average darkening, so the picture's average light stays (highlights clip, as on
+  a real screen). The strength (25-100 %) scales the look, and it fades out where a DS pixel
+  is under 3 window pixels (a small window), where lines would only make moire.
+
+Settings keys `screen_filter`, `screen_filter_strength`, `ds_colors`, `edge_smoothing`. Tests:
+harness `screenfx LOOK,COLOURS,SMOOTH,STRENGTH`, or `PH_SCREENFX` with the same list.
+
 ## Where a frame's time goes
 
 `perf.h` / `prof.c`: every part of a frame is timed (game, 2D, 3D, card draw,
@@ -1338,6 +1368,35 @@ the port's controls (`--mode spots`: goes to each enemy a survey of the quadrant
 finds and waits for it to surface; `--mode patrol`: sails and fights what comes).
 The harness command `cannon` answers the last shot's target.
 
+**Manual aim** (Settings > Controls > Cannon aim, `cannon_aim_hold_lb` in settings.ini, off by default): with it on,
+the frontend reads the item bar button (LB / the DS A key) at sea as `AssistInput.aim` and keeps it from the game (DS A
+does nothing at sea). `sea_frame` then moves a crosshair (`g_xh`, DS touch-screen pixels, 6-250 x 6-178: the game can't
+take a tap in the widescreen strips) with the left stick, up to 8 px a frame, and doesn't steer; Action taps exactly
+there (`sea_fire_at`), moved just off a touch-screen button under it (Go / Stop, Menu, Route, the jump arrow). The
+crosshair is drawn as the item reticle (`assist_aim` -> `draw_aim`); the sailing panel switches to Aim / Fire / Jump /
+Camera while it is held and adds "Hold: aim" otherwise. Not in the Massive Eye's fight (its own camera). Harness:
+`assist aim 1`, `xhair` (the crosshair or none), `sproj X Y Z` (a point through the sailing camera), `PH_CANNONAIM=1`.
+Checked: shots at five marked points on the water passed within 0.1 units of each; a sea octorok beaten by manual
+shots in 9 (auto aim took 26 at the same one).
+
+## Clips (record and replay)
+
+Shared with the Spirit Tracks port (`runtime/src/clips.c`; its design and checks are in that port's notes). A clip is
+a save state at its start (`clips/NAME.phst`, slot 12, saved at the top of `frontend_frame` where save states are
+made) and `clips/NAME.phclip`: per frame the button layer's input and outputs (keys, touch, mic), the bytes it wrote to
+main RAM / DTCM, a hash of main RAM, the window's direct calls as events (typing, shop, shipyard and frog-warp clicks),
+microphone samples and the settings text. A replay runs the button layer on the recorded input, puts back its writes
+and applies the recorded ones, so it is exact at any window size or look setting; the first frame whose RAM hash
+differs is reported as drift. A clip's start is made inside movable code, so a clip plays only in the build that made
+it (checked before loading). In `state.c` only the slot array, the slot bound and a function at the file's very end
+changed: states return into the code before `capture`, so nothing there may move (states from 0.9.12 and 0.9.13 load).
+
+Pause, step and seek (forward runs fast; back reloads the start) and export (a PNG per shown picture, `sound.wav` at
+32728 Hz) as in Spirit Tracks. Harness: `clip record NAME | stop | play NAME | seek F | pause 0/1 | export NAME |
+status` (`PH_STATEFILES=1`; `PH_CLIPPAUSEMS` ends a pause by itself, since the pause loop doesn't read harness
+commands). A free camera for replays was tried and dropped (it mostly showed the sides of the world that are never
+drawn for the game's camera).
+
 ## Self-test, updater and the Windows program
 
 * `ph-native --selftest` (selftest.c): control.c takes its commands from a built-in
@@ -1418,4 +1477,14 @@ Tracks / Phantom Tracks work on other releases (twin-notes item 142).
     DS's. The name keyboard is the kana one: the button-typing of names (Latin keys) doesn't apply; the mouse types.
     `language_folder()` is `Japanese`; the Language row isn't shown (one language on the card).
   - The harness's warp record (`WARP_REC`) is a heap object: USA 021b2e54, Europe 021b2e94, Japan 021b204c.
+
+**Japan's text box and name keyboard** (2026-12-23). A tap on an underlined word in a Japanese text box (a kanji the
+game marks in red) shows its reading over it instead of turning the page, and the lines are centred, so the box's
+middle (DS 128, 150, the other releases' tap) often lands on one: `TALK_X` / `TALK_Y` are DS (24, 162) in Japan, the
+box's left end between its two lines. The name keyboard's "Enter a name" is mainselect 11 (12 elsewhere); its five
+tabs (32x32 sprites at y 29, x 10 + 50 n, the open one in palette 8) are kana, Latin (the USA layout, `k_name_keys`),
+accented letters, symbols and faces, and it opens on kana. `name_tab()` reads the open tab; on kana the ring gets
+`k_kana_keys` (columns at x 17 and 40 + 19.75 n, rows y 63 / 84 / 104 / 124 / 144, then ー, the back arrow and SPACE
+on the right); typed letters open the Latin tab first (the back arrow and OK are in the same places on every tab).
+The keyboard takes no tap for about its first second, so typing waits 75 frames there (30 elsewhere).
 

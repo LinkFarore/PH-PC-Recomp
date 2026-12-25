@@ -17,6 +17,8 @@ typedef struct {
     /* Spirit Tracks' train, by its own keys and buttons (Settings > Controls > Train keys / Train buttons; none
      * bound: the on-foot ones do these): lever up / down, switch left / right, whistle, cannon, Route */
     int tr_fast, tr_slow, tr_left, tr_right, tr_whistle, tr_cannon, tr_route;
+    int aim;                /* PH at sea, with Settings > Controls > Cannon aim on "Hold LB": the item bar button held (the
+                             * left stick moves a crosshair, Action fires at it) */
 } AssistInput;
 
 extern AssistInput g_assist;          /* frontends write it every frame (held state) */

@@ -125,7 +125,15 @@ int hostmic_active(void) { return g_on; }
 int hostmic_level(void) { return g_on ? g_peak * 100 / 2047 : 0; }
 
 /* One 12-bit sample (0x800 = silence) for the game; 0 when there is no microphone. */
-int hostmic_sample(int *out) {
+static int hostmic_sample_live(int *out);
+int hostmic_sample(int *out) {   /* (clips.c records the samples and gives them back in a replay) */
+    int clips_mic(int *have, int *v); int have = 0, v = 0;
+    if (clips_mic(&have, &v)) { if (have) *out = v; return have; }
+    have = hostmic_sample_live(&v); if (have) *out = v;
+    clips_mic(&have, &v);
+    return have;
+}
+static int hostmic_sample_live(int *out) {
     if (!g_wav_tried) wav_load();
     if (!g_on) return 0;
     int s;

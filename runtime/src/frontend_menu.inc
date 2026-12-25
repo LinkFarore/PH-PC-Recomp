@@ -17,6 +17,7 @@ static int hd_max(void) { return g_gl3d && gl3d_available() != 0 ? HD_SMAX : (HD
 int state_resume_available(void); int state_info(int k, char *buf, int n); const u32 *state_thumbnail(int k, int *w, int *h);
 
 extern int g_free_cam;
+extern int g_sea_aim_mode;
 extern int g_sea_cam_invert, g_sea_cam_speed, g_keep_chart, g_text_speed, g_hd_scale, g_sail_speed, g_tok_timer_hud, g_no_dizzy, g_text_speed_pick;
 static const char *k_text_speeds[] = {"Normal", "Fast", "Faster"};
 void single_set_minimap_hidden(int h);
@@ -108,6 +109,7 @@ static void settings_apply(void) {
     g_sea_cam_invert = setting_int("sea_camera_inverted", 0);
     { extern int g_rumble; g_rumble = setting_int("rumble", 0); }
     g_sea_cam_speed = setting_int("sea_camera_speed", 100);
+    g_sea_aim_mode = setting_int("cannon_aim_hold_lb", 0) ? 1 : 0;
     g_keep_chart = setting_int("route_chart_on_leaving_port", 0);
     g_sail_speed = clampi(setting_int("sailing_speed", 100), 100, 200);
     { extern int g_train_speed; g_train_speed = clampi(setting_int("train_speed", 100), 100, 200); }
@@ -126,6 +128,11 @@ static void settings_apply(void) {
     { extern int g_glow; g_glow = clampi(setting_int("glow", 0), 0, 2); }
     { extern int g_menu_look; g_menu_look = setting_int("menu_look", 0) != 0; }
     { extern int g_dof; g_dof = setting_int("cutscene_focus", 0) != 0; }
+    { extern int g_screen_fx, g_screen_fx_k, g_ds_colors, g_edge_aa;
+      g_screen_fx = setting_int("screen_filter", 0); if (g_screen_fx < 0 || g_screen_fx > 3) g_screen_fx = 0;
+      g_screen_fx_k = (setting_int("screen_filter_strength", 75) + 12) / 25 * 25;   /* (the menu's steps of 25) */
+      if (g_screen_fx_k < 25 || g_screen_fx_k > 100) g_screen_fx_k = 75;
+      g_ds_colors = setting_int("ds_colors", 0) != 0; g_edge_aa = setting_int("edge_smoothing", 0) != 0; }
     { extern int g_item_icons; g_item_icons = setting_int("item_icons", 0) != 0; }
     { extern int g_cinema_bars; g_cinema_bars = setting_int("cinema_bars", 0) != 0; }
     { extern int g_language_boot; language_apply(); g_lang_pick = g_language_boot; }
@@ -168,6 +175,7 @@ static void settings_store(void) {
     setting_set_int("sea_camera_inverted", g_sea_cam_invert);
     { extern int g_rumble; setting_set_int("rumble", g_rumble); }
     setting_set_int("sea_camera_speed", g_sea_cam_speed);
+    setting_set_int("cannon_aim_hold_lb", g_sea_aim_mode);
     setting_set_int("route_chart_on_leaving_port", g_keep_chart);
     setting_set_int("sailing_speed", g_sail_speed);
     { extern int g_train_speed; setting_set_int("train_speed", g_train_speed); }
@@ -178,6 +186,9 @@ static void settings_store(void) {
     { const char *language_setting_name(int); extern int g_language_boot;   /* (a choice not taken with Enter isn't kept) */
       setting_set(language_key(), language_setting_name(g_lang_confirmed ? g_lang_pick : g_language_boot)); }
     { extern int g_dof; setting_set_int("cutscene_focus", g_dof); }
+    { extern int g_screen_fx, g_screen_fx_k, g_ds_colors, g_edge_aa;
+      setting_set_int("screen_filter", g_screen_fx); setting_set_int("screen_filter_strength", g_screen_fx_k);
+      setting_set_int("ds_colors", g_ds_colors); setting_set_int("edge_smoothing", g_edge_aa); }
     { extern int g_item_toggle, g_aim_speed; setting_set_int("item_button_toggle", g_item_toggle); setting_set_int("aim_speed", g_aim_speed); }
     { extern int g_zelda_drawn; setting_set_int("zelda_movement", g_zelda_drawn); }
     setting_set_int("3d_resolution", g_hd_scale);
@@ -373,15 +384,19 @@ static int tab_shown(int id) { tabs_build(); for (int i = 0; i < g_ntab_ids; i++
 enum { ACT_NONE, ACT_RESUME, ACT_QUIT };
 enum {
     R_NONE,
-    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_GLOW, R_DOF, R_CINEMA, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
+    R_LAYOUT, R_WIDE, R_FULL, R_HDSCALE, R_GL3D, R_TEXFILTER, R_HD2D, R_HD2DSTYLE, R_TEXTFONT, R_SUN, R_GLOW, R_DOF, R_SCREENFX, R_SCREENFXK, R_DSCOLORS, R_EDGEAA, R_CINEMA, R_ITEMICONS, R_FRAMERATE, R_SMOOTH, R_MINIMAP, R_MINISIZE, R_TEXPACK, R_TEXDUMP, R_FPS, R_ONECAM, R_VSYNC, R_PRESENT,
     R_VOLUME, R_MUSIC, R_SFX, R_MUTE, R_MUTEBG, R_MIC, R_MICDEV, R_MICGAIN,
     R_PAGE, R_BIND, R_RESETBINDS, R_TRAINKEYS, R_TRAINPADS,
-    R_PROMPTS, R_NSLAYOUT, R_DEADZONE, R_MOVEMENT, R_SEACAM, R_SEACAMSPD, R_KEYS, R_PADS, R_RUMBLE,
+    R_PROMPTS, R_NSLAYOUT, R_DEADZONE, R_MOVEMENT, R_SEACAM, R_SEACAMSPD, R_SEAAIM, R_KEYS, R_PADS, R_RUMBLE,
     R_TEXTSPD, R_ITEMHOLD, R_AIMSPD, R_PORT, R_SAILSPD, R_TRAINSPD, R_TOKTIMER, R_FREECAM, R_NODIZZY, R_ZELDAMOVE,
-    R_BACK, R_RESUMEQ, R_SLOT, R_SAVESTATE, R_LOADSTATE, R_PROFILE, R_LANGUAGE, R_MENULOOK, R_IMPORT, R_BUGREPORT, R_DEVTOOLS, R_UPDATES, R_AUTOUPDATE, R_QUIT,
+    R_BACK, R_RESUMEQ, R_SLOT, R_SAVESTATE, R_LOADSTATE, R_CLIPREC, R_CLIPSEL, R_CLIPPLAY, R_CLIPEXP, R_CLIPDEL, R_PROFILE, R_LANGUAGE, R_MENULOOK, R_IMPORT, R_BUGREPORT, R_DEVTOOLS, R_UPDATES, R_AUTOUPDATE, R_QUIT,
     R_GOTO, R_GOSCENE, R_INSPECT, R_GIVE, R_REFILL, R_EQUIP,
 };
 static int g_rid[MENU_MAX_ITEMS];   /* each shown row's id */
+/* clips (clips.c): the saved ones, the one chosen, and Delete waiting for a second Enter */
+static char g_clip_names[64][64]; static u32 g_clip_frames[64]; static int g_nclips, g_clip_pick, g_clip_del;
+int clips_list(char names[][64], u32 *frames, int max); int clips_recording(void), clips_replaying(void), clips_record_now(void);
+int clips_play(const char *name), clips_export(const char *name), clips_delete(const char *name), clips_stop(void); unsigned clips_frames(void);
 static int g_cursor_to;             /* put the cursor on this row when the page is next built */
 static void menu_rows(MenuView *v) {
     static const char *tabs[] = {"Display", "Sound", "Controls", "Gameplay", "Game", "Developer"};
@@ -419,6 +434,15 @@ static void menu_rows(MenuView *v) {
         { extern int g_dof;
           ROW(R_DOF, "Cutscene focus", "In the game's own cutscenes, what is far in front of or behind the one the scene looks at is softly blurred, as a film camera's focus does. Play itself stays sharp. Needs the graphics card.", 1, "%s",
               g_dof ? "On" : "Off"); }
+        { extern int g_screen_fx, g_screen_fx_k, g_ds_colors, g_edge_aa;
+          static const char *const k_fx_names[4] = { "Off", "Scanlines", "LCD grid", "CRT" };
+          ROW(R_SCREENFX, "Screen look", "A screen's look over the picture, lined up with the DS's pixels: Scanlines, the DS's own LCD grid, or an old TV (CRT). Needs the graphics card.", 1, "%s",
+              k_fx_names[g_screen_fx & 3]);
+          ROW(R_SCREENFXK, "Screen look strength", "How strong the screen look is.", 1, "%d%%", g_screen_fx_k);
+          ROW(R_DSCOLORS, "Colours", "DS screen: softer, slightly greyer colours, closer to how a DS's own screen showed them. Needs the graphics card.", 1, "%s",
+              g_ds_colors ? "DS screen" : "As drawn");
+          ROW(R_EDGEAA, "Edge smoothing", "Softens fine jagged edges across the whole picture, text and menus included. For the DS's larger pixel steps, use the 2D and texture filters. Needs the graphics card.", 1, "%s",
+              g_edge_aa ? "On" : "Off"); }
         if (ph) { extern int g_item_icons;
           ROW(R_ITEMICONS, "Item icons", "The items on the Items bar and the item button drawn from the game's own 3D models of them (shaded, outlined) instead of the DS's small pictures.", 1, "%s",
               g_item_icons ? "3D models" : "DS pictures"); }
@@ -515,6 +539,7 @@ static void menu_rows(MenuView *v) {
             ROW(R_MOVEMENT, "Movement", "Direct: the stick walks Link through the game's own walking: exact directions, quicker stops, quicker Sword and Roll. Simulated touch: an invisible stylus held where the stick points, as up to 0.9.5.", 1, "%s", g_direct_move != 0 ? "Direct" : "Simulated touch");
             ROW(R_SEACAM, "Sea camera", "Which way the right stick (Q / W) turns the camera at sea.", 1, "%s", g_sea_cam_invert ? "Inverted" : "Normal");
             ROW(R_SEACAMSPD, "Sea camera speed", "How fast the camera turns round the ship.", 1, "%d%%", g_sea_cam_speed);
+            ROW(R_SEAAIM, "Cannon aim", "Auto: the cannon fires at the foe nearest the middle. Hold LB: hold the item bar button at sea (LB and X as the game came) for a crosshair; the stick moves it and Action fires right there. Let go for Auto.", 1, "%s", g_sea_aim_mode ? "Hold LB" : "Auto");
         }
         ROW(R_KEYS, "Keyboard keys", "Choose which key does what. The game's text and prompts name your keys.", 0, "%s", keybind_changed() ? "your own" : "as the game came");
         ROW(R_PADS, "Controller buttons", "Choose which button does what. The game's text and prompts name your buttons.", 0, "%s", padbind_changed() ? "your own" : "as the game came");
@@ -570,6 +595,22 @@ static void menu_rows(MenuView *v) {
             ROW(R_SLOT, "State slot", "Save states keep the moment exactly, also after the game is closed. They never change your save file. F6 / F7 also choose.", 1, "%d", state_slot() + 1);
             ROW(R_SAVESTATE, "Save state", "Keep this moment in the slot above (F5).", 0, "%s", "");
             ROW(R_LOADSTATE, "Load state", "Go back to the moment in the slot above (F8).", 0, "%s", full ? "" : "empty");
+        }
+        {   /* clips: a stretch of play kept exactly, played back, or written out as pictures and sound */
+            g_nclips = clips_list(g_clip_names, g_clip_frames, 64);
+            if (g_clip_pick >= g_nclips) g_clip_pick = g_nclips ? g_nclips - 1 : 0;
+            static char rv[48], cv[96];
+            if (clips_recording()) snprintf(rv, sizeof rv, "Recording %.0f s (Enter: stop)", clips_frames() / 59.8261);
+            else snprintf(rv, sizeof rv, "%s", "Ctrl+F12");
+            ROW(R_CLIPREC, "Record a clip", "Keeps everything from now until you stop (Enter here or Ctrl+F12 again), exactly. A clip plays back frame by frame and can be written out as pictures and sound. It plays in this version of the game.", 0, "%s", rv);
+            if (g_nclips) {
+                const char *nm = g_clip_names[g_clip_pick]; if (!strncmp(nm, "clip_", 5)) nm += 5;
+                snprintf(cv, sizeof cv, "%s, %.0f s", nm, g_clip_frames[g_clip_pick] / 59.8261);
+                ROW(R_CLIPSEL, "Clip", "Left / right choose a clip.", 1, "%s", cv);
+                ROW(R_CLIPPLAY, "Play clip", "Plays the clip from its start. Start pauses; then R / . steps a frame on, L / , a frame back, [ and ] a second; Select stops.", 0, "%s", "");
+                ROW(R_CLIPEXP, "Export clip", "Writes every picture (PNG, the window's size) and the sound (WAV) into clips/NAME-export next to your save, at full speed. Any video editor can join them.", 0, "%s", "");
+                ROW(R_CLIPDEL, "Delete clip", "Removes the clip (its exported pictures stay).", 0, "%s", g_clip_del ? "Enter again to delete" : "");
+            }
         }
         {   static char pv[24];
             if (g_profile_pick == g_profile_now) snprintf(pv, sizeof pv, "%d", g_profile_now);
@@ -653,6 +694,10 @@ static int menu_change(MenuView *v, int dir) {
     case R_SUN: { extern int g_sun_shadows; g_sun_shadows ^= 1; break; }
     case R_GLOW: { extern int g_glow; g_glow = (g_glow + step + 3) % 3; break; }
     case R_DOF: { extern int g_dof; g_dof ^= 1; break; }
+    case R_SCREENFX: { extern int g_screen_fx; g_screen_fx = (g_screen_fx + step + 4) % 4; break; }
+    case R_SCREENFXK: { extern int g_screen_fx_k; g_screen_fx_k += step * 25; if (g_screen_fx_k > 100) g_screen_fx_k = 25; if (g_screen_fx_k < 25) g_screen_fx_k = 100; break; }
+    case R_DSCOLORS: { extern int g_ds_colors; g_ds_colors ^= 1; break; }
+    case R_EDGEAA: { extern int g_edge_aa; g_edge_aa ^= 1; break; }
     case R_MENULOOK: { extern int g_menu_look; g_menu_look ^= 1; break; }
     case R_ITEMICONS: { extern int g_item_icons; g_item_icons ^= 1; break; }
     case R_CINEMA: { extern int g_cinema_bars; g_cinema_bars ^= 1; break; }
@@ -720,6 +765,7 @@ static int menu_change(MenuView *v, int dir) {
     case R_DEADZONE: g_deadzone = dir ? clampi(g_deadzone + 4 * dir, 6, 50) : (g_deadzone >= 50 ? 6 : g_deadzone + 4); break;
     case R_MOVEMENT: { extern int g_direct_move; g_direct_move = g_direct_move != 0 ? 0 : 1; } break;
     case R_SEACAM: g_sea_cam_invert ^= 1; break;
+    case R_SEAAIM: g_sea_aim_mode ^= 1; break;
     case R_SEACAMSPD: g_sea_cam_speed = dir ? clampi(g_sea_cam_speed + 25 * dir, 25, 250) : (g_sea_cam_speed >= 250 ? 25 : g_sea_cam_speed + 25); break;
     case R_RUMBLE: { extern int g_rumble; g_rumble ^= 1;
         if (g_rumble) for (int i = 0; i < MAX_PADS; i++) if (g_pads[i]) SDL_GameControllerRumble(g_pads[i], 0x8000, 0x8000, 200);   /* a taste */
@@ -741,6 +787,16 @@ static int menu_change(MenuView *v, int dir) {
     case R_SLOT: state_set_slot(state_slot() + step); return ACT_NONE;
     case R_SAVESTATE: if (!dir) { state_request(1, state_slot()); return ACT_RESUME; } return ACT_NONE;
     case R_LOADSTATE: if (!dir) { state_request(2, state_slot()); return ACT_RESUME; } return ACT_NONE;
+    case R_CLIPREC: if (dir) return ACT_NONE;
+        if (clips_recording()) { clips_stop(); return ACT_NONE; }
+        if (clips_replaying()) return ACT_NONE;
+        return clips_record_now() ? ACT_RESUME : ACT_NONE;
+    case R_CLIPSEL: if (g_nclips) g_clip_pick = (g_clip_pick + step + g_nclips) % g_nclips; g_clip_del = 0; return ACT_NONE;
+    case R_CLIPPLAY: if (dir || !g_nclips || clips_recording()) return ACT_NONE; if (clips_replaying()) clips_stop(); return clips_play(g_clip_names[g_clip_pick]) ? ACT_RESUME : ACT_NONE;
+    case R_CLIPEXP: if (dir || !g_nclips || clips_recording()) return ACT_NONE; if (clips_replaying()) clips_stop(); return clips_export(g_clip_names[g_clip_pick]) ? ACT_RESUME : ACT_NONE;
+    case R_CLIPDEL: if (dir || !g_nclips) return ACT_NONE;
+        if (!g_clip_del) { g_clip_del = 1; return ACT_NONE; }
+        g_clip_del = 0; clips_delete(g_clip_names[g_clip_pick]); return ACT_NONE;
     case R_PROFILE:   /* left / right choose, Enter switches */
         if (dir) { g_profile_pick = (g_profile_pick - 1 + dir + 3) % 3 + 1; return ACT_NONE; }
         if (g_profile_pick != g_profile_now) { setting_set_int("save_profile", g_profile_pick); settings_store(); void program_restart(void); program_restart(); }

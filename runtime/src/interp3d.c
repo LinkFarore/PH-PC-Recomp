@@ -97,7 +97,7 @@ static int by_address(const void *a, const void *b) {
 void interp3d_keep(int slot, const Poly *const *order, int n, const GlFrame *gf) {
     Rec *r = &g_rec[slot & 1];
     r->ok = 0;
-    if (!g_frame_rate) return;
+    { int clips_replaying(void); if (!g_frame_rate && !clips_replaying()) return; }   /* (a clip's replay keeps them for its pause: interp3d_redraw) */
     if (n > r->cap) {
         Poly *q = realloc(r->p, sizeof(Poly) * (size_t)n);
         if (!q) return;
@@ -450,7 +450,18 @@ int interp3d_age(void) {
 /* The 3D for a picture seen `frac` of a frame after this frame began (frac may pass 1: seen
  * after the next frame began). 0: the shown one as usual (gpu3d.c's front); 1: the newest
  * (back); 2: drawn in between, into gl3d's output picture 2. */
+/* the newest 3D picture drawn again (a clip's replay, paused: the camera moves), into the in-between output (2) */
+static int interp3d_redraw(void) {
+    const Rec *Rr = g_rec[g_hd_back & 1].ok ? &g_rec[g_hd_back & 1] : g_rec[g_hd_front & 1].ok ? &g_rec[g_hd_front & 1] : NULL;
+    if (!Rr || Rr->n <= 0) return 0;
+    static const Poly **ord; static int cap;
+    if (Rr->n > cap) { const Poly **q = realloc(ord, sizeof *q * (size_t)Rr->n); if (!q) return 0; ord = q; cap = Rr->n; }
+    for (int i = 0; i < Rr->n; i++) ord[i] = &Rr->p[i];
+    GlFrame gf = Rr->gf; gf.slot = 2; gf.readback = 0;
+    return gl3d_render(ord, Rr->n, &gf) ? 1 : 0;
+}
 int interp3d_show(double frac) {
+    { int clips_paused(void); if (clips_paused()) return interp3d_redraw() ? 2 : 1; }
     const Rec *Z = &g_z, *A = &g_rec[g_hd_front & 1], *B = &g_rec[g_hd_back & 1];
     if (!pair_ok(A, B) || B->serial != g_3d_serial) return 0;   /* (the newest is the last made) */
     { extern int g_3d_union, g_3d_skip_parity; if (g_3d_union || g_3d_skip_parity >= 0) return 0; }   /* (two-screen scenes) */

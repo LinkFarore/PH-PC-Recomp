@@ -61,6 +61,7 @@ void glshow_upload(int slot, int x, int y, int w, int h, const u32 *argb, int st
 void glshow_draw(int slot, float sx, float sy, float sw, float sh, float dx, float dy, float dw, float dh, int blend, int alpha, int smooth);
 void glshow_fill(float x, float y, float w, float h, u32 argb);
 void glshow_present(void);
+void glshow_post_grid(float ox, float oy, float pitch);   /* the screen filters' DS pixel grid: the game picture's top-left (window pixels), window pixels a DS pixel */
 int glshow_read(u32 *argb, int w, int h);     /* the picture about to be shown */
 /* the main picture at the 3D's resolution: the front 3D picture with the 2D layers
  * around it (lo: the DS-size picture; mk, bl: 4 bytes per pixel, see gpu2d_hd_gl) */

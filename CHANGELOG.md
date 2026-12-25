@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.9.14 (in progress)
+
+**Added**
+- **Clips: record a stretch of play and watch it again** (built with the Spirit Tracks port). Settings > Game > Record
+  a clip (or Ctrl+F12) starts one, and Enter there (or Ctrl+F12 again) stops it; clips are kept in the clips folder
+  beside your save. Play shows the clip exactly as it happened, at any window size and with any look settings. While it
+  plays, Start / Enter pauses; paused, R or . steps a frame, L or , steps a frame back, [ and ] (or the D-pad) jump a
+  second; Select / Backspace stops. Export writes every picture as a PNG at the window's size and the sound as a WAV
+  into clips/NAME-export. A clip plays only in the version that made it. Save states from 0.9.12 and 0.9.13 still load.
+
+## 0.9.13
+
+**Added**
+- **Aim the ship's cannon yourself** (Settings > Controls > Cannon aim > Hold LB; Auto, as before, unless you choose
+  it). At sea, hold the item bar button (LB, or X on the keyboard): a crosshair comes up, the left stick moves it while
+  the ship keeps its heading, the right stick still turns the camera, and Action fires exactly at it. Let go and the
+  cannon picks the foe again. The sailing panel on the left shows the buttons for it.
+- **Japanese release: names by controller.** On the name keyboard the focus ring moves over the kana (and over the
+  Latin keys on their tab), and letters typed on a keyboard go on the Latin tab.
+- **Screen filters** (Settings > Display; all off by default, graphics-card window only): **Screen look** Scanlines,
+  LCD grid (the DS's own pixel grid) or CRT (lines, a little glow, a colour mask and darker corners), lined up with the
+  DS's pixels at any window size, with a strength from 25 to 100 %; **Colours: DS screen**, softer and slightly greyer,
+  closer to a DS's own screen; and **Edge smoothing** for the fine jagged steps in the whole picture. They show live
+  behind the settings menu.
+
+**Fixed**
+- **Japanese release: talk no longer sticks on a page.** The action button tapped the middle of the text box, and where
+  an underlined word sat there (a kanji with its reading) the game showed the reading instead of turning the page:
+  Gongoron's thanks in the Goron Temple, for one, never ended, so his switch button never came. It now taps the box's
+  free end.
+- On the name keyboard the controller's focus ring could keep jumping back to OK (all releases).
+
+Save states from 0.9.9, 0.9.10, 0.9.11 and 0.9.12 load in 0.9.13 (USA).
+
 ## 0.9.12
 
 **Added**

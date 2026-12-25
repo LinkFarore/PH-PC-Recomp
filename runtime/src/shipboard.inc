@@ -74,7 +74,7 @@ static const u32 *sbd_part(int k, int t, int size, int *n) {
     char nm[24]; snprintf(nm, sizeof nm, "ship:%s%02dg", k_sbd_model[k & 7], t + 1);
     const u32 *px = itemicon_get(nm, size, 0, 0.30f, 0, 0.86f);
     *n = px ? itemicon_size_of(px) : 0;
-    if (!px) g_sbd_whole = 0;
+    if (!px && !itemicon_failed(nm, size)) g_sbd_whole = 0;   /* (coming: not kept; known to fail: kept without it, as the train boards) */
     return px;
 }
 /* the chosen part turning (the shop board's way: the sharp picture for the clock's angle as soon as the background

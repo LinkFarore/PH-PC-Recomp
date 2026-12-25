@@ -1314,6 +1314,7 @@ static void draw_aim(void) {
     float r = s * 7.0f;
     extern int g_range, g_range_warn;
     u32 col = g_range && g_range_warn ? 0xFFE84A3Au : 0xFFFFE070u;   /* (the shooting range: a girl in the way) */
+    { int assist_st_aim_locked(void); if (!g_game_ph && assist_st_aim_locked()) col = 0xFFFF8A3Au; }   /* (Spirit Tracks' train crosshair on a creature) */
     ring(X, Y, r, s * 2.4f, 0xFF201810u, 150);
     ring(X, Y, r, s * 1.1f, col, 255);
     for (int k = 0; k < 4; k++) {   /* four ticks pointing in */
@@ -1921,7 +1922,7 @@ static int g_hud_press;   /* frames D-pad down stays pressed (the Map button cli
 enum { HUD_MAP = 1, HUD_MINI = 2, HUD_SETTINGS = 3, HUD_FROG = 80, HUD_SHOP = 100, HUD_TRAIN = 300, HUD_SHIP = 400 };   /* HUD_TRAIN + what: assist_train_click */   /* HUD_FROG + 0..5 a frog, + 8 the chooser, + 9 Draw it yourself / Choose a frog */   /* HUD_SHOP + what: assist_shop_click */
 static int g_settings_req;   /* the file screen's Settings button was clicked */
 int single_settings_request(void) { int r = g_settings_req; g_settings_req = 0; return r; }
-enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER, G_MENU };
+enum { G_ACTION, G_SLASH, G_SPIN, G_ROLL, G_MAP, G_MINI, G_CAM, G_STICK, G_FOLD, G_ITEM, G_LB, G_PARTNER, G_MENU, G_IBAR };   /* (G_IBAR: PH's item bar button, LB / the DS A key) */
 static void icon(int which, float x, float y, float h, int alpha) {
     ROLE(R2D_HUD, blit(k_icons[which], 16, 16, 0, 0, 16, 16, x, y, h, h, alpha, 0, 0, 1));
 }
@@ -1940,7 +1941,7 @@ static void dpad_up(float cx, float cy, float h, int alpha) {
     fill(cx - a, cy - l, 2 * a, l - a, 0xFFFFC23Cu, alpha, 0);
 }
 static const char *key_label(int g) {
-    static const int act[] = {KB_ACTION, KB_SLASH, KB_SPIN, KB_ROLL, KB_DSB, KB_MAP, -1, -2, KB_LID, KB_ITEM, KB_DSL, KB_PARTNER, KB_MENU};
+    static const int act[] = {KB_ACTION, KB_SLASH, KB_SPIN, KB_ROLL, KB_DSB, KB_MAP, -1, -2, KB_LID, KB_ITEM, KB_DSL, KB_PARTNER, KB_MENU, KB_DSA};
     if (act[g] == -1) {   /* the camera: DS L and R */
         static char b[48]; snprintf(b, sizeof b, "%s %s", keybind_name(KB_DSL), keybind_name(KB_DSR)); return b;
     }
@@ -1954,7 +1955,7 @@ static float glyph_w(float h, int g) {
     if (g <= G_ROLL) { static const int act[4] = {PB_ACTION, PB_SLASH, PB_SPIN, PB_ROLL}; return pad_cap(0, 0, h, act[g], 0, 0); }
     if (g == G_FOLD) return pad_cap(0, 0, h, PB_LID, 0, 0);
     if (g == G_ITEM) return pad_cap(0, 0, h, PB_ITEM, 0, 0);
-    if (g == G_LB) return pad_cap(0, 0, h, PB_ITEMBAR, 0, 0);
+    if (g == G_LB || g == G_IBAR) return pad_cap(0, 0, h, PB_ITEMBAR, 0, 0);
     if (g == G_MENU) return pad_cap(0, 0, h, PB_MENU, 0, 0);
     if (g == G_PARTNER && !(g_padbind[PB_PARTNER][0] == PS_DUP && g_padbind[PB_PARTNER][1] < 0)) return pad_cap(0, 0, h, PB_PARTNER, 0, 0);
     if (g == G_MAP && !(g_padbind[PB_DOWN][0] == PS_DDOWN && g_padbind[PB_DOWN][1] < 0)) return pad_cap(0, 0, h, PB_DOWN, 0, 0);
@@ -1974,7 +1975,7 @@ static float glyph(float x, float y, float h, int g, int alpha) {
     if (g <= G_ROLL) { static const int act[4] = {PB_ACTION, PB_SLASH, PB_SPIN, PB_ROLL}; return pad_cap(x, y, h, act[g], alpha, 1); }
     if (g == G_FOLD) return pad_cap(x, y, h, PB_LID, alpha, 1);
     if (g == G_ITEM) return pad_cap(x, y, h, PB_ITEM, alpha, 1);
-    if (g == G_LB) return pad_cap(x, y, h, PB_ITEMBAR, alpha, 1);
+    if (g == G_LB || g == G_IBAR) return pad_cap(x, y, h, PB_ITEMBAR, alpha, 1);
     if (g == G_MENU) return pad_cap(x, y, h, PB_MENU, alpha, 1);
     if (g == G_PARTNER) {
         if (g_padbind[PB_PARTNER][0] == PS_DUP && g_padbind[PB_PARTNER][1] < 0) { dpad_up(x + h / 2, y + h / 2, h, alpha); return h; }
@@ -2721,12 +2722,20 @@ static void draw_field_hud(void) {
         int words = g_frames - since < 600 || assist_sea_slow();
         static const struct { int ic, g; const char *w; } row[] = {
             {ICON_WHEEL, G_STICK, "Steer"}, {ICON_ANCHOR, G_SLASH, "Stop / Go"}, {ICON_CANNON, G_ACTION, "Cannon"},
-            {ICON_JUMP, G_ROLL, "Jump"}, {ICON_CAMERA, G_CAM, "Camera"}};
+            {ICON_JUMP, G_ROLL, "Jump"}, {ICON_CAMERA, G_CAM, "Camera"}, {ICON_CANNON, G_IBAR, "Hold: aim"}},
+          aimrow[] = {   /* (the crosshair held: assist.c sea_frame) */
+            {ICON_CANNON, G_STICK, "Aim"}, {ICON_CANNON, G_ACTION, "Fire"}, {ICON_JUMP, G_ROLL, "Jump"}, {ICON_CAMERA, G_CAM, "Camera"}};
         float rh = g_ch * 0.058f, y = g_ch * 0.17f;
         int assist_sea_boss(void), boss = assist_sea_boss();   /* (the Massive Eye's fight: the engine is soaked, the cannon is all there is) */
-        for (int i = 0; i < 5; i++) {
-            if (boss && row[i].ic != ICON_CANNON) continue;
-            pill(g_ch * 0.02f, y, rh, row[i].ic, row[i].g, words || boss ? (boss ? "Cannon: the nearest eye" : row[i].w) : NULL, a * 7 / 8, 1);
+        int assist_sea_aiming(float *x, float *y), aiming = !boss && assist_sea_aiming(NULL, NULL);
+        extern int g_sea_aim_mode;
+        int nrow = aiming ? 4 : g_sea_aim_mode ? 6 : 5;
+        for (int i = 0; i < nrow; i++) {
+            int ic = aiming ? aimrow[i].ic : row[i].ic, gl = aiming ? aimrow[i].g : row[i].g;
+            const char *w = aiming ? aimrow[i].w : row[i].w;
+            if (boss && ic != ICON_CANNON) continue;
+            if (boss && i == 5) continue;
+            pill(g_ch * 0.02f, y, rh, ic, gl, words || boss || aiming ? (boss ? "Cannon: the nearest eye" : w) : NULL, a * 7 / 8, 1);
             y += rh + rh * 0.22f;
         }
     }
@@ -3291,6 +3300,26 @@ static void place_story(const u32 *top2d) {
  * (head and antlers) is in the upper list only, so the seam camera lost his head through the entrance and the fight;
  * the halves show him whole, with no crease where the screens meet. Malladus's last fight (b_last23, build 24): the
  * same in his entrance (he is in the upper list only), and in the fight the seam view left its top black. */
+/* a text box on the lower screen (its sprites, found by assist_st.c), held 12 frames (they are on the engine showing that
+ * screen, which changes every frame with 3D on both screens) */
+static int st_lower_box(void) {
+    int r[4]; int assist_st_touch_msgbox(int r[4]);
+    static u64 seen; static u32 scene;
+    u32 sc = gs_scene_key();
+    if (sc != scene) { scene = sc; seen = 0; }
+    if (assist_st_touch_msgbox(r)) seen = g_frames;   /* (its sprites are on the engine showing that screen: every other frame) */
+    return seen && g_frames - seen < 12;
+}
+/* Malladus's last fight: Link is the player's now, or was within the last 4 seconds in this visit (a line of
+ * Zelda's or a short stagger keeps the bubble; the fight's end, a long cutscene, goes back to the halves) */
+static int st_last_bubble(void) {
+    u64 assist_st_ctl_age(void);
+    static u64 seen; static u32 scene;
+    u32 sc = gs_scene_key();
+    if (sc != scene) { scene = sc; seen = 0; }
+    if (assist_st_ctl_age() <= 4) seen = g_frames;
+    return seen && g_frames - seen < 240;
+}
 static int st_halves_scene(void) {
     return course_is("b_last2") || course_is("b_forest") || course_is("b_last23");
 }
@@ -4937,6 +4966,80 @@ void single_compose(void) {
         /* the square middle of the eye view, filling the circle */
         blit(g_s3d[0], tw, 192, (tw - 192) / 2, 0, 192, 192, bx, by, d, d, 256, 0, 1, 0);
         pov_done:;
+    } else if (capture && !g_game_ph && course_is("b_last23") && (st_last_bubble() || st_lower_box()) &&
+               g_s3d_frame[0] != ~0ull && g_s3d_frame[1] != ~0ull && g_frames - g_s3d_frame[0] < 6 && g_frames - g_s3d_frame[1] < 6) {
+        /* TWO VIEWS (Spirit Tracks, Malladus's last fight, b_last23): once Link is the player's, the DS's two screens
+         * are two shots: a close shot from behind Link and Zelda up at Malladus (the upper screen) over the arena (the
+         * lower one). The arena is the picture, wide and at the chosen resolution; the close shot is a bubble, as
+         * Crayk's eye view is in Phantom Hourglass. Before that his entrance is one tall view over both screens and stays
+         * the halves (below), and in the talk that follows only the lower screen holds anything (below). Chosen
+         * 2026-12-22 from a mockup: "this looks better overall". */
+        int bubble = st_last_bubble();
+        g_ctx_name = bubble ? "last fight" : "last fight talk";
+        int w = g_s3d_w[1];
+        float s = (float)g_ch / 192.0f, dw = w * s;
+        if (dw < g_cw) { s = (float)g_cw / w; dw = (float)g_cw; }   /* (cover the canvas) */
+        float ox = (g_cw - dw) * 0.5f, oy = (g_ch - 192 * s) * 0.5f;
+        static int povk = -1; if (povk < 0) { const char *e = getenv("ST_LASTPOV"); povk = e ? atoi(e) : 1; }
+        if (!pov_card(1, ox, oy, dw, 192 * s)) place_view_at(1, povk, ox, oy, dw, 192 * s);
+        g_touch_place = (Placed){ox, oy, s, w, 192, touch, 1};
+        g_touch_ok = 1;
+        if (!bubble) {
+            /* THE TALK before the fight (Zelda and Link, "You distract Malladus ..."): the upper screen is only sky, the
+             * two of them and the text box are the lower screen's; as the halves the box covered their faces. The lower
+             * screen whole, its text box at the foot */
+            {   /* its text box, built from its own sprites (box palette 14, words 15, page arrow 13) on the engine showing the
+                 * lower screen: with 3D on both screens in turn the box is in neither the 2D layers nor the 3D pictures here.
+                 * Kept from the last frame it was found (the engines trade screens every frame) */
+                static u32 bimg[256 * 192]; static int have, kr[4];
+                int r[4]; int assist_st_touch_msgbox(int r[4]);
+                int gpu2d_obj_image(int, int, u32 *, int, int, int *, int *);
+                if (assist_st_touch_msgbox(r)) {
+                    int e = gpu_a_on_top() ? 1 : 0;
+                    static u32 px[64 * 64];
+                    memset(bimg, 0, sizeof bimg);
+                    for (int i = 127; i >= 0; i--) {   /* (sprite 0 drawn last: on top) */
+                        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+                        int pal = o[5] >> 4;
+                        if ((o[1] & 3) == 2 || pal < 13) continue;
+                        int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0], w, h;
+                        if (x >= 256) x -= 512; if (y >= 192) y -= 256;
+                        if (x >= r[2] || y >= r[3] || !gpu2d_obj_image(e, i, px, 64, 64, &w, &h) || x + w <= r[0] || y + h <= r[1]) continue;
+                        for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < w; xx++) {
+                            int X = x + xx, Y = y + yy; u32 c = px[yy * w + xx];
+                            if (X >= 0 && X < 256 && Y >= 0 && Y < 192 && (c >> 24)) bimg[Y * 256 + X] = c;
+                        }
+                    }
+                    memcpy(kr, r, sizeof kr); have = 1;
+                } else if (!st_lower_box()) have = 0;
+                if (have) {
+                    int bw = kr[2] - kr[0], bh = kr[3] - kr[1];
+                    float bs = (float)g_ch / 192.0f * 0.8f;
+                    if (bw * bs > g_cw * 0.62f) bs = g_cw * 0.62f / bw;
+                    ROLE(R2D_UI, blit(bimg, 256, 192, kr[0], kr[1], bw, bh, (g_cw - bw * bs) * 0.5f, g_ch * 0.96f - bh * bs, bw * bs, bh * bs, 256, 0, 0, 1));
+                }
+            }
+            goto last_done;
+        }
+        draw_hud(touch);
+        /* the close shot: the DS-sized upper picture's 4:3 middle, in a framed bubble at the top right */
+        float bh = g_ch * 0.34f, bw = bh * 4 / 3, mg = g_ch * 0.035f, bx = g_cw - bw - mg, by = mg;
+        float rim = g_ch * 0.008f;
+        u32 shade[1] = {0xFF000000u}, ring[1] = {0xFFB8A878u};
+        blit(shade, 1, 1, 0, 0, 1, 1, bx - rim + g_ch * 0.006f, by - rim + g_ch * 0.01f, bw + 2 * rim, bh + 2 * rim, 90, 0, 1, 0);
+        blit(ring, 1, 1, 0, 0, 1, 1, bx - rim, by - rim, bw + 2 * rim, bh + 2 * rim, 256, 0, 1, 0);
+        int tw = g_s3d_w[0];
+        blit(g_s3d[0], tw, 192, (tw - 256) / 2, 0, 256, 192, bx, by, bw, bh, 256, 0, 1, 0);
+        /* the upper screen's text box (Zelda's lines in the fight) at the top, clear of the bubble */
+        for (int eng = 0; eng < 2; eng++) {
+            int tbw, tbh; const u32 *box = text_box_of(g_s2d[eng][0], &tbw, &tbh);
+            if (!box) continue;
+            float bs = (float)g_ch / 192.0f * 0.8f, room = bx - 2 * mg;
+            if (tbw * bs > room) bs = room / tbw;
+            ROLE(R2D_UI, blit(box, tbw, tbh, 0, 0, tbw, tbh, mg + (room - tbw * bs) * 0.5f, g_ch * 0.10f, tbw * bs, tbh * bs, 250, 0, 0, 1));
+            break;
+        }
+        last_done:;
     } else if (title_view && g_s3d_frame[0] != ~0ull && g_frames - g_s3d_frame[0] < 6) {
         g_ctx_name = "title";
         int w = g_s3d_w[0];
@@ -5104,8 +5207,9 @@ void single_compose(void) {
     canvas_end();
     /* stitched scenes want a wider 3D picture than the field view */
     {
+        int last_view = !strncmp(g_ctx_name ? g_ctx_name : "", "last fight", 10);   /* (Malladus's last fight: one screen's view, as Crayk's) */
         int want = one_view || one_cam || title_view ? (int)(g_cw * 192.0f / g_ch + 0.5f) + 2
-                 : capture && !course_is("boss_pluck") ? (int)(g_cw * 384.0f / g_ch + 0.5f) : -1;
+                 : capture && !course_is("boss_pluck") && !last_view ? (int)(g_cw * 384.0f / g_ch + 0.5f) : -1;
         g_3d_ext_override = ledger ? 0 : want < 0 ? -1 : ((want - 256) / 2 > 256 ? 256 : (want - 256) / 2);
     }
 }
