@@ -10,6 +10,13 @@
   second; Select / Backspace stops. Export writes every picture as a PNG at the window's size and the sound as a WAV
   into clips/NAME-export. A clip plays only in the version that made it. Save states from 0.9.12 and 0.9.13 still load.
 
+**Fixed**
+- **The fog into the Northwestern Sea sent the ship back to the start even on the right route** (issue #8) when
+  Settings > Gameplay > Sailing speed was Fast or Faster. The game checks the passage as the ship sails it, and the
+  sped-up ship failed that check at the fog's end every time. The ship now sails at the normal speed in that foggy
+  strip on the Northwestern Sea's west side, and at your chosen speed everywhere else. Following Romanos's route on the
+  chart or steering it with the stick both get through.
+
 ## 0.9.13
 
 **Added**

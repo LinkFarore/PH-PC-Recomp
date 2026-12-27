@@ -2403,10 +2403,27 @@ int g_keep_chart;                               /* settings: show the route char
  * the same handling; big jumps (warps, docking) are left alone. */
 int g_sail_speed = 100;
 int g_cannon_game;   /* the cannon game is on (single.c shows its button) */
+/* The Northwestern Sea's fog (issue #8): the passage through the strip on its west side is the game's
+ * own test of the route sailed, and a ship sped up by sail_boost was always sent back to the start
+ * at the strip's end, even on the right route (the same route at the DS speed got through). So that
+ * strip is sailed at the DS speed. The fog actor ('FGGN') is only in that quadrant (it stays there
+ * after the passage too); the strip is the box round rail 3 of Map/sea/map01.bin (x -120 .. -45,
+ * z -82 .. 50), with a margin. */
+static int sea_fog_up(void) {
+    float x = q12(rd32(G_PLAYER_POS)), z = q12(rd32(G_PLAYER_POS + 8));
+    if (x > -43.0f || z < -86.0f || z > 56.0f) return 0;
+    u32 am = rd32(G_ACTOR_MGR);
+    int n = in_ram(am) ? rd16(am) : 0; u32 tab = n ? rd32(am + 0x10) : 0;
+    for (int i = 0; i < n && i < 512 && in_ram(tab); i++) {
+        u32 a = rd32(tab + 4 * i);
+        if (in_ram(a) && rd32(a + 4) == 0x4647474Eu && rd8(a + 0x118)) return 1;   /* 'FGGN' */
+    }
+    return 0;
+}
 static void sail_boost(int on) {
     static int have; static s32 px, pz;
     s32 x = (s32)rd32(G_PLAYER_POS), z = (s32)rd32(G_PLAYER_POS + 8);
-    if (on && have && g_sail_speed > 100) {
+    if (on && have && g_sail_speed > 100 && !sea_fog_up()) {
         s32 dx = x - px, dz = z - pz;
         if (dx > -4096 && dx < 4096 && dz > -4096 && dz < 4096 && (dx || dz)) {
             x += (s32)((int64_t)dx * (g_sail_speed - 100) / 100);

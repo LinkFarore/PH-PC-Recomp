@@ -562,7 +562,13 @@ expects, measured against the game's own state instead of the screen centre:
   Sailing speed (settings: 1.5x, 2x): at sea the ship's position is gPlayerPos
   itself (0x027E0F94; poking it moves the ship, the ship actor's copies follow), so
   each frame the player sails, part of the game's own step is added again; steps of
-  a unit or more (warps, docking) are left alone. Action fires the cannon (a tap on the enemy
+  a unit or more (warps, docking) are left alone. Not in the Northwestern Sea's foggy
+  strip (issue #8; the fog actor 'FGGN' is there, and the ship is inside the box round
+  rail 3 of `Map/sea/map01.bin`, x -120 .. -45, z -82 .. 50): the game tests the
+  passage as it is sailed, and a sped-up ship was sent back at the strip's end even on
+  Romanos's route (Fast and Faster failed, drawn on the chart or steered by stick; the
+  DS speed passed). The fog actor stays after the passage, so the box is what limits it.
+  The strip's checkpoints look like rail 6 (points marked 0..6 in order). Action fires the cannon (a tap on the enemy
   nearest the middle of the view, else ahead); Roll presses the jump button. The
   The game never turns its sea camera by itself (camera +0x226 stays at the yaw the
   sea was entered with), so while the player steers the hook sets it: behind the
