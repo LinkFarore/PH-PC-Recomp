@@ -333,6 +333,7 @@ static int skip_type(u32 t) {
     return 0;
 }
 /* the nearest thing in front of Link within reach; 1 and its ground offset if found */
+static u32 g_ft_actor;   /* the actor find_target chose last (the hook's aim follows it) */
 static int find_target(float reach, float *ox, float *oz, u32 *type) {
     u32 am = rd32(G_ACTOR_MGR);
     if (!in_ram(am)) return 0;
@@ -355,7 +356,7 @@ static int find_target(float reach, float *ox, float *oz, u32 *type) {
         float cosang = (dx * fx + dz * fz) / d;
         if (cosang < 0.2f && d > 0.9f) continue;             /* behind Link (unless touching) */
         float score = d * (2.0f - cosang);
-        if (score < best) { best = score; *ox = dx; *oz = dz; *type = t; found = 1; }
+        if (score < best) { best = score; *ox = dx; *oz = dz; *type = t; found = 1; g_ft_actor = a; }
     }
     return found;
 }
@@ -2339,7 +2340,19 @@ static void grab_start(float x, float y) {
  * The equipped item: ItemManager (*027E0FB4) +0 (2 boomerang, 3 shovel, 4 bombs,
  * 5 bow, 6 hook, 7 bombchus, 8 hammer). */
 #define G_ITEM_MGR 0x027E0FB4u
-static struct { int on, frames, path, down, item, flat, go, seen, drawn, back; float x, z, y, sx, sy, rx, ry; } g_aim;
+static struct { int on, frames, path, down, item, flat, go, seen, drawn, back; float x, z, y, sx, sy, rx, ry; u32 act, atype; } g_aim;
+/* The hook's reticle on a creature (daily check 19: a Stag Beetle's mask, HTW 18-1): it stays on the creature as it moves
+ * and the tap goes on its body, 0.6 above its feet, as a player taps it on the DS. Projected on the floor, the game
+ * found the floor under the tap short of the creature (it reads the tap at the hook's height) and the hook stopped about a
+ * unit in front of it: the mask never came off. The stick moving the reticle lets the creature go. */
+static int aim_follow(void) {
+    u32 a = g_aim.act;
+    if (!a) return 0;
+    if (!in_ram(a) || !rd8(a + 0x118) || rd32(a + 4) != g_aim.atype) { g_aim.act = 0; return 0; }
+    g_aim.x = q12(rd32(a + 0x48)); g_aim.z = q12(rd32(a + 0x50));
+    return 1;
+}
+static float aim_y(void) { return g_aim.act ? q12(rd32(g_aim.act + 0x4C)) + 0.6f : g_aim.y; }
 /* the item icon (the touch screen's top right): a tap takes the item out, another puts it away. Bombchus are used
  * this way: taken out with R, the map came up and a path could be drawn, but lifting the pen put them away again
  * instead of asking GO! / CANCEL, so none was ever sent (daily check 13, 2026-12-22). (Neither a second tap nor R puts the
@@ -4138,7 +4151,11 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
             g_aim.y = q12(rd32(G_PLAYER_POS + 4));
             float ox = 0, oz = 0; u32 t;
             if (it == 7) item_icon_tap();   /* bombchus: taken out by a tap on the item icon (see item_icon_tap) */
-            if (!g_aim.path && find_target(6.0f, &ox, &oz, &t)) { g_aim.x = px + ox; g_aim.z = pz + oz; }
+            g_aim.act = 0;
+            if (!g_aim.path && find_target(6.0f, &ox, &oz, &t)) {
+                g_aim.x = px + ox; g_aim.z = pz + oz;
+                if (it == 6) { g_aim.act = g_ft_actor; g_aim.atype = t; }
+            }
             else if (!g_aim.path) { float f = facing(); g_aim.x = px + sinf(f) * 2.5f; g_aim.z = pz + cosf(f) * 2.5f; }
             else { g_aim.x = px; g_aim.z = pz; }
         }
@@ -4168,7 +4185,8 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
             }
             else if (!cancel && !g_aim.path) {              /* the reticle: tap there, R still held */
                 float sx, sy;
-                if (project(g_aim.x, g_aim.y, g_aim.z, &sx, &sy)) {
+                aim_follow();
+                if (project(g_aim.x, aim_y(), g_aim.z, &sx, &sy)) {
                     for (int i = 0; i < 2; i++) add(0, 0, 0, key_r);
                     for (int i = 0; i < 4; i++) add(fminf(fmaxf(sx, 4), 251), fminf(fmaxf(sy, 4), 187), 1, key_r);
                     for (int i = 0; i < 24; i++) add(0, 0, 0, key_r);   /* R until it has fired */
@@ -4209,6 +4227,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                 /* (bombchus: nothing until the map is up) */
             } else if (g_aim.frames >= ready) {
                 g_aim.flat = 0;
+                if (m > 0.2f) g_aim.act = 0; else aim_follow();
                 if (m > 0.2f) {
                     float sp = (g_aim.item == 2 ? 0.13f : g_aim.item == 5 ? 0.16f : g_aim.path ? 0.10f : 0.12f) * fminf(m, 1.0f);   /* (the boomerang's head 30% quicker: playtest) */
                     float nx = g_aim.x + wx / m * sp, nz = g_aim.z + wy / m * sp, sx, sy;
@@ -4222,7 +4241,7 @@ static void assist_apply_inner(u16 *keys, u16 *ext, int *touch, int *tx, int *ty
                     g_pan_tx = (g_aim.x - px) * 0.7f; g_pan_tz = (g_aim.z - pz) * 0.7f;
                 }
                 float sx, sy;
-                g_aim.seen = project(g_aim.x, g_aim.y, g_aim.z, &sx, &sy);
+                g_aim.seen = project(g_aim.x, aim_y(), g_aim.z, &sx, &sy);
                 if (g_aim.seen) { g_aim.rx = sx; g_aim.ry = sy; }
                 if (g_aim.seen && (g_aim.path || (g_aim.item == 5 && g_aim.frames >= 2))) {
                     /* the pen on the path's head; the bow's on the reticle, with R held: the game draws the bow
