@@ -168,6 +168,7 @@ int g_saved_argc; char **g_saved_argv;
 /* Spirit Tracks' Music / Sound effects volumes, 0..100 (st_sound.c; kept here, outside the save states) */
 int g_snd_music = 100, g_snd_sfx = 100;
 void program_restart(void) {
+    { void clips_abandon(void); clips_abandon(); }   /* (a replay's saves are in memory: the player's own is written) */
     void save_flush(void); save_flush();
 #ifdef _WIN32
     wchar_t exe[1024]; GetModuleFileNameW(NULL, exe, 1024);

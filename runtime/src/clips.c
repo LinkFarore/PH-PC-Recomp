@@ -49,7 +49,10 @@ typedef struct { u16 keys, ext; u8 touch, tx, ty, mic; u32 patch_off, patch_len;
 typedef struct { u32 frame; u16 kind; s16 arg; } ClipEvent;
 typedef struct { char magic[8]; u32 version, ai_size, nframes, nmic, settings_len, patch_bytes, nevents; u64 start_frame; s64 start_time; char build[96]; } ClipHead;
 
-enum { CL_IDLE, CL_STARTING, CL_REC, CL_LOADING, CL_PLAY };
+/* CL_SNAP: the player's own moment is kept before a replay (taken where the clip's start is, at clips_frame_start);
+ * CL_RETURNING: a replay is over and that moment is being loaded again, so the game goes on from where the player was
+ * (release review, PH v0.9.14) */
+enum { CL_IDLE, CL_STARTING, CL_REC, CL_LOADING, CL_PLAY, CL_SNAP, CL_RETURNING };
 static int g_mode;
 static char g_name[64], g_state_path[1200];
 static ClipFrame *g_fr; static u32 g_nfr, g_capfr;
@@ -71,9 +74,54 @@ static long g_export_drop;   /* the sound waiting in the SPU's ring as the start
 int spu_available(void), spu_take(s16 *out, int max_frames);
 static int g_export; static FILE *g_wavf; static u32 g_wav_frames; static char g_export_dir[1200]; static u32 g_export_n;
 static char g_msg[200];
+static u32 g_export_bad; static int g_wav_bad;   /* pictures / sound an export couldn't write */
+static u32 g_step_from;          /* the clip frame a step started from */
+/* The player's own save while a replay runs. A state load keeps the save as it is (state.c), so a replay runs on the
+ * player's current save; the game saving in the recording would otherwise write over it (ipc_card.c writes the file
+ * ~60 frames after the game saves). The replay's saves stay in memory (never written: g_save_dirty is held at 0) and
+ * the player's save comes back when the replay ends, however it ends (release review, v0.9.8). */
+extern u8 g_save[]; extern int g_save_dirty;
+#define CLIP_SAVE_MAX 0x100000u   /* (ipc_card.c's SAVE_MAX) */
+static u8 *g_keep_sav; static int g_keep_sav_dirty, g_keep_sav_on;
+static void save_keep(void) {
+    if (g_keep_sav_on) return;   /* (scrubbing back reloads the start: the save kept is still the player's) */
+    if (!g_keep_sav) return;   /* (clips_play refuses without it) */
+    memcpy(g_keep_sav, g_save, CLIP_SAVE_MAX); g_keep_sav_dirty = g_save_dirty; g_keep_sav_on = 1;
+}
+static void save_back(void) {
+    if (!g_keep_sav_on) return;
+    memcpy(g_save, g_keep_sav, CLIP_SAVE_MAX); g_save_dirty = g_keep_sav_dirty; g_keep_sav_on = 0;
+}
+/* the player's moment from before the replay: a state file beside the clip slot's (its own name) */
+static int g_have_return;
+static u32 g_loading_frames, g_load_tries, g_busy_wait;
+static void return_file(char *out, size_t n);
+static void drop_return(void) { if (g_have_return) { char rf[1200]; return_file(rf, sizeof rf); remove(rf); } g_have_return = 0; }
+static int copy_file(const char *from, const char *to);
+static void slot_file(char *out, size_t n);
+/* a replay ends, whatever ends it: the export's files closed; with go_back the player's moment is loaded again
+ * (clips_frame_start finishes it, the save comes back then), otherwise the player's save comes back now and the game
+ * goes on from where it is */
+static void replay_end(int go_back) {
+    g_paused = g_step = 0; g_seek = g_seek_after = -1;
+    if (g_export) export_close();
+    if (go_back && g_have_return) {
+        char rf[1200], sf[1200]; return_file(rf, sizeof rf); slot_file(sf, sizeof sf);
+        if (copy_file(rf, sf)) {
+            void state_forget_clip_slot(void); state_forget_clip_slot();
+            g_mode = CL_RETURNING; g_loading_frames = 0; g_load_tries = 0; g_busy_wait = 0;
+            state_request(2, CLIP_SLOT);
+            return;
+        }
+    }
+    g_mode = CL_IDLE;
+    drop_return();
+    save_back();
+}
 
 static int grow(void **p, u32 *cap, u32 need, size_t sz) {
     if (need <= *cap) return 1;
+    if (need > 0x40000000u) return 0;   /* (a damaged clip's counts: c would wrap and never reach need) */
     u32 c = *cap ? *cap : 1024; while (c < need) c *= 2;
     void *q = realloc(*p, (size_t)c * sz); if (!q) return 0;
     *p = q; *cap = c; return 1;
@@ -101,6 +149,10 @@ static void slot_file(char *out, size_t n) {
     int save_profile(void); int p = save_profile();
     if (p > 1) snprintf(out, n, "%sstates-%d/slot-12.phst", save_dir(), p); else snprintf(out, n, "%sstates/slot-12.phst", save_dir());
 }
+static void return_file(char *out, size_t n) {
+    int save_profile(void); int p = save_profile();
+    if (p > 1) snprintf(out, n, "%sstates-%d/clip-return.phst", save_dir(), p); else snprintf(out, n, "%sstates/clip-return.phst", save_dir());
+}
 static int copy_file(const char *from, const char *to) {
     FILE *a = fopen(from, "rb"); if (!a) return 0;
     FILE *b = fopen(to, "wb"); if (!b) { fclose(a); return 0; }
@@ -111,12 +163,11 @@ static int copy_file(const char *from, const char *to) {
 }
 /* the clip's start into slot 12 and asked for (the frame loop loads it: state.c's load lands where the start was
  * saved, in clips_frame) */
-static u32 g_loading_frames;
 static int load_start(void) {
     char to[1200]; slot_file(to, sizeof to);
     if (!copy_file(g_state_path, to)) return 0;
     void state_forget_clip_slot(void); state_forget_clip_slot();
-    g_mode = CL_LOADING; g_loading_frames = 0;
+    g_mode = CL_LOADING; g_loading_frames = 0; g_load_tries = 0; g_busy_wait = 0;
     state_request(2, CLIP_SLOT);
     return 1;
 }
@@ -130,6 +181,8 @@ static void clips_mkdir(void) {
 }
 int clips_mode(void) { return g_mode; }
 int clips_replaying(void) { return g_mode == CL_PLAY || g_mode == CL_LOADING; }
+int clips_busy_replay(void) { return g_mode == CL_PLAY || g_mode == CL_LOADING || g_mode == CL_SNAP || g_mode == CL_RETURNING; }
+int clips_export_on(void) { return g_export != 0 && clips_replaying(); }
 int clips_recording(void) { return g_mode == CL_REC || g_mode == CL_STARTING; }
 u32 clips_frame_now(void) { return g_k; }
 u32 clips_frames(void) { return g_nfr; }
@@ -143,7 +196,17 @@ int clips_record(const char *name) {
     if (!g_before_dtcm) g_before_dtcm = malloc(sizeof g_dtcm);
     if (!g_before_main || !g_before_dtcm) { snprintf(g_msg, sizeof g_msg, "out of memory"); return 0; }
     snprintf(g_name, sizeof g_name, "%s", name);
-    clip_path(name, ".phst", g_state_path, sizeof g_state_path);
+    {   /* a name already taken (two clips in the same second): -2, -3 ... (never over another clip's files) */
+        char p1[1200], p2[1200];
+        for (int i = 2; i < 100; i++) {
+            clip_path(g_name, ".phclip", p1, sizeof p1); clip_path(g_name, ".phst", p2, sizeof p2);
+            FILE *a = fopen(p1, "rb"), *b = fopen(p2, "rb"); int taken = a || b; if (a) fclose(a); if (b) fclose(b);
+            if (!taken) break;
+            if (strlen(name) + 4 >= sizeof g_name) break;
+            snprintf(g_name, sizeof g_name, "%s-%d", name, i);
+        }
+    }
+    clip_path(g_name, ".phst", g_state_path, sizeof g_state_path);
     g_nfr = g_nmic = g_npatch = g_nev = 0; g_k = 0; g_drift = -1;
     g_mode = CL_STARTING;   /* (the start is saved at the next frame's input: clips_frame) */
     return 1;
@@ -195,10 +258,13 @@ int clips_stop(void) {
         single_toast(g_msg); return ok;
     }
     if (g_mode == CL_PLAY || g_mode == CL_LOADING) {
-        g_mode = CL_IDLE; g_paused = g_step = 0; g_seek = g_seek_after = -1;
-        if (g_export) export_close();
-        snprintf(g_msg, sizeof g_msg, "Replay stopped at %.1f s", g_k / 59.8261); single_toast(g_msg); return 1;
+        snprintf(g_msg, sizeof g_msg, "Replay stopped at %.1f s", g_k / 59.8261);
+        replay_end(1);
+        if (g_mode != CL_RETURNING) single_toast(g_msg);   /* (going back: told when it lands) */
+        return 1;
     }
+    if (g_mode == CL_SNAP) { g_mode = CL_IDLE; return 1; }   /* (nothing played yet) */
+    if (g_mode == CL_RETURNING) return 1;   /* (on its way back already) */
     g_mode = CL_IDLE; return 0;
 }
 
@@ -215,7 +281,8 @@ static int read_clip(const char *name, char *why, size_t nwhy) {
     if (ok && (h.version != CLIP_VERSION || h.ai_size != sizeof(AssistInput))) { snprintf(why, nwhy, "made by another version of the game"); fclose(f); return 0; }
     if (ok) { char mine[96]; build_tag(mine, sizeof mine); h.build[sizeof h.build - 1] = 0;
               if (strcmp(h.build, mine)) { snprintf(why, nwhy, "\"%s\" was made by another build of the port (a clip plays in the build that made it)", name); fclose(f); return 0; } }
-    if (ok) ok = h.nframes <= CLIP_MAX_FRAMES && grow((void **)&g_fr, &g_capfr, h.nframes + 1, sizeof *g_fr) &&
+    if (ok) ok = h.nframes <= CLIP_MAX_FRAMES && h.settings_len <= 65536 && h.nmic <= (1u << 28) && h.nevents <= (1u << 24) &&
+                 h.patch_bytes <= 0x3FFFFFFFu && grow((void **)&g_fr, &g_capfr, h.nframes + 1, sizeof *g_fr) &&
                  grow((void **)&g_patch, &g_cappatch, h.patch_bytes + 1, 1) && grow((void **)&g_mic, &g_capmic, h.nmic + 1, sizeof *g_mic) &&
                  grow((void **)&g_ev, &g_capev, h.nevents + 1, sizeof *g_ev);
     free(g_settings); g_settings = NULL; g_settings_len = 0;
@@ -253,21 +320,43 @@ static void settings_differ(char *out, size_t n) {
 int clips_play(const char *name) {
     if (!g_before_main) g_before_main = malloc(MAIN_SIZE);
     if (!g_before_dtcm) g_before_dtcm = malloc(sizeof g_dtcm);
-    if (!g_before_main || !g_before_dtcm) { snprintf(g_msg, sizeof g_msg, "out of memory"); return 0; }
-    if (g_mode != CL_IDLE) { snprintf(g_msg, sizeof g_msg, "a clip is already %s", clips_recording() ? "recording" : "playing"); return 0; }
+    if (!g_keep_sav) g_keep_sav = malloc(CLIP_SAVE_MAX);
+    if (!g_before_main || !g_before_dtcm || !g_keep_sav) { snprintf(g_msg, sizeof g_msg, "Can't play: out of memory"); single_toast(g_msg); return 0; }
+    /* another clip picked while one plays: the player's moment and save stay kept, the new clip's start loads */
+    int switching = (g_mode == CL_PLAY || g_mode == CL_LOADING) && g_have_return && g_keep_sav_on;
+    if (g_mode != CL_IDLE && !switching) { snprintf(g_msg, sizeof g_msg, "a clip is already %s", clips_recording() ? "recording" : "playing"); return 0; }
     char why[96];
     if (!name_ok(name)) { snprintf(g_msg, sizeof g_msg, "Can't play: no clip \"%s\"", name); single_toast(g_msg); return 0; }
-    if (!read_clip(name, why, sizeof why)) { snprintf(g_msg, sizeof g_msg, "Can't play: %s", why); single_toast(g_msg); return 0; }
+    if (switching && g_export) export_close();
+    if (!read_clip(name, why, sizeof why)) {
+        snprintf(g_msg, sizeof g_msg, "Can't play: %s", why);
+        if (switching) replay_end(1);   /* (the clip that was playing is gone from memory: back to the player's moment) */
+        single_toast(g_msg); return 0;
+    }
     snprintf(g_name, sizeof g_name, "%s", name);
     clip_path(name, ".phst", g_state_path, sizeof g_state_path);
-    g_k = 0; g_micpos = 0; g_evpos = 0; g_drift = -1;
-    if (!load_start()) { snprintf(g_msg, sizeof g_msg, "Can't play: the clip's start is missing"); single_toast(g_msg); return 0; }
+    g_k = 0; g_micpos = 0; g_evpos = 0; g_drift = -1; g_paused = g_step = 0; g_seek = g_seek_after = -1;
+    if (switching) {
+        if (!load_start()) { replay_end(1); snprintf(g_msg, sizeof g_msg, "Can't play: the clip's start is missing"); single_toast(g_msg); return 0; }
+        return 1;
+    }
+    {   /* the start must be there before the player's moment is taken */
+        FILE *f = fopen(g_state_path, "rb"); if (!f) { snprintf(g_msg, sizeof g_msg, "Can't play: the clip's start is missing"); single_toast(g_msg); return 0; }
+        fclose(f);
+    }
+    g_mode = CL_SNAP; g_loading_frames = 0;   /* (clips_frame_start keeps the player's moment, then loads the start) */
     return 1;
+}
+/* quitting, restarting or importing a save during a replay: no frames are left to go back in; the player's save is
+ * put back at once (the game in memory is the clip's, but the program is about to end or start over) */
+void clips_abandon(void) {
+    if (g_mode == CL_REC || g_mode == CL_STARTING) { clips_stop(); return; }
+    if (clips_busy_replay()) { if (g_export) export_close(); g_mode = CL_IDLE; g_paused = g_step = 0; g_seek = g_seek_after = -1; drop_return(); save_back(); }
 }
 void clips_play_failed(const char *err) {
     if (g_mode != CL_LOADING) return;
-    g_export = 0;   /* (an export asked for: nothing was written yet, see export_open) */
-    g_mode = CL_IDLE; snprintf(g_msg, sizeof g_msg, "Can't play \"%s\": %s", g_name, err && *err ? err : "its start won't load"); single_toast(g_msg);
+    if (!g_wavf) g_export = 0;   /* (an export asked for and not opened yet: nothing was written, see export_open) */
+    replay_end(1); snprintf(g_msg, sizeof g_msg, "Can't play \"%s\": %s", g_name, err && *err ? err : "its start won't load"); single_toast(g_msg);
 }
 void clips_landed(void) {
     if (g_mode != CL_LOADING) { g_mode = CL_IDLE; return; }   /* (a clip's start loaded some other way: nothing to play) */
@@ -284,39 +373,84 @@ void clips_landed(void) {
 void clips_any_load(int slot) {
     if (slot == CLIP_SLOT) return;
     if (g_mode == CL_REC || g_mode == CL_STARTING) { clips_stop(); return; }
-    if (g_mode == CL_PLAY || g_mode == CL_LOADING) { g_mode = CL_IDLE; snprintf(g_msg, sizeof g_msg, "Replay ended: another state was loaded"); single_toast(g_msg); }
+    if (g_mode == CL_PLAY || g_mode == CL_LOADING || g_mode == CL_RETURNING) { replay_end(0); snprintf(g_msg, sizeof g_msg, "Replay ended: another state was loaded"); single_toast(g_msg); }
 }
 
 /* ---- each frame ---- */
 static struct { u16 keys, ext; u8 touch, tx, ty; AssistInput a; } g_in;   /* this frame's input to the button layer (recording) */
 static void finish(void) {
-    g_mode = CL_IDLE; g_paused = g_step = 0; g_seek = g_seek_after = -1;
-    if (g_export) {
-        if (g_wavf) { static s16 tail[8192 * 2]; int n = spu_take(tail, 8192); if (n > 0) { fwrite(tail, 4, (size_t)n, g_wavf); g_wav_frames += (u32)n; } }   /* (the last frames' sound, not yet taken) */
-        export_close(); snprintf(g_msg, sizeof g_msg, "Clip \"%s\" exported: %u pictures and the sound in clips/%s-export", g_name, g_export_n, g_name); single_toast(g_msg); return; }
+    int was_export = g_export != 0;
+    if (g_export && g_wavf) { static s16 tail[8192 * 2]; int n = spu_take(tail, 8192); if (n > 0) { if (fwrite(tail, 4, (size_t)n, g_wavf) != (size_t)n) g_wav_bad = 1; g_wav_frames += (u32)n; } }   /* (the last frames' sound, not yet taken) */
+    replay_end(1);
+    if (was_export) {
+        if (g_export_bad || g_wav_bad)
+            snprintf(g_msg, sizeof g_msg, "Export incomplete: %u of %u pictures%s couldn't be written (is the disk full?)",
+                     g_export_bad, g_export_n, g_wav_bad ? " and the sound" : "");
+        else snprintf(g_msg, sizeof g_msg, "Clip \"%s\" exported: %u pictures and the sound in clips/%s-export", g_name, g_export_n, g_name);
+        if (g_mode != CL_RETURNING) single_toast(g_msg);
+        return; }
     /* (the drift check is for tests, in "clip status": the first load of a run, a clip's or a save state's, leaves a
      * few of the ARM7's sound-player bytes off from the recording's while the game itself goes the same way, so a
      * player shown it would be told of a difference they can't see; see st-pending-notes) */
     snprintf(g_msg, sizeof g_msg, "Replay done (%.1f s)", g_nfr / 59.8261);
-    single_toast(g_msg);
+    if (g_mode != CL_RETURNING) single_toast(g_msg);   /* (going back: told when it lands) */
+}
+/* a load landed at clips_frame_start's state_save: the clip's start, or the player's own moment back */
+static void landed(void) {
+    if (g_mode == CL_RETURNING) {
+        g_mode = CL_IDLE; drop_return(); save_back();
+        char m[260]; snprintf(m, sizeof m, "%s%sback where you were", g_msg, g_msg[0] ? ": " : "");
+        snprintf(g_msg, sizeof g_msg, "%s", m); single_toast(g_msg);
+        return;
+    }
+    clips_landed();
 }
 /* frontend_input's end, just before the button layer: the drift check's hash; the input it is given (kept, or the
  * recording's put in) */
 /* At the start of the window's frame, right after the frame loop's state_service, where save states are made: a
  * clip's start is saved here, and a replay's load lands here (returning 1). */
 void clips_frame_start(void) {
-    if (g_mode != CL_STARTING && g_mode != CL_LOADING) return;
-    if (g_mode == CL_LOADING && ++g_loading_frames < 3) return;   /* (the frame loop loads it at its next turn) */
-    if (g_mode == CL_LOADING) { clips_play_failed(""); return; }   /* (it didn't: state.c said why) */
-    int state_save(int k, const char **err); const char *err = "";
+    if (g_keep_sav_on && (g_mode == CL_PLAY || g_mode == CL_LOADING || g_mode == CL_RETURNING)) g_save_dirty = 0;   /* (the replay's own saves: never written, see save_keep) */
+    int state_save(int k, const char **err), card_busy(void); const char *err = "";
+    if (g_mode == CL_SNAP) {   /* the player's moment, kept before the clip's start loads */
+        if (card_busy()) {   /* (the game is saving: its save is written first, then the moment is taken) */
+            if (++g_loading_frames < 300) return;
+            g_mode = CL_IDLE; snprintf(g_msg, sizeof g_msg, "Can't play: the game is saving. Try again in a moment."); single_toast(g_msg); return;
+        }
+        char sf[1200], rf[1200]; slot_file(sf, sizeof sf); return_file(rf, sizeof rf); remove(sf);
+        int r = state_save(CLIP_SLOT, &err);
+        if (r == 1) { landed(); return; }   /* (the player's moment loaded back: the replay is over) */
+        if (r < 0) { g_mode = CL_IDLE; snprintf(g_msg, sizeof g_msg, "Can't play: %s", err && *err ? err : "your moment couldn't be kept"); single_toast(g_msg); return; }
+        remove(rf);
+        if (rename(sf, rf) != 0 && !(copy_file(sf, rf) && remove(sf) == 0)) {
+            g_mode = CL_IDLE; snprintf(g_msg, sizeof g_msg, "Can't play: your moment couldn't be kept"); single_toast(g_msg); return;
+        }
+        g_have_return = 1;
+        save_keep();
+        if (!load_start()) { g_mode = CL_IDLE; drop_return(); save_back(); snprintf(g_msg, sizeof g_msg, "Can't play: the clip's start is missing"); single_toast(g_msg); }
+        return;
+    }
+    if (g_mode != CL_STARTING && g_mode != CL_LOADING && g_mode != CL_RETURNING) return;
+    if ((g_mode == CL_LOADING || g_mode == CL_RETURNING) && ++g_loading_frames < 3) return;   /* (the frame loop loads it at its next turn) */
+    if (g_mode == CL_LOADING || g_mode == CL_RETURNING) {
+        /* it didn't load: the replay's game was saving (state.c refuses then; its saves are never written, so the
+         * flag is cleared above and the load asked again), or state.c said why */
+        if (card_busy() && g_busy_wait++ < 600) { g_loading_frames = 0; return; }   /* (mid-write: asked again once it's done) */
+        if (++g_load_tries < 20) { g_loading_frames = 0; state_request(2, CLIP_SLOT); return; }
+        if (g_mode == CL_LOADING) { clips_play_failed(""); return; }
+        g_mode = CL_IDLE; drop_return(); save_back();
+        snprintf(g_msg, sizeof g_msg, "Couldn't go back to where you were: the game goes on from the clip's end"); single_toast(g_msg);
+        return;
+    }
+    if (g_mode == CL_STARTING) { char sf[1200]; slot_file(sf, sizeof sf); remove(sf); }   /* (a replay leaves its start there: a failed write mustn't hand it on) */
     int r = state_save(CLIP_SLOT, &err);
-    if (r == 1) clips_landed();
+    if (r == 1) landed();
     else clips_started(r == 0, err);
 }
 void clips_frame(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     if (g_mode == CL_STARTING || g_mode == CL_LOADING) return;
     if (g_mode == CL_PLAY && g_k >= g_nfr) { finish(); return; }   /* (the game goes on, the player's again) */
-    if (g_mode == CL_PLAY && g_seek >= 0 && (long)g_k >= g_seek) { g_seek = -1; g_paused = 1; }
+    if (g_mode == CL_PLAY && g_seek >= 0 && (long)g_k + 1 >= g_seek) { g_seek = -1; g_paused = 1; }   /* (this frame runs: paused after it, g_k = the target) */
     if (g_mode != CL_REC && g_mode != CL_PLAY) return;
     g_hash_now = ram_hash();
     if (g_mode == CL_REC) {
@@ -400,11 +534,13 @@ int clips_assist(int phase, u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     ClipFrame *f = &g_fr[g_k];
     revert_area(g_before_main, g_main, MAIN_SIZE);
     revert_area(g_before_dtcm, g_dtcm, sizeof g_dtcm);
-    for (u32 o = f->patch_off; o + 6 <= f->patch_off + f->patch_len; ) {
+    u32 pend = f->patch_off + f->patch_len;   /* (read_clip checked it against the patch bytes) */
+    for (u32 o = f->patch_off; o + 6 <= pend; ) {
         u32 a; u16 l; memcpy(&a, g_patch + o, 4); memcpy(&l, g_patch + o + 4, 2);
+        if (l > pend - o - 6) break;   /* (a damaged record) */
         const u8 *p = g_patch + o + 6;
-        if (a >= 0x02000000u && a + l <= 0x02000000u + MAIN_SIZE) memcpy(g_main + (a - 0x02000000u), p, l);
-        else if (a >= g_dtcm_base && a + l <= g_dtcm_base + sizeof g_dtcm) memcpy(g_dtcm + (a - g_dtcm_base), p, l);
+        if (a >= 0x02000000u && a - 0x02000000u <= MAIN_SIZE - l) memcpy(g_main + (a - 0x02000000u), p, l);
+        else if (a >= g_dtcm_base && a - g_dtcm_base <= sizeof g_dtcm - l) memcpy(g_dtcm + (a - g_dtcm_base), p, l);
         o += 6u + l;
     }
     *keys = f->keys; *ext = f->ext; *touch = f->touch; *tx = f->tx; *ty = f->ty; g_assist_mic = f->mic;
@@ -437,8 +573,8 @@ int clips_mic(int *have, int *v) {
 
 int clips_paused(void) { return g_paused && g_mode == CL_PLAY; }
 void clips_set_paused(int on) { g_paused = on && g_mode == CL_PLAY; g_step = 0; }
-void clips_step(void) { if (g_mode == CL_PLAY) { g_paused = 0; g_step = 1; } }
-int clips_step_done(void) { if (g_step == 2) { g_step = 0; return 1; } if (g_step == 1) g_step = 2; return 0; }
+void clips_step(void) { if (g_mode == CL_PLAY) { g_paused = 0; g_step = 1; g_step_from = g_k; } }
+int clips_step_done(void) { if (g_step && g_k > g_step_from) { g_step = 0; return 1; } return 0; }   /* (one frame run since the step) */
 
 /* ---- scrubbing ---- */
 int clips_fast(void) { return (g_mode == CL_PLAY || g_mode == CL_LOADING) && (g_seek >= 0 || g_seek_after >= 0 || g_export); }
@@ -449,7 +585,8 @@ void clips_seek(long to) {
     if (to < 0) to = 0;
     if (to > (long)g_nfr - 1) to = (long)g_nfr - 1;
     g_paused = 0; g_step = 0;
-    if (to >= (long)g_k) { g_seek = to; return; }
+    if (to == (long)g_k) { g_paused = 1; return; }   /* (already there) */
+    if (to > (long)g_k) { g_seek = to; return; }
     g_seek = -1; g_seek_after = to;
     g_k = 0; g_micpos = 0; g_evpos = 0;
     if (!load_start()) { g_seek_after = -1; finish(); }
@@ -465,7 +602,7 @@ static void wav_head(FILE *f, u32 frames) {
     fwrite("data", 1, 4, f); fwrite(&bytes, 4, 1, f);
 }
 static void export_close(void) {
-    if (g_wavf) { wav_head(g_wavf, g_wav_frames); fclose(g_wavf); g_wavf = NULL; }
+    if (g_wavf) { wav_head(g_wavf, g_wav_frames); if (ferror(g_wavf)) g_wav_bad = 1; if (fclose(g_wavf) != 0) g_wav_bad = 1; g_wavf = NULL; }
     g_export = 0;
 }
 static void export_open(void) {
@@ -476,7 +613,7 @@ static void export_open(void) {
     mkdir(g_export_dir, 0755);
 #endif
     char p[1300]; snprintf(p, sizeof p, "%s/sound.wav", g_export_dir);
-    g_wavf = fopen(p, "wb"); g_wav_frames = 0; g_export_n = 0;
+    g_wavf = fopen(p, "wb"); g_wav_frames = 0; g_export_n = 0; g_export_bad = 0; g_wav_bad = !g_wavf;
     if (g_wavf) wav_head(g_wavf, 0);
     g_export = 1;
 }
@@ -490,14 +627,16 @@ int clips_exporting(void) { return g_export && g_mode == CL_PLAY && g_k > 0; }  
 void clips_audio(const s16 *buf, int n) {
     if (g_export != 1 || g_mode != CL_PLAY || !g_wavf || n <= 0) return;   /* (from the start: frame 0's sound too) */
     if (g_export_drop > 0) { long d = g_export_drop < n ? g_export_drop : n; g_export_drop -= d; buf += 2 * d; n -= (int)d; if (n <= 0) return; }
-    fwrite(buf, 4, (size_t)n, g_wavf); g_wav_frames += (u32)n;
+    if (fwrite(buf, 4, (size_t)n, g_wavf) != (size_t)n) g_wav_bad = 1;
+    g_wav_frames += (u32)n;
 }
 /* the next picture's file (the frontend writes it after showing it) */
 const char *clips_export_next(void) {
     static char p[1400];
-    snprintf(p, sizeof p, "%s/picture_%05u.png", g_export_dir, g_export_n++);
+    snprintf(p, sizeof p, "%s/picture_%06u.png", g_export_dir, g_export_n++);   /* (six digits: up to 108,000 frames sort by name) */
     return p;
 }
+void clips_export_failed(void) { g_export_bad++; }   /* (the frontend couldn't read or write a picture) */
 
 /* ---- the menu's list (Settings > Game) ---- */
 #include <dirent.h>
@@ -542,7 +681,7 @@ void clips_toggle_record(void) {
 }
 /* the harness: "clip ..." */
 int clips_status(char *out, int n) {
-    static const char *const k_m[] = {"idle", "starting", "recording", "loading", "playing"};
+    static const char *const k_m[] = {"idle", "starting", "recording", "loading", "playing", "keeping your moment", "going back"};
     return snprintf(out, (size_t)n, "%s \"%s\" frame %u of %u patch %u events %u mic %u drift %ld", k_m[g_mode], g_name, g_k, g_nfr, g_npatch, g_nev, g_nmic, g_drift);
 }
 const char *clips_message(void) { return g_msg; }

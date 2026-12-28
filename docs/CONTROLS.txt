@@ -439,12 +439,16 @@ Ctrl+F12  record a clip / stop recording (Settings > Game: play, export)
 Clips (Settings > Game)
 Record a clip (or Ctrl+F12) starts one; Enter there, or Ctrl+F12, stops it.
 Clip picks one, Play shows it, Export writes its pictures (PNG) and sound (WAV)
-to clips/NAME-export, Delete (Enter twice) removes it. A clip plays only in
-the version that made it. While one plays:
-  Start / Enter / Space   pause or play
-  R / . (paused)          a frame on        L / , (paused)   a frame back
-  [ ] or D-pad left/right a second back / on
-  Select / Backspace / Esc  stop
+to clips/NAME-export, Delete (Enter twice) removes it. When a replay or an
+export ends, or is stopped, the game goes back to where you were when you
+pressed Play (your save file is never touched by a replay). A clip plays only
+in the same program and version that made it. While one plays:
+  Start (pad Start)              pause or play (Enter / Space too while paused)
+  . or R (pad RB), paused        a frame on
+  , (pad LB), paused             a frame back
+  [ ] (pad D-pad left/right)     a second back / on, paused
+  Select (pad Back)              stop (Backspace / Esc too while paused)
+  While an export runs only Select stops it; other keys are ignored.
 Widescreen (16:9 default / 21:9 / off (DS 4:3) / 16:10) is on the settings menu's
       Display page. The 3D view is rendered wider than the DS screen. Hearts,
       rupees, the Menu button and the menu bar move out to the new edges (and

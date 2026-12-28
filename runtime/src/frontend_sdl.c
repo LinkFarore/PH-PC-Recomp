@@ -152,7 +152,11 @@ static int g_headless;
  * next frame, which then exits; the save file is written at exit as always */
 static int g_quitting;
 static void quit_game(void) {
-    void state_request(int op, int k);
+    void state_request(int op, int k); int clips_recording(void), clips_busy_replay(void), clips_stop(void); void clips_abandon(void);
+    if (clips_recording()) clips_stop();   /* (a clip being recorded is kept) */
+    /* during a replay the game in memory is the clip's: the player's save is put back and the program ends here (the
+     * moment kept as "continue where you quit" stays the one from before) */
+    if (clips_busy_replay()) { clips_abandon(); exit(0); }
     if (g_quitting++) exit(0);   /* asked twice: just go */
     state_request(3, 0);
 }
@@ -669,7 +673,7 @@ void frontend_state_loaded(int slot) {
      * speed, 3D resolution ...): a loaded state brought back the old values */
     if (!g_headless) settings_apply();
     char msg[64]; snprintf(msg, sizeof msg, "State %d loaded", slot + 1);
-    single_toast(msg);
+    if (slot != 11) single_toast(msg);   /* (11: a clip's start, or the player's moment after a replay; clips.c says what happened) */
     if (g_audio) SDL_ClearQueuedAudio(g_audio);
     g_next_tick = SDL_GetPerformanceCounter();
 }
@@ -844,6 +848,7 @@ static void clip_pause_loop(void) {
     void single_toast(const char *msg); single_toast("Paused: Start plays, R / . a frame on, L / , a frame back, [ ] a second; Select stops");
     static long maxms = -1; if (maxms < 0) { const char *e = getenv("PH_CLIPPAUSEMS"); maxms = e ? atol(e) : 0; }   /* (tests: a pause ends by itself) */
     u32 t_paused = SDL_GetTicks();
+    LOG(0, "clips: paused at clip frame %u\n", clips_frame_now());
     while (clips_paused() && clips_replaying()) {
         if (maxms > 0 && (long)(SDL_GetTicks() - t_paused) > maxms) { clips_set_paused(0); break; }
         SDL_Event ev;
@@ -886,6 +891,7 @@ static void clip_replay_keys(u16 keys) {
     static u16 was = 0x3FF;
     u16 down = (u16)(was & ~keys); was = keys;   /* (DS keys: 0 = held) */
     if (clips_step_done()) clips_set_paused(1);
+    { int clips_export_on(void); if (clips_export_on()) { if (down & 0x4) clips_stop(); return; } }   /* (an export runs through: only Select stops it) */
     if (down & 0x8) clips_set_paused(!clips_paused());   /* Start */
     else if (down & 0x4) { clips_stop(); return; }       /* Select */
     if (clips_paused()) clip_pause_loop();
@@ -1306,7 +1312,8 @@ drawn:
     if (clips_exporting()) {   /* a clip's export: each picture shown, as a file */
         const char *clips_export_next(void); int write_png(const char *p, const u32 *argb, int w, int h);
         int ow, oh; out_size(&ow, &oh); u32 *buf = malloc((size_t)ow * oh * 4);
-        if (buf && frame_read(buf, ow, oh)) write_png(clips_export_next(), buf, ow, oh);
+        void clips_export_failed(void);
+        if (!(buf && frame_read(buf, ow, oh) && write_png(clips_export_next(), buf, ow, oh) == 0)) clips_export_failed();
         free(buf);
     }
     frame_show();

@@ -1,14 +1,16 @@
 # Changelog
 
-## 0.9.14 (in progress)
+## 0.9.14
 
 **Added**
 - **Clips: record a stretch of play and watch it again** (built with the Spirit Tracks port). Settings > Game > Record
   a clip (or Ctrl+F12) starts one, and Enter there (or Ctrl+F12 again) stops it; clips are kept in the clips folder
-  beside your save. Play shows the clip exactly as it happened, at any window size and with any look settings. While it
-  plays, Start / Enter pauses; paused, R or . steps a frame, L or , steps a frame back, [ and ] (or the D-pad) jump a
-  second; Select / Backspace stops. Export writes every picture as a PNG at the window's size and the sound as a WAV
-  into clips/NAME-export. A clip plays only in the version that made it. Save states from 0.9.12 and 0.9.13 still load.
+  beside your save. Play shows the clip exactly as it happened, at any window size and with any look settings, and when
+  it ends (or you stop it) the game goes back to where you were when you pressed Play; your save file is never touched
+  by a replay. While it plays, Start pauses; paused, . or R (or RB) steps a frame, , (or LB) steps a frame back, [ and ]
+  (or the D-pad's left and right) jump a second; Select (or Backspace / Esc while paused) stops. Export writes every
+  picture as a PNG at the window's size and the sound as a WAV into clips/NAME-export, then also goes back. A clip plays
+  only in the same program and version that made it (the Windows and Linux programs and each release have their own).
 
 **Fixed**
 - **The fog into the Northwestern Sea sent the ship back to the start even on the right route** (issue #8) when
@@ -16,6 +18,8 @@
   sped-up ship failed that check at the fog's end every time. The ship now sails at the normal speed in that foggy
   strip on the Northwestern Sea's west side, and at your chosen speed everywhere else. Following Romanos's route on the
   chart or steering it with the stick both get through.
+
+Save states from 0.9.12 and 0.9.13 load in 0.9.14.
 
 ## 0.9.13
 

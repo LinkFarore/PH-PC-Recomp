@@ -1397,6 +1397,18 @@ differs is reported as drift. A clip's start is made inside movable code, so a c
 it (checked before loading). In `state.c` only the slot array, the slot bound and a function at the file's very end
 changed: states return into the code before `capture`, so nothing there may move (states from 0.9.12 and 0.9.13 load).
 
+**Going back after a replay** (PH 0.9.14 release review): Play first keeps the player's own moment the same way a
+clip's start is kept (CL_SNAP: a state saved at `clips_frame_start` once the card is idle, moved to
+`states/clip-return.phst`), then loads the clip's start. However the replay ends (its last frame, Select / Stop, an
+export done, a clip that won't load) the moment is copied back into the clip slot and loaded (CL_RETURNING); it lands at
+the CL_SNAP `state_save` and the player's save comes back then, so nothing the clip's game did (its saves, half-written
+card data) carries on. A load refused because the replay's game was saving is asked again (up to 20 times). Another clip
+picked while one plays keeps the same return moment. Quitting, restarting the program or importing a save during a
+replay puts the player's save back at once (`clips_abandon`; quitting then leaves "continue where you quit" as it was).
+Other fixes from that review: the load toast is not shown for slot 12; while exporting only Select is taken; a second
+clip in the same second gets "-2"; the WAV's close is checked. (`state.c` is untouched: old states' stacks return
+into its code, so even `state_service` must not move; a replay's in-game saves still drop the resume state there.)
+
 Pause, step and seek (forward runs fast; back reloads the start) and export (a PNG per shown picture, `sound.wav` at
 32728 Hz) as in Spirit Tracks. Harness: `clip record NAME | stop | play NAME | seek F | pause 0/1 | export NAME |
 status` (`PH_STATEFILES=1`; `PH_CLIPPAUSEMS` ends a pause by itself, since the pause loop doesn't read harness

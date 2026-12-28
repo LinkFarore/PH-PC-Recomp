@@ -607,7 +607,7 @@ static void menu_rows(MenuView *v) {
                 const char *nm = g_clip_names[g_clip_pick]; if (!strncmp(nm, "clip_", 5)) nm += 5;
                 snprintf(cv, sizeof cv, "%s, %.0f s", nm, g_clip_frames[g_clip_pick] / 59.8261);
                 ROW(R_CLIPSEL, "Clip", "Left / right choose a clip.", 1, "%s", cv);
-                ROW(R_CLIPPLAY, "Play clip", "Plays the clip from its start. Start pauses; then R / . steps a frame on, L / , a frame back, [ and ] a second; Select stops.", 0, "%s", "");
+                ROW(R_CLIPPLAY, "Play clip", "Plays the clip from its start; when it ends you are back where you were. Start pauses; then . / RB steps a frame on, , / LB a frame back, [ and ] a second; Select stops.", 0, "%s", "");
                 ROW(R_CLIPEXP, "Export clip", "Writes every picture (PNG, the window's size) and the sound (WAV) into clips/NAME-export next to your save, at full speed. Any video editor can join them.", 0, "%s", "");
                 ROW(R_CLIPDEL, "Delete clip", "Removes the clip (its exported pictures stay).", 0, "%s", g_clip_del ? "Enter again to delete" : "");
             }
@@ -792,8 +792,8 @@ static int menu_change(MenuView *v, int dir) {
         if (clips_replaying()) return ACT_NONE;
         return clips_record_now() ? ACT_RESUME : ACT_NONE;
     case R_CLIPSEL: if (g_nclips) g_clip_pick = (g_clip_pick + step + g_nclips) % g_nclips; g_clip_del = 0; return ACT_NONE;
-    case R_CLIPPLAY: if (dir || !g_nclips || clips_recording()) return ACT_NONE; if (clips_replaying()) clips_stop(); return clips_play(g_clip_names[g_clip_pick]) ? ACT_RESUME : ACT_NONE;
-    case R_CLIPEXP: if (dir || !g_nclips || clips_recording()) return ACT_NONE; if (clips_replaying()) clips_stop(); return clips_export(g_clip_names[g_clip_pick]) ? ACT_RESUME : ACT_NONE;
+    case R_CLIPPLAY: if (dir || !g_nclips || clips_recording()) return ACT_NONE; return clips_play(g_clip_names[g_clip_pick]) ? ACT_RESUME : ACT_NONE;   /* (one playing: the other takes its place) */
+    case R_CLIPEXP: if (dir || !g_nclips || clips_recording()) return ACT_NONE; return clips_export(g_clip_names[g_clip_pick]) ? ACT_RESUME : ACT_NONE;
     case R_CLIPDEL: if (dir || !g_nclips) return ACT_NONE;
         if (!g_clip_del) { g_clip_del = 1; return ACT_NONE; }
         g_clip_del = 0; clips_delete(g_clip_names[g_clip_pick]); return ACT_NONE;
@@ -819,6 +819,7 @@ static int menu_change(MenuView *v, int dir) {
 #endif
             return ACT_NONE;
         }
+        { void clips_abandon(void); clips_abandon(); }   /* (a replay's saves are in memory: the player's own is what's kept as the backup) */
         int ok = save_import(path, m, sizeof m);
         single_toast(m);
         if (ok) { void program_restart(void), state_forget_resume(void); state_forget_resume(); program_restart(); }

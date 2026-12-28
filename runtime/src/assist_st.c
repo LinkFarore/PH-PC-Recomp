@@ -225,7 +225,37 @@ static int flute_on_pipe(int *off, int *mid3) {
     *off = 128 - mid[sel];
     return sel;
 }
-int assist_st_flute(int *sel, int *blowing) { if (!fon) return 0; *sel = g_fl_sel; *blowing = g_fl_blow; return 1; }
+/* The flute's pipes on the touch screen: six sprites of one picture along an arc (palette 14; Carben's duet: tile 24, x
+ * -15..169 37 apart, y 40..107; they slide along it). After a duet the game keeps the flute's mode (UI 9) through the scene that follows, the pipes gone:
+ * the key row showed over that whole scene (nightly 13/14, Steem's and Carben's duets). The row shows only with the pipes. */
+static int flute_pipes_shown(void) {
+    static u64 at = ~0ull; static int was;
+    if (at == g_frames) return was;
+    at = g_frames;
+    was = 0;
+    for (int e = 0; e < 2 && !was; e++) {   /* (either engine: which one draws the touch screen changes with the scene) */
+    int n = 0, px[128], py[128], pt[128];
+    for (int i = 0; i < 128; i++) {
+        const u8 *o = &g_oam[(e ? 0x400 : 0) + i * 8];
+        if ((o[1] & 3) == 2 || (o[5] >> 4) != 14) continue;
+        int x = (o[2] | o[3] << 8) & 0x1FF, y = o[0];
+        if (x >= 256) x -= 512; if (y >= 192) y -= 256;
+        px[n] = x; py[n] = y; pt[n] = (o[4] | o[5] << 8) & 0x3FF; n++;
+    }
+    for (int i = 0; i < n && !was; i++) {   /* (the pipes lie along an arc: one picture, x 37 apart, each at its own height) */
+        int k = 0, x0 = 999, x1 = -999;
+        for (int j = 0; j < n; j++) {
+            if (pt[j] != pt[i]) continue;
+            int dup = 0; for (int m = 0; m < j; m++) if (pt[m] == pt[i] && py[m] == py[j]) dup = 1;
+            if (dup) continue;
+            k++; if (px[j] < x0) x0 = px[j]; if (px[j] > x1) x1 = px[j];
+        }
+        if (k >= 5 && x1 - x0 >= 100) was = 1;
+    }
+    }
+    return was;
+}
+int assist_st_flute(int *sel, int *blowing) { if (!fon || !flute_pipes_shown()) return 0; *sel = g_fl_sel; *blowing = g_fl_blow; return 1; }
 static int g_touch_e_force = -1;   /* (find_targets: the engine whose buttons are read, when the other shows a captured picture) */
 static int touch_engine(void) { return g_touch_e_force >= 0 ? g_touch_e_force : gpu_a_on_top() ? 1 : 0; }   /* the engine drawing the touch screen */
 /* A message box on the touch screen (the Lokomo duets' lessons; nightly 7): the game's message window in sprites, as its
@@ -698,7 +728,17 @@ static void item_row(void) {
         if (g_tg[i].y0 >= 118 && g_tg[i].y0 <= 148 && h <= 36 && g_tg[i].y1 <= 166) {
             if (g_tg[i].y0 < y0) y0 = g_tg[i].y0; if (g_tg[i].y1 > y1) y1 = g_tg[i].y1; }
     }
+    /* (nightly 13: on a later save, htw 10-1 with nine items held, nothing small was found in the band: the row came as one
+     * 248 x 59 target over the strip and the buttons under it, so neither the stick nor Action could pick an item and the
+     * Spirit Flute at the row's end was out of reach. Then the band is that target's top 30 rows, the strip's icon height
+     * on the saves where the row splits: 131-161) */
+    int wide = -1;
+    if (y1 < 0)
+        for (int i = 0; i < g_ntg; i++)
+            if (g_tg[i].y0 >= 118 && g_tg[i].y0 <= 148 && g_tg[i].x1 - g_tg[i].x0 >= 150 && g_tg[i].y1 - g_tg[i].y0 > 36) {
+                wide = i; y0 = g_tg[i].y0; y1 = y0 + 30; break; }
     if (y1 < 0 || y1 - y0 < 14) return;
+    if (wide >= 0) g_tg[wide] = g_tg[--g_ntg];   /* (dropped: the band's items replace it, the buttons below are their own) */
     /* the strip's hue: the commonest family in the band */
     int hist[13] = {0};
     for (int y = y0; y < y1; y += 2) for (int x = 0; x < 256; x += 2) hist[hue_of(img[y * 256 + x])]++;
@@ -720,7 +760,17 @@ static void item_row(void) {
     for (int x = 0; x < 256;) {
         if (col[x] < thr) { x++; continue; }
         int x0 = x; while (x < 256 && col[x] >= thr / 2) x++;
-        if (x - x0 >= 8 && g_ntg < MAX_TG) g_tg[g_ntg++] = (Rect){(s16)(x0 - 1), (s16)y0, (s16)(x + 1), (s16)y1};
+        /* (nightly 13: the chosen item's white ring can touch its neighbours, htw 20-1: bombs, Sand Wand and flute came as one
+         * 85 px item. An item is at most ~32 px, so a longer run is cut at its thinnest column, again until each piece fits) */
+        int cut[16], nc = 0, a0 = x0;
+        while (x - a0 > 38 && nc < 15) {
+            int best = -1; for (int k = a0 + 12; k <= a0 + 36 && k < x - 12; k++) if (best < 0 || col[k] < col[best]) best = k;
+            if (best < 0) break;
+            cut[nc++] = best; a0 = best + 1;
+        }
+        cut[nc] = x;
+        for (int c = 0, s0 = x0; c <= nc; s0 = cut[c] + 1, c++)
+            if (cut[c] - s0 >= 8 && g_ntg < MAX_TG) g_tg[g_ntg++] = (Rect){(s16)(s0 - 1), (s16)y0, (s16)(cut[c] + 1), (s16)y1};
     }
 }
 
@@ -2669,8 +2719,10 @@ void assist_st_apply(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {   /* (
     assist_st_apply_live(keys, ext, touch, tx, ty);
     clips_assist(1, keys, ext, touch, tx, ty);
 }
+static void shop_prices_away(void);
 static void assist_st_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *ty) {
     st_sun_reach();
+    shop_prices_away();
     { extern int g_text_speed, g_text_speed_pick; g_text_speed = g_text_speed_pick; }   /* (the menu's text speed; PH's
                                                                                 * page-start pause is in assist.c) */
     {   /* sprites the port hides this frame: Zelda's remark box once the port shows her line (assist.c) */
@@ -2945,7 +2997,18 @@ static void assist_st_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *
                 same = m3 == last_m3 ? same + 1 : 0; last_m3 = m3;
                 /* (the row eases to the pen and swings past it before it settles, moving every other frame: only a row that has
                  * stood for a while, under a pen that has stood longer, is measured) */
-                if (same >= 6 && pen_still >= 24) { int g = m3 - (int)lrintf(fx); if (abs(g) < 60) grab = g; }
+                if (same >= 6 && pen_still >= 24) { int g = m3 - (int)lrintf(fx); if (abs(g) < 200) grab = g; }
+                /* A pen too far from the row to bring the chosen pipe under the line (nightly 14, Rael's duet): each of the
+                 * Lokomo's turns puts the row back at rest while the pen stays down, and a pen left at the far right by a
+                 * last note on LB then held the row 89 px from it; the first pipes were out of the pen's reach (the pen can
+                 * only go to x 253), so a song starting on LB failed every turn. The pen is lifted and put down again
+                 * where the row stands (as when the flute comes up), which gives the row a reach to every pipe again. */
+                float need = (float)(K_FL_X0 - 37 * g_fl_sel - grab);
+                if ((need > 253 || need < 2) && same >= 2 && g_nscript == 0) {
+                    int nx = m3 + 14; if (nx < 2) nx = 2; if (nx > 253) nx = 253;
+                    script_clear(); push(0, 0, 0, 2); push(1, nx, 120, 2);
+                    fx = (float)nx; grab = m3 - nx; pen_still = 0; same = 0;
+                }
             }
             if (on >= 0) ok_seen = on == g_fl_sel && abs(fo) <= 8;
             { static int lg = -1; if (lg < 0) lg = getenv("PH_FLLOG") != NULL;
@@ -3372,6 +3435,7 @@ void assist_st_state_loaded(void) {
     g_focus = -1; g_focus_ok = 0; g_ntg = 0; g_nav = 0;
     memset(&g_st_tgt, 0, sizeof g_st_tgt); g_st_tgt_frames = 0;
     g_walk_frames = 0; g_walk_last = 0; g_act.on = 0; g_msg_box = 0; g_nchoice = 0; g_sheet_pal = -1; g_typen = 0;
+    void assist_st_shop_prices_forget(void); assist_st_shop_prices_forget();
 }
 
 
@@ -3390,7 +3454,12 @@ void assist_st_state_loaded(void) {
  *    the board had called the inner function, so at Beedle's it showed 300 where the game said and took 150;
  *  - the wallet: the item manager's Rupees (+0x10).
  * The game still runs the shop: picking, Buy and Quit are its own touches on its own buttons. */
-static struct { u32 actor; int id, price; } g_spr[16]; static int g_nspr;
+static struct { u32 actor; int id, price; u64 at; } g_spr[16]; static int g_nspr;
+/* the prices are the game's for this visit: forgotten away from the counter and after a state load (Beedle's discount
+ * grows with his club level, and a later visit's wares can sit at the same addresses), and asked again now and then
+ * while he speaks (a level gained at the counter) */
+static void shop_prices_away(void) { if (gs_ui_mode() != 16) g_nspr = 0; }
+void assist_st_shop_prices_forget(void) { g_nspr = 0; }
 static int shop_price_of(u32 a, int id) { for (int i = 0; i < g_nspr; i++) if (g_spr[i].actor == a && g_spr[i].id == id) return g_spr[i].price; return -1; }
 void assist_st_shop_ctx(Cpu *c) {   /* (from the game's context) */
     if (g_game_ph || gs_mode() != GS_ADVENTURE || gs_ui_mode() != 16) return;
@@ -3402,16 +3471,18 @@ void assist_st_shop_ctx(Cpu *c) {   /* (from the game's context) */
     for (u32 q = t; in_ram(q) && q < e && q < t + 4096; q += 4) {   /* (every ware on the counter, seen or not) */
         u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x90) : 0;
         if (!in_ram(pr) || rd32(pr + 0x20) != FCC('S','H','I','T')) continue;
-        int id = (int)rd32(a + 0xE4);
-        if (shop_price_of(a, id) >= 0) continue;
+        int id = (int)rd32(a + 0xE4), k = -1;
+        for (int i = 0; i < g_nspr; i++) if (g_spr[i].actor == a && g_spr[i].id == id) k = i;
+        if (k >= 0 && g_frames - g_spr[k].at < 30) continue;
         u32 save[16]; memcpy(save, c->r, sizeof save);
         c->r[13] = (c->r[13] - 0x40) & ~7u; c->r[0] = a;
         rt_call(c, fn);
         int price = (int)c->r[0];
         memcpy(c->r, save, sizeof save);
         if (price < 0 || price > 100000) continue;
+        if (k >= 0) { g_spr[k].price = price; g_spr[k].at = g_frames; continue; }
         if (g_nspr == 16) { memmove(g_spr, g_spr + 1, sizeof g_spr[0] * 15); g_nspr = 15; }
-        g_spr[g_nspr].actor = a; g_spr[g_nspr].id = id; g_spr[g_nspr].price = price; g_nspr++;
+        g_spr[g_nspr].actor = a; g_spr[g_nspr].id = id; g_spr[g_nspr].price = price; g_spr[g_nspr].at = g_frames; g_nspr++;
     }
 }
 /* the item's model: the game's own table of item-get models (one FourCC per ItemId) */
