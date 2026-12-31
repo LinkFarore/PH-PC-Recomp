@@ -310,7 +310,7 @@ void selftest_setup(char *save, size_t n) {
     FILE *in = save && save[0] ? fopen(save, "rb") : NULL, *out = fopen(copy, "wb");
     g_have_save = 0;
     if (in && out) {
-        static unsigned char b[1 << 20]; size_t k = fread(b, 1, sizeof b, in);
+        static unsigned char b[(1 << 20) + 0x10000]; size_t k = fread(b, 1, sizeof b, in);   /* (a 1 MiB save in a .duc is 500 bytes more: the whole file, as ipc_card.c reads it) */
         fwrite(b, 1, k, out);
         for (size_t i = 0; i < k; i++) if (b[i] != 0xFF && b[i] != 0) { g_have_save = 1; break; }
     }

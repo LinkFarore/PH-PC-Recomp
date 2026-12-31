@@ -1,12 +1,14 @@
 # Changelog
 
-## 0.9.15 (in progress)
+## 0.9.15
 
 **Fixed**
 - **The Grappling Hook aimed with the item button now hooks moving creatures.** Its target stayed where the creature was
   when you started aiming, and the hook flew to the floor a little short of it, so a Stag Beetle's mask (Temple of Ice)
   wouldn't come off. The target now follows the creature and the hook goes for its body, as a tap does on the DS (the
   mask still only comes off from the front, as on the DS). Moving the target with the stick works as before.
+
+Save states from 0.9.12, 0.9.13 and 0.9.14 load in 0.9.15.
 
 ## 0.9.14
 

@@ -52,6 +52,14 @@ static int st_cam_read(float *c, float *p) {
     for (int i = 0; i < 16; i++) p[i] = q12(rd32(ST_G3DGLB + 0x08 + 4 * i));
     return !(fabsf(c[0] - 1) < 0.01f && fabsf(c[4] - 1) < 0.01f && fabsf(c[8] - 1) < 0.01f && fabsf(c[9]) + fabsf(c[10]) + fabsf(c[11]) < 0.01f);
 }
+/* The touch screen's projection where the 3D is on both screens with one camera split in two (Byrne's arena at the Tower's
+ * top, b_deago: the game draws the two halves on alternate frames through the same camera, the upper one with its
+ * projection shifted off its middle, +0x08's [9] 2.2, the lower one centred and otherwise the same; measured 2026-12-30,
+ * the frames alternate with POWCNT1's swap bit). A point put on the touch screen through the upper half's projection
+ * lands ~210 px low, so a target was off the screen or aimed wrong whenever that one had been read (Zelda's line to
+ * Byrne's gauntlet missed on every other frame, and in her view it was never offered). For the touch screen the shift is
+ * taken out: the lower half's own projection */
+static int cam_offcentre(const float *p) { return fabsf(p[8]) > 0.01f || fabsf(p[9]) > 0.01f; }
 static int g_cam_seen, g_cam_tries;
 static void st_cam_note(void) { float c[12], p[16]; g_cam_tries++; if (st_cam_read(c, p)) { g_cam_seen++; memcpy(g_cam_c, c, sizeof c); memcpy(g_cam_p, p, sizeof p); g_cam_have = 1; g_cam_at = g_frames; } }
 /* After a state load the game's control can see the identity too, in every frame of a room (the Tower: measured, 0 of
@@ -89,6 +97,7 @@ static int st_project(float wx, float wy, float wz, float *sx, float *sy) {
      * far off the screen: then the last real camera is used) */
     float c[12], p[16];
     if (!st_camera(c, p)) return 0;
+    if (cam_offcentre(p)) p[8] = p[9] = 0;
     float v[3], cl[4];
     for (int j = 0; j < 3; j++) v[j] = wx * c[j] + wy * c[3 + j] + wz * c[6 + j] + c[9 + j];
     for (int j = 0; j < 4; j++) cl[j] = v[0] * p[j] + v[1] * p[4 + j] + v[2] * p[8 + j] + p[12 + j];
@@ -2013,12 +2022,17 @@ int assist_st_prompt(float *x, float *y, const char **verb) {
  * Where she is: the land player record (027E0478) +0x328, PlayerActorBase +0 position. That she is in a
  * Phantom: the round icon is up (the record exists all through the tower). */
 #define ST_LAND 0x027E0478u
-static struct { int hold, on_her, cool, mode, halt, called, gone, steps, warp, lwait; u32 path, kind; Rect view, call; int has_view, has_call; } g_zl;
+static struct { int hold, on_her, cool, mode, halt, called, gone, steps, warp, lwait, keep; u32 path, kind; Rect view, call; int has_view, has_call; } g_zl;
 static struct { int push; float dx, dz, t; } g_zd;   /* (the stick for her, for the step: world direction, tilt) */
 int g_zelda_drawn;   /* the setting (frontend_menu.inc, "zelda_movement") */
 static struct { int on, n, back, tgt, arm, idle; float cx, cy, cz, lx, lz, tx, ty; } g_zp;   /* the path being drawn: the pen, the last point */
 static int zelda_icons(void) {   /* the round view icon and "Call", bottom left of the touch screen */
     int e = touch_engine();
+    /* (3D on both screens: on every other frame the touch screen is the last frame's capture, bitmap sprites only, as in the
+     * Castle Town shop: then the icons are last frame's. Byrne's arena, 2026-12-30: they were "gone" on those frames, her
+     * state was dropped each time, and a press of the Zelda key whose release fell on one did nothing; with Link held by
+     * the gauntlet three presses in a row were lost) */
+    if (capture_sheet(e) && !capture_sheet(1 - e)) return g_zl.has_view;
     Rect v = {999, 999, -999, -999}, c = {999, 999, -999, -999};
     int nv = 0, nc = 0, face = -1, ring = -2;
     for (int i = 0; i < 128; i++) {
@@ -2218,6 +2232,21 @@ static int zelda_line_targets(u32 kind, ZTarget *o, const char **verb) {
      * for the Phantom she is in; her own object's byte +0x80 still says she is in a Phantom) */
     u32 zo = rd32(ST_LAND + 0x328);
     int in_ph = kind != 0 || (in_ram(zo) && rd8(zo + 0x80) == 1);
+    if (in_ph) {
+        /* Byrne's gauntlet (BDGA, the Tower's top, b_deago): a swing that misses sticks in the floor (its state +0x4C is 5
+         * for about 310 frames, then 6 as he pulls it back; measured 2026-12-30). On the DS her line is drawn to it and she
+         * grabs it, pulling him down; a path that only passes by or stops short of it does nothing */
+        u32 mgr = rd32(ST_ACTOR_MGR);
+        if (in_ram(mgr)) {
+            u32 t = rd32(mgr), e = rd32(mgr + 4);
+            for (u32 q = t; in_ram(q) && q < e && q < t + 4096 && n < 32; q += 4) {
+                u32 a = rd32(q), pr = in_ram(a) ? rd32(a + 0x90) : 0;
+                if (!in_ram(pr) || rd32(pr + 0x20) != FCC('B', 'D', 'G', 'A') || (s16)rd16(a + 0x4C) != 5) continue;
+                o[n++] = (ZTarget){q12(rd32(a + 4)), q12(rd32(a + 8)) + 0.3f, q12(rd32(a + 12)), a, "Grab"};
+                if (!*verb) *verb = "Grab";
+            }
+        }
+    }
     if (in_ph && kind != FCC('P', 'M', 'T', 'D')) {
         /* the other Phantoms: in a Phantom's armour she can talk to them (they take her for one of their own: she distracts
          * them while Link slips by, and some give hints). On the DS her line is drawn from her swirl to the Phantom (playtest:
@@ -2254,6 +2283,22 @@ static int zelda_pen_seen(float x, float y, float z, float hx, float hz) {
         x += lx - hx; z += lz - hz;
     }
     return st_project(x, y, z, &sx, &sy) && sx >= 10 && sx <= 246 && sy >= 10 && sy <= 182;
+}
+/* she and Byrne's stuck gauntlet are both on the touch screen in the view as it is (free move: the key then leaves the view
+ * on Link, below; in her view the gauntlet across the arena is off the screen). Only there: elsewhere the view goes with
+ * the stick, as the playtests asked. Her swirl, where the line starts, must be clear of the screen's corners: the game's
+ * own buttons are there (the item at the top right, the view and "Call" at the bottom left, Menu at the bottom right;
+ * measured in Byrne's arena, her swirl at (217, 28) was under the item button, so a line from it would open the item) */
+static int zelda_line_seen(float wx, float wy, float wz) {
+    ZTarget tg[32]; const char *verb; float sx, sy;
+    int nt = zelda_line_targets(zelda_kind(wx, wz), tg, &verb);
+    if (!nt || !st_project(wx, wy, wz, &sx, &sy) || sx < 48 || sx > 208 || sy < 44 || sy > 150) return 0;
+    for (int i = 0; i < nt; i++) {
+        u32 pr = in_ram(tg[i].a) ? rd32(tg[i].a + 0x90) : 0;
+        if (!in_ram(pr) || rd32(pr + 0x20) != FCC('B', 'D', 'G', 'A')) continue;
+        if (st_project(tg[i].x, tg[i].y, tg[i].z, &sx, &sy) && sx >= 4 && sx <= 252 && sy >= 4 && sy <= 188) return 1;
+    }
+    return 0;
 }
 /* a line to a thing (zelda_line_targets: a Warp Phantom's eyes, a Torch Phantom's unlit torches, a door's free ring): with
  * one in view, Action draws that line, from the swirl at her feet to the one nearest the way the stick points, else nearest
@@ -2435,7 +2480,11 @@ static int zelda_frame(const AssistInput *in, const AssistInput *prev, u16 *keys
     } else if (prev->partner) {
         if (!g_zl.called && g_zl.hold < 20) {
             g_zl.mode ^= 1; g_zd.push = 0; g_zl.halt = g_zl.mode ? 0 : 8;   /* (handing back: she stops where she is, at her next step) */
-            if (g_zl.mode != g_zl.on_her && g_nscript == 0) zelda_tap_view();   /* the view goes with the stick */
+            /* the view goes with the stick; but not while she and a thing for her line are both in Link's view (Byrne's
+             * gauntlet stuck in the floor across the arena: in her view it was off the screen, so "Grab" never came; on
+             * the DS her line is drawn in Link's view) */
+            g_zl.keep = g_zl.mode && !g_zl.on_her && zelda_line_seen(wx, wy, wz);
+            if (g_zl.mode != g_zl.on_her && g_nscript == 0 && !g_zl.keep) zelda_tap_view();
         }
         g_zl.hold = 0; g_zl.called = 0;
     }
@@ -2447,7 +2496,8 @@ static int zelda_frame(const AssistInput *in, const AssistInput *prev, u16 *keys
         return in->partner;
     }
     /* Zelda has the stick */
-    if (!g_zl.on_her && !g_zl.cool && g_nscript == 0) zelda_tap_view();
+    if (g_zl.keep && (g_zl.on_her || !zelda_line_seen(wx, wy, wz))) g_zl.keep = 0;   /* (the thing gone: the view goes to her) */
+    if (!g_zl.on_her && !g_zl.cool && g_nscript == 0 && !g_zl.keep) zelda_tap_view();
     if (g_zl.warp > 0) {   /* (a line to a thing is being drawn and followed: hands off while she walks the game's own path to
                             * it, so she does what she came for at its end; the stick takes her back at once) */
         u32 p = zelda_path();
@@ -2905,6 +2955,12 @@ static void assist_st_apply_live(u16 *keys, u16 *ext, int *touch, int *tx, int *
                 if (i == g_focus) onpair = 1;
             }
             if (go >= 0 && !onpair) g_focus = go;
+            /* (when the pair comes up, the ring starts on GO!: the pop-up rule above can't always tell, as a GO! button
+             * touching Link's train icon under it is read taller than a button: 74x50 on htw 7-1's route to the Snow
+             * Sanctuary, so CANCEL took the ring and Action dropped the route) */
+            static int pair_up; int up = go >= 0 && g_ntg >= 2;
+            if (up && !pair_up) g_focus = go;
+            pair_up = up;
         }
         int dx = 0, dy = 0;
         static int sdir;   /* the stick as a D-pad: one step per push */
